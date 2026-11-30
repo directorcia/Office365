@@ -68,6 +68,8 @@
     https://learn.microsoft.com/en-us/defender-cloud-apps/discovered-apps-api-graph
 .LINK
     https://learn.microsoft.com/en-us/graph/api/resources/security-discoveredcloudappuser?view=graph-rest-beta
+.LINK
+    https://github.com/directorcia/Office365/wiki/Shadow-AI-and-Cloud-Discovery-Report
 .NOTES
     CIAOPS - Provided as is, without warranty.
     Source - https://github.com/directorcia/Office365/blob/master/ai-shadow-report.ps1

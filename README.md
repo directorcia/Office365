@@ -81,6 +81,29 @@ of AI use; extension files without readable state may be disabled or leftovers. 
 features hidden inside ordinary apps are outside scope. Reports contain local user
 and path information and should be handled accordingly.
 
+## Microsoft 365 Shadow AI and Cloud Discovery report
+
+Run `.\ai-shadow-report.ps1` to export discovered cloud applications and optional
+app-to-user associations from Microsoft Defender for Cloud Apps Cloud Discovery
+through the Microsoft Graph beta API. It writes app and user CSV files plus a
+self-contained, interactive HTML dashboard.
+
+- Full documentation: [Shadow AI and Cloud Discovery Report](./ai-shadow-report.md)
+- Requires Windows PowerShell 5.1 or PowerShell 7 and `Microsoft.Graph.Authentication`.
+- Requests the delegated `CloudApp-Discovery.Read.All` permission.
+- Uses 7-, 30-, or 90-day discovery periods and can process all streams or one stream.
+- Supports `-AiOnly`, `-AiUsersOnly`, `-SkipUsers`, `-UpdateCatalog`, and `-PassThru`.
+
+```powershell
+.\ai-shadow-report.ps1
+.\ai-shadow-report.ps1 -Days 30 -AiOnly -UpdateCatalog
+.\ai-shadow-report.ps1 -Days 90 -StreamId "00000000-0000-0000-0000-000000000000" -NoLaunch
+.\ai-shadow-report.ps1 -SkipUsers -PassThru
+```
+
+Traffic fields are app and stream aggregates, not per-user usage, and overlapping
+streams must not be summed without verifying their source boundaries.
+
 ## Connect
 
 - Twitter: [@directorcia](https://www.twitter.com/directorcia)
