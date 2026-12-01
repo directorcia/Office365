@@ -854,20 +854,20 @@
           <span id="progress"></span>
         </div>
         <section class="frustration-card" id="frustration-card" data-level="none" aria-labelledby="frustration-heading">
-          <h2 id="frustration-heading">Live passenger frustration</h2>
+          <h2 id="frustration-heading">Average frustration now</h2>
           <div class="frustration-score"><strong id="stat-frustration">—</strong><span>/ 100</span></div>
           <div class="frustration-level" id="frustration-level">No active journeys</div>
-          <div class="progress" id="frustration-meter" role="meter" aria-label="Live passenger frustration" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-describedby="frustration-summary">
+          <div class="progress" id="frustration-meter" role="meter" aria-label="Average frustration of active passengers" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-describedby="frustration-summary">
             <span id="frustration-fill"></span>
           </div>
           <p class="small" id="frustration-summary">Average for passengers currently waiting or riding only.</p>
           <dl class="frustration-breakdown">
-            <div><dt>Highly frustrated now</dt><dd id="frustration-high-active">—</dd></div>
-            <div><dt>Whole-run average</dt><dd id="stat-run-frustration">—</dd></div>
-            <div><dt>Highly frustrated this run</dt><dd id="frustration-high-run">—</dd></div>
+            <div><dt>Active passengers scoring 50+</dt><dd id="frustration-high-active">—</dd></div>
+            <div><dt>Average - all passengers</dt><dd id="stat-run-frustration">—</dd></div>
+            <div><dt>All passengers scoring 50+</dt><dd id="frustration-high-run">—</dd></div>
           </dl>
           <p class="small">Lower is better. High frustration = 50+. A 30s wait scores 30; 60s scores 75, before any extra ride delay. Normal direct travel is not penalised.</p>
-          <p class="small">Run metrics include all arrived passengers. Completed journeys keep their final scores. Illustrative assumptions, not validated human behaviour.</p>
+          <p class="small">Percentages show passenger shares, not peak scores. All-passenger metrics include everyone who has arrived; completed journeys keep their final scores. Illustrative assumptions, not validated human behaviour.</p>
         </section>
         <div class="stats">
           <div class="stat"><span>Passengers moved</span><strong class="highlight" id="stat-delivered">0</strong></div>
@@ -929,7 +929,7 @@
                 <th class="num">P95 wait</th>
                 <th class="num">Avg trip</th>
                 <th class="num">Run avg frustration / 100</th>
-                <th class="num">Highly frustrated %</th>
+                <th class="num">Passengers scoring 50+ (%)</th>
                 <th class="num">Meeting wait</th>
                 <th class="num">Floors / pax</th>
                 <th>Live</th>
