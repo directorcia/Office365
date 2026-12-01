@@ -1,0 +1,3610 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Skyscraper Elevators | Lift Dispatch Simulation &amp; Algorithm Lab</title>
+  <meta name="description" content="Simulate skyscraper elevator traffic with configurable floors, lifts, random arrivals, and meeting exit surges, then benchmark dispatching algorithms to find which moves the most passengers.">
+  <script>
+    (() => {
+      const param = new URLSearchParams(window.location.search).get("scoutTheme");
+      const theme =
+        param || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.setAttribute("data-theme", theme);
+    })();
+  </script>
+  <style>
+    :root {
+      color-scheme: light;
+      --cp-bg: #f7f4ef;
+      --cp-bg-elevated: #fcfbf8;
+      --cp-surface: #ffffff;
+      --cp-surface-soft: #f5f5f5;
+      --cp-border: #dedede;
+      --cp-border-strong: #919191;
+      --cp-text: #242424;
+      --cp-text-muted: #5c5c5c;
+      --cp-text-soft: #6f6f6f;
+      --cp-accent: #b11f4b;
+      --cp-accent-hover: #9a1a41;
+      --cp-accent-soft: rgba(177, 31, 75, 0.08);
+      --cp-accent-fg: #ffffff;
+      --cp-success: #16a34a;
+      --cp-danger: #dc2626;
+      --cp-warning: #f59e0b;
+      --cp-link: #0078d4;
+      --cp-shadow: 0 18px 48px rgba(0, 0, 0, 0.12);
+      --cp-overlay: rgba(255, 255, 255, 0.8);
+      --cp-panel: rgba(255, 255, 255, 0.86);
+      --cp-panel-strong: rgba(255, 255, 255, 0.96);
+      --cp-sheen: rgba(255, 255, 255, 0.55);
+      --cp-highlight: rgba(177, 31, 75, 0.12);
+    }
+    html[data-theme="dark"] {
+      color-scheme: dark;
+      --cp-bg: #3d3b3a;
+      --cp-bg-elevated: #343231;
+      --cp-surface: #292929;
+      --cp-surface-soft: #2e2e2e;
+      --cp-border: #474747;
+      --cp-border-strong: #5f5f5f;
+      --cp-text: #dedede;
+      --cp-text-muted: #919191;
+      --cp-text-soft: #b0b0b0;
+      --cp-accent: #fd8ea1;
+      --cp-accent-hover: #fb7b91;
+      --cp-accent-soft: rgba(253, 142, 161, 0.14);
+      --cp-accent-fg: #1a1a1a;
+      --cp-success: #4ade80;
+      --cp-danger: #f87171;
+      --cp-warning: #fbbf24;
+      --cp-link: #4da6ff;
+      --cp-shadow: 0 18px 48px rgba(0, 0, 0, 0.32);
+      --cp-overlay: rgba(41, 41, 41, 0.88);
+      --cp-panel: rgba(41, 41, 41, 0.72);
+      --cp-panel-strong: rgba(41, 41, 41, 0.96);
+      --cp-sheen: rgba(255, 255, 255, 0.04);
+      --cp-highlight: rgba(253, 142, 161, 0.12);
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--cp-bg);
+      color: var(--cp-text);
+      font-family: "Segoe UI", Aptos, Calibri, -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+    button, a, input, select { font: inherit; }
+    a { color: inherit; }
+    button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, canvas:focus-visible {
+      outline: 3px solid var(--cp-accent);
+      outline-offset: 2px;
+    }
+
+    .shell {
+      max-width: 1320px;
+      margin: auto;
+      padding: 24px 28px 48px;
+    }
+    .topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 20px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      font-weight: 700;
+      font-size: 14px;
+      letter-spacing: 0.04em;
+    }
+    .brand-mark {
+      width: 30px;
+      height: 30px;
+      display: grid;
+      place-items: center;
+      border-radius: 0.625rem;
+      background: var(--cp-accent);
+      color: var(--cp-accent-fg);
+      font-size: 15px;
+      font-weight: 800;
+    }
+    .back {
+      color: var(--cp-text-muted);
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .back:hover { color: var(--cp-accent); }
+
+    .intro {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 24px;
+      padding: 40px 0 24px;
+      flex-wrap: wrap;
+    }
+    .eyebrow, .section-label {
+      text-transform: uppercase;
+      letter-spacing: 0.14em;
+      font-size: 10px;
+      font-weight: 800;
+    }
+    .eyebrow {
+      color: var(--cp-accent);
+      margin: 0 0 10px;
+    }
+    h1 {
+      margin: 0;
+      font-size: clamp(36px, 5vw, 60px);
+      letter-spacing: -0.045em;
+      line-height: 1;
+      font-weight: 700;
+    }
+    .accent-dot { color: var(--cp-accent); }
+    .intro-copy {
+      color: var(--cp-text-muted);
+      font-size: 15px;
+      max-width: 560px;
+      line-height: 1.55;
+      margin: 12px 0 0;
+    }
+    .actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    button {
+      min-height: 40px;
+      padding: 0 16px;
+      border: 1px solid var(--cp-border);
+      border-radius: 0.625rem;
+      cursor: pointer;
+      background: var(--cp-surface);
+      color: var(--cp-text);
+      font-weight: 700;
+      font-size: 13px;
+    }
+    button:hover { border-color: var(--cp-border-strong); }
+    button.primary {
+      background: var(--cp-accent);
+      color: var(--cp-accent-fg);
+      border-color: var(--cp-accent);
+    }
+    button.primary:hover {
+      background: var(--cp-accent-hover);
+      border-color: var(--cp-accent-hover);
+    }
+    button.subtle {
+      background: var(--cp-surface-soft);
+      font-weight: 600;
+      min-height: 32px;
+      padding: 0 12px;
+      font-size: 12px;
+    }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    .algo-select-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--cp-surface);
+      border: 1px solid var(--cp-border);
+      border-radius: 0.625rem;
+      padding: 0 10px 0 12px;
+      min-height: 40px;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--cp-text-muted);
+    }
+    .algo-select-wrap select {
+      border: none;
+      background: transparent;
+      color: var(--cp-text);
+      font-weight: 700;
+      font-size: 13px;
+      padding: 4px 2px;
+      cursor: pointer;
+    }
+
+    .dashboard {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 290px;
+      gap: 16px;
+      align-items: stretch;
+    }
+    .card {
+      background: var(--cp-surface);
+      border: 1px solid var(--cp-border);
+      border-radius: 16px;
+    }
+    .field-card { overflow: hidden; display: flex; flex-direction: column; }
+    .field-top {
+      display: flex;
+      justify-content: space-between;
+      gap: 16px;
+      align-items: center;
+      padding: 18px 22px;
+      flex-wrap: wrap;
+    }
+    .field-title { font-size: 15px; font-weight: 700; }
+    .field-subtitle { margin-top: 2px; font-size: 12px; color: var(--cp-text-muted); }
+    .status {
+      display: inline-flex;
+      gap: 8px;
+      align-items: center;
+      white-space: nowrap;
+      color: var(--cp-text-muted);
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .status-dot, .legend-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      display: inline-block;
+      flex: none;
+      background: var(--cp-success);
+    }
+    .status[data-state="paused"] .status-dot { background: var(--cp-warning); }
+    .status[data-state="ended"] .status-dot { background: var(--cp-accent); }
+
+    .canvas-wrap {
+      position: relative;
+      background: var(--cp-bg-elevated);
+      border-top: 1px solid var(--cp-border);
+      border-bottom: 1px solid var(--cp-border);
+    }
+    #tower-canvas {
+      display: block;
+      width: 100%;
+      aspect-ratio: 960 / 560;
+      cursor: pointer;
+    }
+
+    .field-footer {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 14px 22px;
+      color: var(--cp-text-muted);
+      font-size: 12px;
+    }
+    .legend {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .legend-dot.up { background: var(--cp-link); }
+    .legend-dot.down { background: var(--cp-warning); }
+    .legend-dot.meeting { background: var(--cp-accent); }
+    .legend-dot.full { background: var(--cp-danger); }
+    .legend-dot.doors { background: var(--cp-success); }
+    .legend-dot.offline { background: var(--cp-danger); }
+
+    .surge-bar {
+      border-top: 1px solid var(--cp-border);
+      padding: 16px 22px;
+      display: flex;
+      align-items: flex-end;
+      gap: 12px;
+      flex-wrap: wrap;
+      background: var(--cp-bg-elevated);
+    }
+    .control {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      color: var(--cp-text-muted);
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .control input, .control select {
+      min-width: 0;
+      width: 100%;
+      height: 38px;
+      padding: 0 10px;
+      border: 1px solid var(--cp-border);
+      border-radius: 0.625rem;
+      background: var(--cp-surface);
+      color: var(--cp-text);
+    }
+    .control input:disabled, .control select:disabled {
+      background: var(--cp-surface-soft);
+      color: var(--cp-text-soft);
+      cursor: not-allowed;
+    }
+    .surge-bar .control { min-width: 130px; flex: 1 1 130px; }
+    .surge-bar .surge-status {
+      flex: 2 1 220px;
+      margin: 0;
+      font-size: 12px;
+      color: var(--cp-text-muted);
+      line-height: 1.45;
+    }
+
+    .side-card {
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+    }
+    .section-label { color: var(--cp-text-soft); margin: 0; }
+    .elapsed-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 8px;
+      margin: 10px 0 2px;
+    }
+    .elapsed-number {
+      font-size: 30px;
+      font-weight: 700;
+      letter-spacing: -0.04em;
+      font-variant-numeric: tabular-nums;
+      font-family: Consolas, "Courier New", Courier, monospace;
+    }
+    .small {
+      color: var(--cp-text-muted);
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    .progress {
+      height: 6px;
+      background: var(--cp-surface-soft);
+      border-radius: 0.625rem;
+      margin: 12px 0 16px;
+      overflow: hidden;
+    }
+    .progress span {
+      display: block;
+      height: 100%;
+      width: 0%;
+      background: var(--cp-accent);
+      border-radius: inherit;
+    }
+    .stats { border-top: 1px solid var(--cp-border); }
+    .stat {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid var(--cp-border);
+      padding: 11px 0;
+      font-size: 13px;
+      color: var(--cp-text-muted);
+      gap: 8px;
+    }
+    .stat strong {
+      color: var(--cp-text);
+      font-size: 17px;
+      font-variant-numeric: tabular-nums;
+      font-family: Consolas, "Courier New", Courier, monospace;
+    }
+    .stat strong.highlight { color: var(--cp-accent); }
+
+    .frustration-card {
+      --frustration-color: var(--cp-success);
+      border: 2px solid var(--frustration-color);
+      border-radius: 0.625rem;
+      background: var(--cp-bg-elevated);
+      padding: 14px;
+      margin-bottom: 16px;
+    }
+    .frustration-card[data-level="moderate"] { --frustration-color: var(--cp-warning); }
+    .frustration-card[data-level="high"] { --frustration-color: var(--cp-accent); }
+    .frustration-card[data-level="severe"] { --frustration-color: var(--cp-danger); }
+    .frustration-card[data-level="none"] { --frustration-color: var(--cp-text-muted); }
+    .frustration-card h2 { font-size: 14px; margin: 0; }
+    .frustration-score { display: flex; align-items: baseline; gap: 6px; margin-top: 6px; }
+    .frustration-score strong { font: 700 36px Consolas, "Courier New", Courier, monospace; color: var(--frustration-color); }
+    .frustration-score span { color: var(--cp-text-muted); font-size: 13px; }
+    .frustration-level { font-size: 13px; font-weight: 700; }
+    .frustration-card .progress { margin: 10px 0; }
+    .frustration-card .progress span { background: var(--frustration-color); }
+    .frustration-card p { margin: 6px 0 0; }
+    .frustration-breakdown { margin: 12px 0; font-size: 12px; }
+    .frustration-breakdown div { display: flex; justify-content: space-between; gap: 8px; padding: 6px 0; border-top: 1px solid var(--cp-border); }
+    .frustration-breakdown dt { color: var(--cp-text-muted); }
+    .frustration-breakdown dd { margin: 0; text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+    .lift-pills {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+      margin-top: 12px;
+    }
+    .lift-pill {
+      display: grid;
+      gap: 6px;
+      padding: 8px;
+      border: 1px solid var(--cp-border);
+      border-radius: 0.625rem;
+      background: var(--cp-surface-soft);
+      font-size: 11px;
+      font-family: Consolas, "Courier New", Courier, monospace;
+      color: var(--cp-text);
+    }
+    .lift-pill[data-service="offline"] { border-color: var(--cp-danger); }
+    .lift-pill[data-service="draining"] { border-color: var(--cp-warning); }
+    .lift-pill-header { display: flex; justify-content: space-between; gap: 4px; }
+    .lift-pill .pill-load { color: var(--cp-text-muted); }
+    .lift-service-state { color: var(--cp-text-muted); font: 600 11px "Segoe UI", sans-serif; }
+    .lift-pill button.subtle { padding: 4px; min-height: 36px; font-size: 11px; }
+    .lift-service-heading { font-size: 14px; margin: 16px 0 6px; }
+
+    .side-foot {
+      margin-top: auto;
+      padding-top: 14px;
+    }
+    .side-foot p { margin: 6px 0 0; }
+    .world-seed { overflow-wrap: anywhere; }
+
+    /* Benchmark & Verdict */
+    .section-block {
+      margin-top: 16px;
+      padding: 22px;
+    }
+    .section-header-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+    .section-heading {
+      font-size: 18px;
+      font-weight: 700;
+      margin: 0 0 4px;
+    }
+
+    .verdict-card {
+      border: 1px solid var(--cp-accent);
+      background: var(--cp-accent-soft);
+      border-radius: 16px;
+      padding: 18px 20px;
+      margin-bottom: 18px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 20px;
+      flex-wrap: wrap;
+    }
+    .verdict-kicker {
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      font-size: 10px;
+      font-weight: 800;
+      color: var(--cp-accent);
+      margin: 0 0 6px;
+    }
+    .verdict-title {
+      margin: 0 0 6px;
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .verdict-body {
+      margin: 0;
+      font-size: 13px;
+      color: var(--cp-text);
+      max-width: 760px;
+      line-height: 1.55;
+    }
+    .verdict-kpis {
+      display: flex;
+      gap: 16px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .verdict-metric {
+      background: var(--cp-surface);
+      border: 1px solid var(--cp-border);
+      border-radius: 0.625rem;
+      padding: 10px 14px;
+      min-width: 118px;
+    }
+    .verdict-metric span {
+      display: block;
+      font-size: 11px;
+      color: var(--cp-text-muted);
+      font-weight: 600;
+    }
+    .verdict-metric strong {
+      display: block;
+      font-size: 20px;
+      margin-top: 2px;
+      font-family: Consolas, "Courier New", Courier, monospace;
+      color: var(--cp-text);
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--cp-border);
+      border-radius: 0.625rem;
+    }
+    table.benchmark-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    table.benchmark-table th,
+    table.benchmark-table td {
+      padding: 11px 12px;
+      text-align: left;
+      border-bottom: 1px solid var(--cp-border);
+      white-space: nowrap;
+    }
+    table.benchmark-table th {
+      background: var(--cp-surface-soft);
+      color: var(--cp-text-muted);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      font-weight: 700;
+    }
+    table.benchmark-table tr:last-child td { border-bottom: none; }
+    table.benchmark-table tr.winner-row { background: var(--cp-accent-soft); }
+    table.benchmark-table tr.active-row td:first-child {
+      box-shadow: inset 3px 0 0 var(--cp-accent);
+    }
+    .num {
+      font-family: Consolas, "Courier New", Courier, monospace;
+      font-variant-numeric: tabular-nums;
+      text-align: right;
+    }
+    .rank-badge {
+      display: inline-grid;
+      place-items: center;
+      min-width: 24px;
+      height: 24px;
+      padding: 0 6px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 800;
+      font-family: Consolas, "Courier New", Courier, monospace;
+      background: var(--cp-surface-soft);
+      border: 1px solid var(--cp-border);
+      color: var(--cp-text-muted);
+    }
+    .rank-badge.rank-1 {
+      background: var(--cp-accent);
+      border-color: var(--cp-accent);
+      color: var(--cp-accent-fg);
+    }
+    .algo-name-cell {
+      white-space: normal;
+      min-width: 185px;
+    }
+    .algo-name-cell strong { display: block; font-size: 13px; }
+    .algo-name-cell span { display: block; font-size: 11px; color: var(--cp-text-muted); margin-top: 2px; }
+    .bar-cell { min-width: 120px; }
+    .bar-track {
+      height: 8px;
+      background: var(--cp-surface-soft);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: 4px;
+    }
+    .bar-fill {
+      height: 100%;
+      background: var(--cp-link);
+      border-radius: inherit;
+    }
+    .winner-row .bar-fill { background: var(--cp-accent); }
+
+    /* Charts */
+    .chart-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+      margin-top: 18px;
+    }
+    .chart-card {
+      border: 1px solid var(--cp-border);
+      border-radius: 0.625rem;
+      padding: 14px;
+      background: var(--cp-bg-elevated);
+      min-width: 0;
+    }
+    .chart-card h3 { font-size: 13px; margin: 0 0 4px; }
+    .chart-card p { margin: 0; min-height: 32px; }
+    .chart-card canvas {
+      display: block;
+      width: 100%;
+      aspect-ratio: 320 / 150;
+      margin-top: 10px;
+    }
+    .chart-key {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 14px;
+      list-style: none;
+      margin: 10px 0 0;
+      padding: 0;
+      color: var(--cp-text-muted);
+      font-size: 11px;
+    }
+    .chart-key li {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .chart-swatch {
+      width: 14px;
+      height: 3px;
+      display: inline-block;
+      background: var(--swatch-color);
+    }
+
+    /* Settings */
+    .presets {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+    .settings-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .settings-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-top: 16px;
+    }
+    .settings-actions .small { margin: 0; }
+
+    /* Notes */
+    .notes {
+      margin-top: 16px;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 24px;
+      padding: 22px;
+    }
+    .note-number {
+      color: var(--cp-accent);
+      font: 700 11px Consolas, "Courier New", Courier, monospace;
+    }
+    .note-title { font-weight: 700; font-size: 14px; margin: 8px 0 5px; }
+    .note-copy { color: var(--cp-text-muted); font-size: 12px; line-height: 1.6; margin: 0; }
+
+    /* CIAOPS footer */
+    .ciaops-footer {
+      margin-top: 16px;
+      display: grid;
+      gap: 8px;
+      border: 1px solid var(--cp-border);
+      border-radius: 16px;
+      background: var(--cp-surface);
+      padding: 14px 18px;
+    }
+    .ciaops-footer-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .ciaops-footer-title {
+      margin: 0;
+      font-size: 0.84rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--cp-text);
+    }
+    .ciaops-footer-links { display: flex; flex-wrap: wrap; gap: 6px; }
+    .ciaops-footer-link {
+      display: inline-flex;
+      align-items: center;
+      border: 1px solid var(--cp-border-strong);
+      border-radius: 999px;
+      padding: 3px 10px;
+      font-size: 0.74rem;
+      color: var(--cp-link);
+      background: var(--cp-surface);
+      text-decoration: none;
+    }
+    .ciaops-footer-link:hover {
+      border-color: var(--cp-link);
+      background: var(--cp-accent-soft);
+    }
+    .ciaops-footer-copy {
+      margin: 0;
+      border-top: 1px dashed var(--cp-border);
+      padding-top: 8px;
+      font-size: 0.76rem;
+      line-height: 1.35;
+      color: var(--cp-text-soft);
+    }
+    .ciaops-footer-version {
+      margin: 0;
+      font-size: 0.72rem;
+      line-height: 1.35;
+      color: var(--cp-text-muted);
+    }
+
+    @media (max-width: 960px) {
+      .dashboard { grid-template-columns: 1fr; }
+      .chart-grid { grid-template-columns: 1fr; }
+      .settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .notes { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 560px) {
+      .shell { padding: 16px 14px 32px; }
+      .settings-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true">⇅</span> SKYSCRAPER LIFT LAB</a>
+      <a class="back" href="index.html">← Office365 Docs hub</a>
+    </header>
+
+    <section class="intro">
+      <div>
+        <p class="eyebrow">Vertical transit &amp; dispatch optimisation</p>
+        <h1>Skyscraper elevators<span class="accent-dot">.</span></h1>
+        <p class="intro-copy">Vary the tower height and lift bank, spawn random inter-floor traffic, unleash meeting exit crowds on any floor, and benchmark six elevator algorithms head-to-head to find which moves the most passengers.</p>
+      </div>
+      <div class="actions">
+        <label class="algo-select-wrap" for="active-algorithm">
+          <span>Live algorithm</span>
+          <select id="active-algorithm">
+            <option value="demand-weighted">Surge-Aware Demand</option>
+            <option value="destination-dispatch">Destination Dispatch</option>
+            <option value="look-nearest">Nearest Car + LOOK</option>
+            <option value="zoned">Zoned Express Sectors</option>
+            <option value="sweep">Staggered SCAN Sweep</option>
+            <option value="fifo">FIFO Baseline</option>
+          </select>
+        </label>
+        <button id="pause" type="button">Pause</button>
+        <button id="restart" type="button">↻ Restart</button>
+        <button id="run-benchmark" class="primary" type="button">Find Best Algorithm</button>
+      </div>
+    </section>
+
+    <div class="dashboard">
+      <section class="card field-card" aria-label="Skyscraper elevator simulation">
+        <div class="field-top">
+          <div>
+            <div class="field-title" id="building-title">20-Floor Skyscraper · 4 Lifts</div>
+            <div class="field-subtitle" id="building-subtitle">Click any floor in the building to release a meeting exit crowd right now.</div>
+          </div>
+          <div id="status" class="status" data-state="running" role="status">
+            <span class="status-dot"></span>
+            <span id="status-text">Simulation running</span>
+          </div>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="tower-canvas" width="960" height="560" aria-label="Animated skyscraper cutaway showing floors, waiting passengers, and moving lifts"></canvas>
+        </div>
+        <div class="field-footer">
+          <div class="legend">
+            <span class="legend-item"><span class="legend-dot up"></span> Waiting up</span>
+            <span class="legend-item"><span class="legend-dot down"></span> Waiting down</span>
+            <span class="legend-item"><span class="legend-dot meeting"></span> Meeting exit crowd</span>
+            <span class="legend-item"><span class="legend-dot doors"></span> Doors open</span>
+            <span class="legend-item"><span class="legend-dot full"></span> Car at capacity</span>
+            <span class="legend-item"><span class="legend-dot offline"></span> OOS: out of service</span>
+          </div>
+          <span id="canvas-hint">Tip: click any floor row to force a meeting exit.</span>
+        </div>
+        <div class="surge-bar" aria-label="Force meeting exit crowd">
+          <label class="control">Meeting floor
+            <select id="surge-floor"></select>
+          </label>
+          <label class="control">People exiting (5–80)
+            <input id="surge-count" type="number" min="5" max="80" step="1" value="25">
+          </label>
+          <label class="control">Exit destination
+            <select id="surge-target">
+              <option value="lobby">Exit to Lobby (1F)</option>
+              <option value="mixed">Disperse across floors</option>
+            </select>
+          </label>
+          <button id="trigger-surge" class="primary" type="button">Release Meeting Crowd</button>
+          <p class="surge-status" id="surge-status" role="status">No manual meeting exits triggered yet. Scheduled surges run automatically.</p>
+        </div>
+      </section>
+
+      <aside class="card side-card" aria-label="Live simulation telemetry">
+        <p class="section-label">Simulated clock</p>
+        <div class="elapsed-row">
+          <div class="elapsed-number" id="elapsed">00:00</div>
+          <div class="small" id="duration-label">/ 10:00</div>
+        </div>
+        <div class="small" id="active-algo-label">Running: Surge-Aware Demand</div>
+        <div class="progress" role="progressbar" aria-label="Simulation run progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <span id="progress"></span>
+        </div>
+        <section class="frustration-card" id="frustration-card" data-level="none" aria-labelledby="frustration-heading">
+          <h2 id="frustration-heading">Live passenger frustration</h2>
+          <div class="frustration-score"><strong id="stat-frustration">—</strong><span>/ 100</span></div>
+          <div class="frustration-level" id="frustration-level">No active journeys</div>
+          <div class="progress" id="frustration-meter" role="meter" aria-label="Live passenger frustration" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-describedby="frustration-summary">
+            <span id="frustration-fill"></span>
+          </div>
+          <p class="small" id="frustration-summary">Average for passengers currently waiting or riding only.</p>
+          <dl class="frustration-breakdown">
+            <div><dt>Highly frustrated now</dt><dd id="frustration-high-active">—</dd></div>
+            <div><dt>Whole-run average</dt><dd id="stat-run-frustration">—</dd></div>
+            <div><dt>Highly frustrated this run</dt><dd id="frustration-high-run">—</dd></div>
+          </dl>
+          <p class="small">Lower is better. High frustration = 50+. A 30s wait scores 30; 60s scores 75, before any extra ride delay. Normal direct travel is not penalised.</p>
+          <p class="small">Run metrics include all arrived passengers. Completed journeys keep their final scores. Illustrative assumptions, not validated human behaviour.</p>
+        </section>
+        <div class="stats">
+          <div class="stat"><span>Passengers moved</span><strong class="highlight" id="stat-delivered">0</strong></div>
+          <div class="stat"><span>Throughput</span><strong id="stat-throughput">0.0/m</strong></div>
+          <div class="stat"><span>Waiting on floors</span><strong id="stat-waiting">0</strong></div>
+          <div class="stat"><span>Riding in lifts</span><strong id="stat-riding">0</strong></div>
+          <div class="stat"><span>Avg wait time</span><strong id="stat-avg-wait">0.0s</strong></div>
+          <div class="stat"><span>Max wait / Peak queue</span><strong id="stat-peak">0s / 0</strong></div>
+          <div class="stat"><span>Meeting exit cleared</span><strong id="stat-meeting">0 / 0</strong></div>
+        </div>
+        <h2 class="lift-service-heading">Lift service controls</h2>
+        <p class="small" id="lift-service-summary">All lifts in service.</p>
+        <div class="lift-pills" id="lift-pills" aria-label="Per-lift load and service controls"></div>
+        <p class="small" id="lift-service-message" role="status">Take any lift offline or restore it while the simulation runs.</p>
+        <p class="small">Offline lifts stop new pickups, deliver onboard passengers, then park at a floor. Restart replays service changes at their recorded times; applying settings clears them.</p>
+        <div class="side-foot">
+          <p class="small world-seed">Seed: <strong id="active-seed">sky-tower-01</strong></p>
+          <p class="small" id="scenario-summary"></p>
+        </div>
+      </aside>
+    </div>
+
+    <section class="card section-block" id="benchmark-section" aria-label="Algorithm comparison and winner">
+      <div class="section-header-row">
+        <div>
+          <h2 class="section-heading">Best Algorithm Benchmark</h2>
+          <p class="small" id="benchmark-subtitle">Every algorithm runs against the exact same seeded passenger arrivals, meeting exit waves, lift speed, and car capacity.</p>
+        </div>
+        <div class="actions">
+          <button id="watch-winner" class="primary" type="button">Watch Winner Live</button>
+          <button id="rerun-benchmark" type="button">Re-run Comparison</button>
+        </div>
+      </div>
+
+      <div class="verdict-card" id="verdict-card" role="region" aria-live="polite">
+        <div>
+          <p class="verdict-kicker" id="verdict-kicker">Best algorithm for this skyscraper</p>
+          <h3 class="verdict-title" id="verdict-title">Computing benchmark...</h3>
+          <p class="verdict-body" id="verdict-body">Running all six elevator dispatching algorithms on identical traffic.</p>
+        </div>
+        <div class="verdict-kpis">
+          <div class="verdict-metric"><span>Passengers moved</span><strong id="verdict-delivered">—</strong></div>
+          <div class="verdict-metric"><span>Throughput</span><strong id="verdict-rate">—</strong></div>
+          <div class="verdict-metric"><span>Avg wait</span><strong id="verdict-wait">—</strong></div>
+          <div class="verdict-metric"><span>Run avg frustration (lower is better)</span><strong id="verdict-frustration">—</strong></div>
+          <div class="verdict-metric"><span>vs FIFO baseline</span><strong id="verdict-gain">—</strong></div>
+        </div>
+      </div>
+
+      <p class="small" id="benchmark-service-note" role="status">All algorithms use the same lift service history.</p>
+      <div class="table-wrap">
+        <table class="benchmark-table">
+          <thead>
+            <tr>
+              <th>Rank</th>
+              <th>Algorithm</th>
+              <th class="num">Moved</th>
+              <th class="bar-cell">Share of demand</th>
+              <th class="num">Pax / min</th>
+              <th class="num">Avg wait</th>
+              <th class="num">P95 wait</th>
+              <th class="num">Avg trip</th>
+              <th class="num">Run avg frustration / 100</th>
+              <th class="num">Highly frustrated %</th>
+              <th class="num">Meeting wait</th>
+              <th class="num">Floors / pax</th>
+              <th>Live</th>
+            </tr>
+          </thead>
+          <tbody id="benchmark-body"></tbody>
+        </table>
+      </div>
+      <p class="small">Frustration is illustrative, not a validated psychological measure. Each passenger scores min(100, wait + 0.5 × max(0, wait − 30) + 0.5 × extra ride delay), with all times in seconds. Waiting adds 1 point/sec, rising to 1.5 points/sec after 30s; extra riding adds 0.5 points/sec. A direct ride allowance covers floor distance at 1.6 floors/sec, a minimal door/boarding cycle (2.55s), and 0.2s for simulation rounding. Only riding beyond that allowance is penalised. The live headline averages waiting and riding passengers only; benchmark run averages and highly frustrated percentages include all arrived passengers, including unfinished journeys. Scores freeze at the destination. Low: &lt;25, moderate: 25–&lt;50, high: 50–&lt;75, severe: 75–100; highly frustrated means 50+. Algorithm ranking still prioritises passengers moved.</p>
+
+      <div class="chart-grid">
+        <article class="chart-card">
+          <h3>Cumulative passengers moved</h3>
+          <p class="small" id="throughput-chart-summary">Higher line = more passengers delivered over time.</p>
+          <canvas id="throughput-chart" width="320" height="150" role="img" aria-label="Cumulative passengers delivered over time by algorithm"></canvas>
+          <ul class="chart-key" id="throughput-chart-key"></ul>
+        </article>
+        <article class="chart-card">
+          <h3>Waiting queue &amp; meeting spikes</h3>
+          <p class="small" id="queue-chart-summary">Lower line = faster clearance when crowds surge.</p>
+          <canvas id="queue-chart" width="320" height="150" role="img" aria-label="Waiting queue depth over time by algorithm"></canvas>
+          <ul class="chart-key" id="queue-chart-key"></ul>
+        </article>
+        <article class="chart-card">
+          <h3>Wait time comparison (Avg vs P95)</h3>
+          <p class="small" id="wait-chart-summary">Solid bar = average wait; outlined bar = 95th percentile wait.</p>
+          <canvas id="wait-chart" width="320" height="150" role="img" aria-label="Average and 95th percentile wait times across algorithms"></canvas>
+        </article>
+      </div>
+    </section>
+
+    <form class="card section-block" id="settings">
+      <h2 class="section-heading">Configure the skyscraper &amp; traffic</h2>
+      <p class="small" style="margin: 0 0 14px;">Adjust height, lifts, demand, and scheduled meeting exits, then apply to restart both the live building and the six-algorithm benchmark.</p>
+
+      <div class="presets" aria-label="Quick building presets">
+        <button type="button" class="subtle preset-btn" data-preset="office">Mid-Rise Office (20F · 4 lifts)</button>
+        <button type="button" class="subtle preset-btn" data-preset="supertall">Supertall Rush (48F · 8 lifts)</button>
+        <button type="button" class="subtle preset-btn" data-preset="conference">Conference Exits (16F · 4 lifts · Heavy Meetings)</button>
+        <button type="button" class="subtle preset-btn" data-preset="stress">Under-Provisioned Stress Test (30F · 2 lifts)</button>
+      </div>
+
+      <div class="settings-grid">
+        <label class="control">Skyscraper height (floors, 6–60)
+          <input id="cfg-floors" type="number" min="6" max="60" step="1" value="20" required>
+        </label>
+        <label class="control">Number of lifts (1–12)
+          <input id="cfg-lifts" type="number" min="1" max="12" step="1" value="4" required>
+        </label>
+        <label class="control">Lift capacity (4–24 pax)
+          <input id="cfg-capacity" type="number" min="4" max="24" step="1" value="10" required>
+        </label>
+        <label class="control">Traffic pattern
+          <select id="cfg-pattern">
+            <option value="balanced">Balanced office (inter-floor + lobby)</option>
+            <option value="morning">Morning up-peak (lobby → upper)</option>
+            <option value="evening">Evening down-peak (upper → lobby)</option>
+            <option value="lunch">Lunch rush (two-way lobby heavy)</option>
+            <option value="random">Pure random floor-to-floor</option>
+          </select>
+        </label>
+        <label class="control">Background arrivals (6–150 pax/min)
+          <input id="cfg-rate" type="number" min="6" max="150" step="1" value="48" required>
+        </label>
+        <label class="control">Run duration (120–1800 sec)
+          <input id="cfg-duration" type="number" min="120" max="1800" step="30" value="600" required>
+        </label>
+        <label class="control">Scheduled meeting exits (0–8)
+          <input id="cfg-meetings" type="number" min="0" max="8" step="1" value="3" required>
+        </label>
+        <label class="control">Meeting crowd size (5–80 pax)
+          <input id="cfg-meeting-size" type="number" min="5" max="80" step="1" value="28" required>
+        </label>
+        <label class="control">Scheduled meeting floor
+          <select id="cfg-meeting-floor">
+            <option value="0">Varied upper floors (random)</option>
+          </select>
+        </label>
+        <label class="control">Scheduled meeting exit goal
+          <select id="cfg-meeting-target">
+            <option value="lobby">Exit to Lobby (1F)</option>
+            <option value="mixed">Disperse across floors</option>
+          </select>
+        </label>
+        <label class="control">Playback speed
+          <select id="cfg-speed">
+            <option value="1">1×</option>
+            <option value="2">2×</option>
+            <option value="4" selected>4×</option>
+            <option value="8">8×</option>
+            <option value="16">16×</option>
+          </select>
+        </label>
+        <label class="control">Scenario seed
+          <input id="cfg-seed" type="text" maxlength="64" value="sky-tower-01" required>
+        </label>
+      </div>
+
+      <div class="settings-actions">
+        <button type="submit" class="primary">Apply &amp; Run Benchmark</button>
+        <button id="new-seed" type="button">Random Seed &amp; Run</button>
+        <p class="small">Playback speed updates live immediately. Any manual meeting crowds you trigger are automatically included when you re-run the benchmark.</p>
+      </div>
+    </form>
+
+    <section class="card notes" aria-label="How the algorithms work">
+      <div>
+        <span class="note-number">01 / PHYSICS &amp; FAIRNESS</span>
+        <p class="note-title">Identical passengers, identical shafts</p>
+        <p class="note-copy">Every algorithm uses the same lift speed (1.6 floors/sec), stop dwell (2.2s door cycle + 0.35s per boarding or exiting rider), car capacity, and seeded passenger schedule—including every meeting exit wave—so throughput differences come purely from dispatching strategy.</p>
+      </div>
+      <div>
+        <span class="note-number">02 / MEETING SURGES</span>
+        <p class="note-title">Handling sudden floor crowds</p>
+        <p class="note-copy">When a meeting finishes and 25+ people pile into a single floor lobby, naive algorithms send only one lift at a time. Multi-lift surge dispatch and destination grouping recognize queue size exceeding car capacity and mobilize extra cars immediately.</p>
+      </div>
+      <div>
+        <span class="note-number">03 / WHY THE WINNER CHANGES</span>
+        <p class="note-title">No single rule fits every tower</p>
+        <p class="note-copy">Destination Dispatch shines in tall, busy towers by clustering riders heading to the same floors to cut intermediate stops. Zoned Express Sectors dominate Lobby-heavy up-peaks. Surge-Aware Demand excels when big meetings erupt unexpectedly across random floors.</p>
+      </div>
+    </section>
+
+    <section class="ciaops-footer" aria-label="CIAOPS footer branding">
+      <div class="ciaops-footer-head">
+        <p class="ciaops-footer-title">CIAOPS</p>
+        <nav class="ciaops-footer-links" aria-label="CIAOPS contact and training links">
+          <a class="ciaops-footer-link" href="mailto:director@ciaops.com">Contact</a>
+          <a class="ciaops-footer-link" href="https://www.ciaopspatron.com/" target="_blank" rel="noopener noreferrer">Training and Resources</a>
+          <a class="ciaops-footer-link" href="https://blog.ciaops.com/" target="_blank" rel="noopener noreferrer">Blog</a>
+          <a class="ciaops-footer-link" href="https://github.com/directorcia/Office365" target="_blank" rel="noopener noreferrer">Scripts</a>
+        </nav>
+      </div>
+      <p class="ciaops-footer-copy">Copyright © <span id="ciaopsYear"></span> CIAOPS. All rights reserved.</p>
+      <p class="ciaops-footer-version" id="footerVersion">Version: loading...</p>
+    </section>
+  </main>
+
+  <script>
+    (() => {
+      // Footer metadata
+      const yearEl = document.getElementById("ciaopsYear");
+      if (yearEl) yearEl.textContent = String(new Date().getFullYear());
+      const footerVersionEl = document.getElementById("footerVersion");
+      if (footerVersionEl) {
+        const lastModifiedValue = new Date(document.lastModified);
+        const modifiedDate = Number.isNaN(lastModifiedValue.getTime()) ? new Date() : lastModifiedValue;
+        const pad = (n) => String(n).padStart(2, "0");
+        const versionToken = `v${modifiedDate.getFullYear()}.${pad(modifiedDate.getMonth() + 1)}.${pad(modifiedDate.getDate())}.${pad(modifiedDate.getHours())}${pad(modifiedDate.getMinutes())}`;
+        const formattedDate = modifiedDate.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+        footerVersionEl.textContent = `Version: ${versionToken} | Last updated: ${formattedDate}`;
+      }
+
+      // Physics & simulation constants
+      const FIXED_DT = 0.1;            // 10Hz deterministic simulation tick
+      const FLOOR_SPEED = 1.6;         // floors per second
+      const STOP_OVERHEAD = 2.2;       // seconds to decelerate + open/close doors
+      const PAX_TRANSFER_TIME = 0.35;  // seconds per boarding/exiting passenger
+      const SAMPLE_INTERVAL = 15;      // seconds between chart samples
+      const HIGH_FRUSTRATION_THRESHOLD = 50;
+
+      const ALGORITHMS = [
+        {
+          id: "demand-weighted",
+          name: "Surge-Aware Demand",
+          short: "Surge Demand",
+          desc: "Multi-lift surge rescue, queue-mass scoring & idle rebalancing",
+          colorVar: "--cp-accent"
+        },
+        {
+          id: "destination-dispatch",
+          name: "Destination Dispatch",
+          short: "Dest. Dispatch",
+          desc: "Pre-groups riders with shared destinations to minimize stops",
+          colorVar: "--cp-link"
+        },
+        {
+          id: "look-nearest",
+          name: "Nearest Car + LOOK",
+          short: "LOOK Nearest",
+          desc: "Classic directional collective sweep with nearest-ETA dispatch",
+          colorVar: "--cp-success"
+        },
+        {
+          id: "zoned",
+          name: "Zoned Express Sectors",
+          short: "Zoned Sectors",
+          desc: "Assigns floor bands per lift for express lobby runs + overflow",
+          colorVar: "--cp-warning"
+        },
+        {
+          id: "sweep",
+          name: "Staggered SCAN Sweep",
+          short: "SCAN Sweep",
+          desc: "Phased continuous top-to-bottom patrol across all floors",
+          colorVar: "--cp-text-muted"
+        },
+        {
+          id: "fifo",
+          name: "FIFO Baseline",
+          short: "FIFO",
+          desc: "Serves oldest waiting floor request first without intermediate pickups",
+          colorVar: "--cp-danger"
+        }
+      ];
+
+      const PRESETS = {
+        office: {
+          floors: 20, lifts: 4, capacity: 10, pattern: "balanced",
+          rate: 48, duration: 600, meetings: 3, meetingSize: 28,
+          meetingFloor: 0, meetingTarget: "lobby", seed: "sky-tower-01"
+        },
+        supertall: {
+          floors: 48, lifts: 8, capacity: 14, pattern: "morning",
+          rate: 110, duration: 600, meetings: 2, meetingSize: 35,
+          meetingFloor: 0, meetingTarget: "lobby", seed: "supertall-rush"
+        },
+        conference: {
+          floors: 16, lifts: 4, capacity: 12, pattern: "balanced",
+          rate: 36, duration: 600, meetings: 6, meetingSize: 45,
+          meetingFloor: 12, meetingTarget: "lobby", seed: "conf-exits-12f"
+        },
+        stress: {
+          floors: 30, lifts: 2, capacity: 10, pattern: "evening",
+          rate: 54, duration: 600, meetings: 4, meetingSize: 32,
+          meetingFloor: 0, meetingTarget: "lobby", seed: "stress-2lifts"
+        }
+      };
+
+      // Deterministic PRNG (xfnv1a + mulberry32)
+      function hashSeed(str) {
+        let h = 2166136261 >>> 0;
+        const text = String(str || "seed");
+        for (let i = 0; i < text.length; i++) {
+          h ^= text.charCodeAt(i);
+          h = Math.imul(h, 16777619);
+        }
+        return h >>> 0;
+      }
+
+      function createRng(seedStr) {
+        let a = hashSeed(seedStr) || 1;
+        return () => {
+          a |= 0;
+          a = (a + 0x6D2B79F5) | 0;
+          let t = Math.imul(a ^ (a >>> 15), 1 | a);
+          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+
+      function randInt(rng, min, max) {
+        return min + Math.floor(rng() * (max - min + 1));
+      }
+
+      function clamp(val, min, max) {
+        return Math.max(min, Math.min(max, val));
+      }
+
+      function pickTrip(rng, floors, pattern) {
+        const r = rng();
+        let origin = 1;
+        let destination = 2;
+
+        if (pattern === "morning") {
+          if (r < 0.72) {
+            origin = 1;
+            destination = randInt(rng, 2, floors);
+          } else if (r < 0.84) {
+            origin = randInt(rng, 2, floors);
+            destination = 1;
+          } else {
+            origin = randInt(rng, 2, floors);
+            destination = randInt(rng, 2, floors);
+          }
+        } else if (pattern === "evening") {
+          if (r < 0.72) {
+            origin = randInt(rng, 2, floors);
+            destination = 1;
+          } else if (r < 0.84) {
+            origin = 1;
+            destination = randInt(rng, 2, floors);
+          } else {
+            origin = randInt(rng, 2, floors);
+            destination = randInt(rng, 2, floors);
+          }
+        } else if (pattern === "lunch") {
+          if (r < 0.44) {
+            origin = randInt(rng, 2, floors);
+            destination = 1;
+          } else if (r < 0.80) {
+            origin = 1;
+            destination = randInt(rng, 2, floors);
+          } else {
+            origin = randInt(rng, 2, floors);
+            destination = randInt(rng, 2, floors);
+          }
+        } else if (pattern === "balanced") {
+          if (r < 0.28) {
+            origin = 1;
+            destination = randInt(rng, 2, floors);
+          } else if (r < 0.56) {
+            origin = randInt(rng, 2, floors);
+            destination = 1;
+          } else {
+            origin = randInt(rng, 2, floors);
+            destination = randInt(rng, 2, floors);
+          }
+        } else {
+          origin = randInt(rng, 1, floors);
+          destination = randInt(rng, 1, floors);
+        }
+
+        if (destination === origin) {
+          destination = origin === 1 ? randInt(rng, 2, floors) : (origin === floors ? floors - 1 : origin + 1);
+        }
+        return { origin, destination };
+      }
+
+      function generateMeetingPassengers(rng, startId, floors, surge) {
+        const list = [];
+        const spread = Math.min(10, Math.max(3, surge.size * 0.25));
+        for (let i = 0; i < surge.size; i++) {
+          const offset = rng() * spread;
+          let destination = 1;
+          if (surge.target === "lobby") {
+            if (surge.floor === 1) {
+              destination = randInt(rng, 2, floors);
+            } else {
+              destination = rng() < 0.9 ? 1 : randInt(rng, 2, floors);
+              if (destination === surge.floor) destination = 1;
+            }
+          } else {
+            destination = randInt(rng, 1, floors);
+            if (destination === surge.floor) destination = surge.floor === 1 ? 2 : 1;
+          }
+          list.push({
+            id: startId + i,
+            arrivalTime: Math.round((surge.time + offset) * 10) / 10,
+            origin: surge.floor,
+            destination,
+            isMeeting: true,
+            surgeId: surge.surgeId
+          });
+        }
+        return list;
+      }
+
+      function generateScenario(config, manualSurges = [], liftServiceEvents = []) {
+        const rng = createRng(
+          `${config.seed}|${config.floors}|${config.pattern}|${config.rate}|${config.duration}|${config.meetings}|${config.meetingSize}|${config.meetingFloor}|${config.meetingTarget}`
+        );
+        const arrivals = [];
+        let nextId = 1;
+
+        // Background Poisson arrivals
+        const lambdaPerSec = Math.max(0.01, config.rate / 60);
+        let t = 0;
+        while (t < config.duration) {
+          const u = Math.max(1e-7, rng());
+          t += -Math.log(u) / lambdaPerSec;
+          if (t >= config.duration) break;
+          const trip = pickTrip(rng, config.floors, config.pattern);
+          arrivals.push({
+            id: nextId++,
+            arrivalTime: Math.round(t * 10) / 10,
+            origin: trip.origin,
+            destination: trip.destination,
+            isMeeting: false,
+            surgeId: null
+          });
+        }
+
+        // Scheduled meeting surges
+        const surges = [];
+        const count = Math.max(0, Math.min(8, config.meetings));
+        for (let m = 0; m < count; m++) {
+          const baseTime = ((m + 1) / (count + 1)) * (config.duration * 0.88);
+          const jitter = (rng() - 0.5) * Math.min(20, config.duration * 0.05);
+          const surgeTime = clamp(Math.round((baseTime + jitter) * 10) / 10, 15, Math.max(20, config.duration - 25));
+          const floor =
+            config.meetingFloor >= 2 && config.meetingFloor <= config.floors
+              ? config.meetingFloor
+              : randInt(rng, Math.max(2, Math.ceil(config.floors * 0.3)), config.floors);
+          const surge = {
+            surgeId: `sched-${m + 1}`,
+            time: surgeTime,
+            floor,
+            size: config.meetingSize,
+            target: config.meetingTarget,
+            manual: false
+          };
+          surges.push(surge);
+          const crowd = generateMeetingPassengers(rng, nextId, config.floors, surge);
+          nextId += crowd.length;
+          arrivals.push(...crowd);
+        }
+
+        // Include any user-triggered manual meeting surges
+        for (let i = 0; i < manualSurges.length; i++) {
+          const m = manualSurges[i];
+          const clampedFloor = clamp(m.floor, 1, config.floors);
+          const surge = {
+            surgeId: `manual-${i + 1}`,
+            time: clamp(m.time, 0, Math.max(1, config.duration - 1)),
+            floor: clampedFloor,
+            size: m.size,
+            target: m.target,
+            manual: true
+          };
+          surges.push(surge);
+          const mRng = createRng(`${config.seed}|manual|${i}|${surge.floor}|${surge.time}|${surge.size}`);
+          const crowd = generateMeetingPassengers(mRng, nextId, config.floors, surge);
+          nextId += crowd.length;
+          arrivals.push(...crowd);
+        }
+
+        arrivals.sort((a, b) => a.arrivalTime - b.arrivalTime || a.id - b.id);
+        surges.sort((a, b) => a.time - b.time);
+        return { arrivals, surges, liftServiceEvents: liftServiceEvents.map((event) => ({ ...event })) };
+      }
+
+      // Compute floor bands for Zoned Express Sectors
+      function computeZones(floors, liftCount) {
+        const zones = [];
+        const upperCount = Math.max(1, floors - 1);
+        for (let i = 0; i < liftCount; i++) {
+          const min = 2 + Math.floor((i * upperCount) / liftCount);
+          const max = i === liftCount - 1 ? floors : Math.max(min, 2 + Math.floor(((i + 1) * upperCount) / liftCount) - 1);
+          zones.push({ min: Math.min(min, floors), max: Math.min(max, floors) });
+        }
+        return zones;
+      }
+
+      // Simulation Engine (used identically for live playback and headless benchmarking)
+      class ElevatorSimulation {
+        constructor(config, scenario, algorithmId) {
+          this.config = { ...config };
+          this.algorithmId = algorithmId;
+          this.floors = config.floors;
+          this.capacity = config.capacity;
+          this.duration = config.duration;
+          this.arrivals = scenario.arrivals.map((p) => ({ ...p }));
+          this.surges = scenario.surges.map((s) => ({ ...s }));
+          this.arrivalCursor = 0;
+          this.liftServiceEvents = (scenario.liftServiceEvents || [])
+            .map((event) => ({ ...event })).sort((a, b) => a.time - b.time);
+          this.liftServiceCursor = 0;
+          this.nextDynamicId = this.arrivals.reduce((max, p) => Math.max(max, p.id), 0) + 1;
+
+          this.time = 0;
+          this.done = false;
+          this.waitingByFloor = Array.from({ length: this.floors + 1 }, () => []);
+          this.activeWaitingCount = 0;
+          this.peakQueue = 0;
+
+          this.spawnedCount = 0;
+          this.deliveredCount = 0;
+          this.meetingSpawned = 0;
+          this.meetingDelivered = 0;
+          this.waitTimes = [];
+          this.tripTimes = [];
+          this.meetingWaitTimes = [];
+          this.totalWait = 0;
+          this.totalTrip = 0;
+          this.completedFrustration = 0;
+          this.completedHighlyFrustrated = 0;
+          this.maxWait = 0;
+          this.floorFlash = new Float32Array(this.floors + 1);
+          this.surgeFlash = new Float32Array(this.floors + 1);
+
+          // Metrics history for charts
+          this.samples = [{ time: 0, delivered: 0, waiting: 0 }];
+          this.nextSampleTime = SAMPLE_INTERVAL;
+
+          // Initialize lifts
+          const zones = computeZones(this.floors, config.lifts);
+          this.lifts = Array.from({ length: config.lifts }, (_, idx) => {
+            let startFloor = 1;
+            let sweepDir = 1;
+            if (algorithmId === "sweep" && config.lifts > 1) {
+              const phase = idx / config.lifts;
+              if (phase < 0.5) {
+                startFloor = Math.max(1, Math.round(1 + phase * 2 * (this.floors - 1)));
+                sweepDir = 1;
+              } else {
+                startFloor = Math.max(1, Math.round(this.floors - (phase - 0.5) * 2 * (this.floors - 1)));
+                sweepDir = -1;
+              }
+            } else if (algorithmId === "zoned") {
+              startFloor = config.pattern === "evening" ? Math.round((zones[idx].min + zones[idx].max) / 2) : 1;
+            } else if (algorithmId === "demand-weighted" && config.lifts > 1) {
+              startFloor = idx === 0 ? 1 : Math.max(1, Math.round(1 + (idx / config.lifts) * (this.floors - 1)));
+            }
+            return {
+              id: idx + 1,
+              inService: true,
+              floor: startFloor,
+              direction: algorithmId === "sweep" ? sweepDir : 0,
+              state: "idle",
+              doorTimer: 0,
+              doorTotal: 0,
+              targetFloor: null,
+              passengers: [],
+              zone: zones[idx],
+              sweepDir,
+              servedCount: 0,
+              floorsTravelled: 0,
+              stopsCount: 0,
+              rescueFloor: null,
+              fifoFloor: null,
+              fifoDir: 0
+            };
+          });
+
+          // Dispatcher assignments
+          this.callAssignments = new Map(); // key `${floor}:${dir}` -> liftId
+          this.applyLiftServiceEvents();
+        }
+
+        get availableLifts() {
+          return this.lifts.filter((lift) => lift.inService);
+        }
+
+        setLiftService(liftId, inService) {
+          const lift = this.lifts.find((item) => item.id === liftId);
+          if (!lift) throw new RangeError(`Unknown lift: ${liftId}`);
+          if (typeof inService !== "boolean") throw new TypeError("Lift service state must be a boolean");
+          lift.inService = inService;
+          lift.rescueFloor = null;
+          lift.fifoFloor = null;
+          lift.fifoDir = 0;
+          if (!inService) {
+            for (const queue of this.waitingByFloor) {
+              for (const passenger of queue) {
+                if (passenger.assignedLiftId === liftId) passenger.assignedLiftId = null;
+              }
+            }
+            this.dispatchOfflineLift(lift);
+          } else if (lift.state === "out-of-service") {
+            lift.state = "idle";
+          }
+
+          // Repartition zones so an offline car cannot strand its floor band.
+          const available = this.availableLifts;
+          const zones = computeZones(this.floors, available.length);
+          available.forEach((item, index) => { item.zone = zones[index]; });
+        }
+
+        applyLiftServiceEvents() {
+          while (this.liftServiceCursor < this.liftServiceEvents.length &&
+            this.liftServiceEvents[this.liftServiceCursor].time <= this.time) {
+            const event = this.liftServiceEvents[this.liftServiceCursor++];
+            this.setLiftService(event.liftId, event.inService);
+          }
+        }
+
+        dispatchOfflineLift(lift) {
+          if (lift.state === "doors") return;
+          if (lift.passengers.length > 0) {
+            this.selectLookTarget(lift, null);
+          } else if (Math.abs(lift.floor - Math.round(lift.floor)) < 1e-6) {
+            lift.floor = Math.round(lift.floor);
+            lift.targetFloor = null;
+            lift.direction = 0;
+            lift.state = "out-of-service";
+          } else {
+            // An empty moving car parks at the next floor, not between floors.
+            lift.targetFloor = lift.direction >= 0 ? Math.ceil(lift.floor) : Math.floor(lift.floor);
+          }
+        }
+
+        injectManualSurge(floor, size, target) {
+          const clampedFloor = clamp(floor, 1, this.floors);
+          const surge = {
+            surgeId: `live-${this.surges.length + 1}`,
+            time: Math.round(this.time * 10) / 10,
+            floor: clampedFloor,
+            size,
+            target,
+            manual: true
+          };
+          this.surges.push(surge);
+          const rng = createRng(`${this.config.seed}|live|${this.surges.length}|${clampedFloor}|${surge.time}|${size}`);
+          const crowd = generateMeetingPassengers(rng, this.nextDynamicId, this.floors, surge);
+          this.nextDynamicId += crowd.length;
+          // Insert into future arrivals sorted
+          for (const p of crowd) {
+            if (p.arrivalTime <= this.time) {
+              this.spawnPassenger(p);
+            } else {
+              this.arrivals.push(p);
+            }
+          }
+          // Re-sort only remaining arrivals
+          const tail = this.arrivals.slice(this.arrivalCursor).sort((a, b) => a.arrivalTime - b.arrivalTime || a.id - b.id);
+          this.arrivals.splice(this.arrivalCursor, tail.length, ...tail);
+          this.surgeFlash[clampedFloor] = 1.0;
+          return surge;
+        }
+
+        spawnPassenger(raw) {
+          const p = {
+            id: raw.id,
+            arrivalTime: raw.arrivalTime,
+            origin: raw.origin,
+            destination: raw.destination,
+            direction: raw.destination > raw.origin ? 1 : -1,
+            isMeeting: Boolean(raw.isMeeting),
+            surgeId: raw.surgeId || null,
+            boardTime: null,
+            exitTime: null,
+            assignedLiftId: null
+          };
+          this.waitingByFloor[p.origin].push(p);
+          this.activeWaitingCount++;
+          this.spawnedCount++;
+          if (p.isMeeting) {
+            this.meetingSpawned++;
+            this.surgeFlash[p.origin] = 1.0;
+          }
+          if (this.activeWaitingCount > this.peakQueue) {
+            this.peakQueue = this.activeWaitingCount;
+          }
+          if (this.algorithmId === "destination-dispatch") {
+            this.assignDestinationPassenger(p);
+          }
+        }
+
+        step(dt = FIXED_DT) {
+          if (this.done) return;
+          this.applyLiftServiceEvents();
+          this.time = Math.round((this.time + dt) * 1000) / 1000;
+
+          // Fade visual indicators
+          for (let f = 1; f <= this.floors; f++) {
+            if (this.floorFlash[f] > 0) this.floorFlash[f] = Math.max(0, this.floorFlash[f] - dt * 0.9);
+            if (this.surgeFlash[f] > 0) this.surgeFlash[f] = Math.max(0, this.surgeFlash[f] - dt * 0.25);
+          }
+
+          // Spawn scheduled passengers
+          while (this.arrivalCursor < this.arrivals.length && this.arrivals[this.arrivalCursor].arrivalTime <= this.time) {
+            this.spawnPassenger(this.arrivals[this.arrivalCursor]);
+            this.arrivalCursor++;
+          }
+
+          // Dispatch decisions
+          this.runDispatcher();
+
+          // Move lifts & process stops
+          for (const lift of this.lifts) {
+            this.stepLift(lift, dt);
+          }
+
+          // Track live max wait of currently waiting passengers
+          if (this.activeWaitingCount > 0) {
+            for (let f = 1; f <= this.floors; f++) {
+              const q = this.waitingByFloor[f];
+              if (q.length > 0) {
+                const oldestWait = this.time - q[0].arrivalTime;
+                if (oldestWait > this.maxWait) this.maxWait = oldestWait;
+              }
+            }
+          }
+
+          // Periodic chart sampling
+          if (this.time >= this.nextSampleTime || this.time >= this.duration) {
+            this.samples.push({
+              time: Math.min(this.time, this.duration),
+              delivered: this.deliveredCount,
+              waiting: this.activeWaitingCount
+            });
+            this.nextSampleTime += SAMPLE_INTERVAL;
+          }
+
+          if (this.time >= this.duration) {
+            this.done = true;
+          }
+        }
+
+        // Helper: distinct stops currently committed for a lift
+        getLiftDestinations(lift) {
+          const set = new Set();
+          for (const p of lift.passengers) set.add(p.destination);
+          return set;
+        }
+
+        // Helper: find waiting passengers assigned to each lift in one pass
+        getAssignedSummaryByLift() {
+          const map = new Map();
+          for (const lift of this.lifts) {
+            map.set(lift.id, { count: 0, origins: new Set(), dests: new Set(), minDest: Infinity, maxDest: -Infinity });
+          }
+          for (let f = 1; f <= this.floors; f++) {
+            const q = this.waitingByFloor[f];
+            for (let i = 0; i < q.length; i++) {
+              const p = q[i];
+              if (p.assignedLiftId && map.has(p.assignedLiftId)) {
+                const info = map.get(p.assignedLiftId);
+                info.count++;
+                info.origins.add(p.origin);
+                info.dests.add(p.destination);
+                if (p.destination < info.minDest) info.minDest = p.destination;
+                if (p.destination > info.maxDest) info.maxDest = p.destination;
+              }
+            }
+          }
+          return map;
+        }
+
+        // Destination Dispatch assignment for a single passenger
+        assignDestinationPassenger(pax, summaryMap = null) {
+          const map = summaryMap || this.getAssignedSummaryByLift();
+          let bestLift = null;
+          let bestScore = Infinity;
+
+          for (const lift of this.availableLifts) {
+            const info = map.get(lift.id);
+            const projectedLoad = lift.passengers.length + info.count;
+            if (projectedLoad >= this.capacity) continue;
+
+            const stops = new Set();
+            let sameOrigin = info.origins.has(pax.origin);
+            let sameDest = info.dests.has(pax.destination);
+            let destSum = 0;
+            let destCount = 0;
+            for (const p of lift.passengers) {
+              stops.add(p.destination);
+              if (p.destination === pax.destination) sameDest = true;
+              destSum += p.destination;
+              destCount++;
+            }
+            for (const d of info.dests) {
+              stops.add(d);
+              destSum += d;
+              destCount++;
+            }
+            for (const o of info.origins) stops.add(o);
+
+            const dist = Math.abs(lift.floor - pax.origin);
+            let dirPenalty = 0;
+            if (lift.passengers.length > 0) {
+              const onboardDir = lift.passengers[0].destination > lift.floor ? 1 : -1;
+              const ahead = (pax.origin - lift.floor) * onboardDir >= -0.01;
+              if (ahead && onboardDir === pax.direction) {
+                dirPenalty = 0;
+              } else {
+                dirPenalty = 16 + this.floors * 0.3;
+              }
+            } else if (lift.direction !== 0) {
+              const ahead = (pax.origin - lift.floor) * lift.direction >= -0.01;
+              if (ahead && lift.direction === pax.direction) dirPenalty = 0;
+              else if (ahead) dirPenalty = 5;
+              else dirPenalty = 12 + this.floors * 0.2;
+            }
+
+            // Cluster nearby destination floors into the same car to cut intermediate stops!
+            let clusterPenalty = 0;
+            if (destCount > 0) {
+              const avgDest = destSum / destCount;
+              clusterPenalty = Math.abs(pax.destination - avgDest) * 0.55;
+            }
+
+            const stopAddPenalty = (sameOrigin ? -4.0 : 3.0) + (sameDest ? -8.0 : 5.5);
+            const loadPenalty = projectedLoad * 0.9 + stops.size * 2.2;
+            const score = dist * 0.85 + dirPenalty + stopAddPenalty + clusterPenalty + loadPenalty;
+
+            if (score < bestScore) {
+              bestScore = score;
+              bestLift = lift;
+            }
+          }
+
+          if (bestLift) {
+            pax.assignedLiftId = bestLift.id;
+          } else {
+            // All cars at projected capacity: assign to car with smallest backlog & closest destination cluster
+            let fallback = null;
+            let minBacklog = Infinity;
+            for (const lift of this.availableLifts) {
+              const info = map.get(lift.id);
+              const backlog = lift.passengers.length + info.count;
+              const sameDestBonus = info.dests.has(pax.destination) ? -4 : 0;
+              const score = backlog * 10 + Math.abs(lift.floor - pax.origin) * 0.6 + sameDestBonus;
+              if (score < minBacklog) {
+                minBacklog = score;
+                fallback = lift;
+              }
+            }
+            pax.assignedLiftId = fallback ? fallback.id : null;
+          }
+
+          // Keep summaryMap fresh when batch-assigning
+          if (summaryMap && pax.assignedLiftId && summaryMap.has(pax.assignedLiftId)) {
+            const info = summaryMap.get(pax.assignedLiftId);
+            info.count++;
+            info.origins.add(pax.origin);
+            info.dests.add(pax.destination);
+          }
+        }
+
+        // Dynamic Destination Dispatch re-clustering (groups shared/nearby destinations into tight car batches)
+        rebalanceDestinationDispatch() {
+          const tickIndex = Math.round(this.time * 10);
+          const periodicReopt = tickIndex % 10 === 0; // Re-optimize every 1.0s
+
+          // Collect all waiting passengers
+          const allWaiting = [];
+          let hasUnassigned = false;
+          for (let f = 1; f <= this.floors; f++) {
+            const q = this.waitingByFloor[f];
+            for (let i = 0; i < q.length; i++) {
+              allWaiting.push(q[i]);
+              if (!q[i].assignedLiftId) hasUnassigned = true;
+            }
+          }
+          if (allWaiting.length === 0) return;
+          if (!hasUnassigned && !periodicReopt) return;
+
+          if (periodicReopt) {
+            // Clear stale assignments unless the assigned lift is right at that floor with doors/arriving
+            for (const p of allWaiting) {
+              const lift = this.lifts[p.assignedLiftId - 1];
+              if (!lift || !lift.inService || Math.abs(lift.floor - p.origin) > 1.5 || lift.passengers.length >= this.capacity) {
+                p.assignedLiftId = null;
+              }
+            }
+          }
+
+          // Order waiting riders so same origin + direction + nearby destination are batched together
+          // while prioritizing older/larger queues first
+          const floorUrgency = new Float64Array(this.floors + 1);
+          for (let f = 1; f <= this.floors; f++) {
+            const q = this.waitingByFloor[f];
+            if (q.length > 0) {
+              floorUrgency[f] = q.length * 4 + (this.time - q[0].arrivalTime);
+            }
+          }
+
+          const toAssign = allWaiting.filter((p) => !p.assignedLiftId);
+          toAssign.sort((a, b) => {
+            if (a.origin !== b.origin) {
+              const diff = floorUrgency[b.origin] - floorUrgency[a.origin];
+              if (Math.abs(diff) > 1) return diff;
+              return a.origin - b.origin;
+            }
+            if (a.direction !== b.direction) return a.direction - b.direction;
+            return a.destination - b.destination;
+          });
+
+          const summaryMap = this.getAssignedSummaryByLift();
+          for (const p of toAssign) {
+            this.assignDestinationPassenger(p, summaryMap);
+          }
+        }
+
+        // Unified boarding eligibility & direction check so stopping and boarding ALWAYS agree
+        resolveBoardDirection(lift, floor) {
+          if (lift.passengers.length > 0) {
+            return lift.passengers[0].destination > floor ? 1 : -1;
+          }
+          if (this.algorithmId === "sweep") {
+            if (floor >= this.floors) return -1;
+            if (floor <= 1) return 1;
+            return lift.sweepDir === -1 ? -1 : 1;
+          }
+          if (this.algorithmId === "fifo" && lift.fifoFloor === floor) {
+            return lift.fifoDir;
+          }
+          const q = this.waitingByFloor[floor];
+          let up = 0;
+          let down = 0;
+          for (let i = 0; i < q.length; i++) {
+            const p = q[i];
+            if (!this.isPassengerAllowedInLift(lift, floor, p)) continue;
+            if (p.direction === 1) up++;
+            else down++;
+          }
+          if (lift.direction === 1 && up > 0) return 1;
+          if (lift.direction === -1 && down > 0) return -1;
+          if (up > down) return 1;
+          if (down > up) return -1;
+          if (up > 0) {
+            for (let i = 0; i < q.length; i++) {
+              if (this.isPassengerAllowedInLift(lift, floor, q[i])) return q[i].direction;
+            }
+          }
+          return 0;
+        }
+
+        isPassengerAllowedInLift(lift, floor, p) {
+          if (!lift.inService) return false;
+          if (this.algorithmId === "destination-dispatch") {
+            return p.assignedLiftId === lift.id;
+          }
+          if (this.algorithmId === "zoned") {
+            if (lift.rescueFloor === floor) return true;
+            if (floor === 1) {
+              return p.destination >= lift.zone.min && p.destination <= lift.zone.max;
+            }
+            return true;
+          }
+          if (this.algorithmId === "fifo") {
+            return lift.fifoFloor === floor && p.direction === lift.fifoDir;
+          }
+          return true;
+        }
+
+        hasEligibleBoardingPassenger(lift, floor) {
+          if (!lift.inService) return false;
+          if (lift.passengers.length >= this.capacity) return false;
+          const q = this.waitingByFloor[floor];
+          if (q.length === 0) return false;
+
+          // Express surge rescue skips tiny stops while racing empty to a big crowd
+          if (
+            this.algorithmId === "demand-weighted" &&
+            lift.rescueFloor &&
+            lift.rescueFloor !== floor &&
+            lift.passengers.length === 0 &&
+            q.length < 3
+          ) {
+            return false;
+          }
+
+          const boardDir = this.resolveBoardDirection(lift, floor);
+          if (boardDir === 0) return false;
+          for (let i = 0; i < q.length; i++) {
+            const p = q[i];
+            if (p.direction === boardDir && this.isPassengerAllowedInLift(lift, floor, p)) {
+              return true;
+            }
+          }
+          return false;
+        }
+
+        runDispatcher() {
+          this.dispatchAvailableLifts();
+          for (const lift of this.lifts) {
+            if (!lift.inService) this.dispatchOfflineLift(lift);
+          }
+        }
+
+        dispatchAvailableLifts() {
+          const algo = this.algorithmId;
+
+          if (algo === "destination-dispatch") {
+            this.rebalanceDestinationDispatch();
+            for (const lift of this.availableLifts) {
+              if (lift.state === "doors") continue;
+              this.pickNextTargetDestination(lift);
+            }
+            return;
+          }
+
+          if (algo === "sweep") {
+            for (const lift of this.availableLifts) {
+              if (lift.state === "doors") continue;
+              this.pickNextTargetSweep(lift);
+            }
+            return;
+          }
+
+          if (algo === "fifo") {
+            this.dispatchFifo();
+            return;
+          }
+
+          if (algo === "zoned") {
+            this.dispatchZoned();
+            return;
+          }
+
+          if (algo === "demand-weighted") {
+            this.dispatchDemandWeighted();
+            return;
+          }
+
+          // Default: look-nearest
+          this.dispatchLookNearest();
+        }
+
+        // Determine if floor f has waiting passengers in given dir (0 = any)
+        countWaiting(floor, dir = 0) {
+          const q = this.waitingByFloor[floor];
+          if (dir === 0) return q.length;
+          let c = 0;
+          for (let i = 0; i < q.length; i++) {
+            if (q[i].direction === dir) c++;
+          }
+          return c;
+        }
+
+        hasOnboardDest(lift, floor) {
+          for (let i = 0; i < lift.passengers.length; i++) {
+            if (lift.passengers[i].destination === floor) return true;
+          }
+          return false;
+        }
+
+        // Compute next LOOK stop for a lift given a set of target hall floors
+        selectLookTarget(lift, assignedFloors) {
+          const cur = lift.floor;
+          const hasSpace = lift.passengers.length < this.capacity;
+          const candidates = new Set();
+
+          for (const p of lift.passengers) candidates.add(p.destination);
+          if (hasSpace && assignedFloors) {
+            for (const f of assignedFloors) candidates.add(f);
+          }
+
+          // Never get stuck on the current floor unless someone can actually alight or board right now!
+          const nearestInt = Math.round(cur);
+          if (Math.abs(cur - nearestInt) <= 0.01 && candidates.has(nearestInt)) {
+            if (this.hasOnboardDest(lift, nearestInt) || this.hasEligibleBoardingPassenger(lift, nearestInt)) {
+              lift.targetFloor = nearestInt;
+              return;
+            }
+            candidates.delete(nearestInt);
+          }
+
+          if (candidates.size === 0) {
+            lift.direction = 0;
+            lift.targetFloor = null;
+            return;
+          }
+
+          // If carrying passengers, strongly commit to their direction first
+          if (lift.passengers.length > 0) {
+            const onboardDir = lift.passengers[0].destination > cur ? 1 : -1;
+            lift.direction = onboardDir;
+          }
+
+          const arr = [...candidates];
+          const above = arr.filter((f) => f > cur + 0.01).sort((a, b) => a - b);
+          const below = arr.filter((f) => f < cur - 0.01).sort((a, b) => b - a);
+
+          if (lift.direction >= 0) {
+            if (above.length > 0) {
+              lift.direction = 1;
+              lift.targetFloor = above[0];
+            } else if (below.length > 0) {
+              lift.direction = -1;
+              lift.targetFloor = below[0];
+            }
+          } else {
+            if (below.length > 0) {
+              lift.direction = -1;
+              lift.targetFloor = below[0];
+            } else if (above.length > 0) {
+              lift.direction = 1;
+              lift.targetFloor = above[0];
+            }
+          }
+        }
+
+        // 1. LOOK + Nearest Car
+        dispatchLookNearest() {
+          const available = this.availableLifts;
+          const liftHallFloors = new Map(available.map((l) => [l.id, new Set()]));
+
+          // Collect active hall calls (floor, dir)
+          const calls = [];
+          for (let f = 1; f <= this.floors; f++) {
+            const q = this.waitingByFloor[f];
+            if (q.length === 0) continue;
+            let hasUp = false;
+            let hasDown = false;
+            for (let i = 0; i < q.length; i++) {
+              if (q[i].direction === 1) hasUp = true;
+              else hasDown = true;
+            }
+            if (hasUp) calls.push({ floor: f, dir: 1 });
+            if (hasDown) calls.push({ floor: f, dir: -1 });
+          }
+
+          // Assign each hall call to best lift via Figure-of-Suitability
+          for (const call of calls) {
+            let bestLift = null;
+            let bestCost = Infinity;
+            for (const lift of available) {
+              if (lift.passengers.length >= this.capacity) continue;
+              const dist = Math.abs(lift.floor - call.floor);
+              let cost = dist;
+              if (lift.direction === 0) {
+                cost = dist + 0.5;
+              } else {
+                const headingToward = (call.floor - lift.floor) * lift.direction >= -0.01;
+                if (headingToward && lift.direction === call.dir) {
+                  cost = dist + lift.passengers.length * 0.4;
+                } else if (headingToward) {
+                  cost = dist + this.floors * 0.5;
+                } else {
+                  cost = dist + this.floors * 1.1;
+                }
+              }
+              cost += liftHallFloors.get(lift.id).size * 2.5;
+              if (cost < bestCost) {
+                bestCost = cost;
+                bestLift = lift;
+              }
+            }
+            if (bestLift) {
+              liftHallFloors.get(bestLift.id).add(call.floor);
+            }
+          }
+
+          for (const lift of available) {
+            if (lift.state === "doors") continue;
+            this.selectLookTarget(lift, liftHallFloors.get(lift.id));
+          }
+        }
+
+        // 2. Destination Dispatch movement selection
+        pickNextTargetDestination(lift) {
+          const stops = new Set();
+          for (const p of lift.passengers) stops.add(p.destination);
+          if (lift.passengers.length < this.capacity) {
+            for (let f = 1; f <= this.floors; f++) {
+              const q = this.waitingByFloor[f];
+              for (let i = 0; i < q.length; i++) {
+                if (q[i].assignedLiftId === lift.id) {
+                  stops.add(f);
+                  break;
+                }
+              }
+            }
+          }
+          this.selectLookTarget(lift, stops);
+        }
+
+        // 3. Demand-Weighted Surge Dispatch + Idle Rebalancing
+        dispatchDemandWeighted() {
+          const available = this.availableLifts;
+          const liftTargets = new Map(available.map((l) => [l.id, new Set()]));
+          for (const lift of available) lift.rescueFloor = null;
+
+          // Build scored floor-direction demands
+          const demands = [];
+          for (let f = 1; f <= this.floors; f++) {
+            const q = this.waitingByFloor[f];
+            if (q.length === 0) continue;
+            let upCount = 0, downCount = 0, upOldest = 0, downOldest = 0;
+            for (let i = 0; i < q.length; i++) {
+              const wait = this.time - q[i].arrivalTime;
+              if (q[i].direction === 1) {
+                upCount++;
+                if (wait > upOldest) upOldest = wait;
+              } else {
+                downCount++;
+                if (wait > downOldest) downOldest = wait;
+              }
+            }
+            if (upCount > 0) {
+              demands.push({
+                floor: f,
+                dir: 1,
+                count: upCount,
+                priority: upCount * 3.2 + upOldest * 0.75
+              });
+            }
+            if (downCount > 0) {
+              demands.push({
+                floor: f,
+                dir: -1,
+                count: downCount,
+                priority: downCount * 3.2 + downOldest * 0.75
+              });
+            }
+          }
+
+          // Highest demand/meeting surges get dispatched FIRST, with MULTIPLE lifts if crowd > capacity!
+          demands.sort((a, b) => b.priority - a.priority);
+
+          const remainingCap = new Map(available.map((l) => [l.id, this.capacity - l.passengers.length]));
+
+          for (const d of demands) {
+            let needed = d.count;
+            const assignedHere = new Set();
+
+            while (needed > 0) {
+              let bestLift = null;
+              let bestScore = Infinity;
+
+              for (const lift of available) {
+                if (assignedHere.has(lift.id)) continue;
+                const free = remainingCap.get(lift.id);
+                if (free <= 0) continue;
+
+                const dist = Math.abs(lift.floor - d.floor);
+                let score = dist;
+                if (lift.direction === 0) {
+                  score = dist - 1.5;
+                } else {
+                  const ahead = (d.floor - lift.floor) * lift.direction >= -0.01;
+                  if (ahead && lift.direction === d.dir) {
+                    score = dist * 0.85;
+                  } else if (ahead) {
+                    score = dist + this.floors * 0.35;
+                  } else {
+                    score = dist + this.floors * 0.9;
+                  }
+                }
+                // Prefer emptier lifts for big meeting crowds
+                if (d.count >= this.capacity) {
+                  score += lift.passengers.length * 1.4;
+                }
+                score += liftTargets.get(lift.id).size * 2.8;
+
+                if (score < bestScore) {
+                  bestScore = score;
+                  bestLift = lift;
+                }
+              }
+
+              if (!bestLift) break;
+              assignedHere.add(bestLift.id);
+              liftTargets.get(bestLift.id).add(d.floor);
+              const free = remainingCap.get(bestLift.id);
+              const take = Math.min(free, needed);
+              remainingCap.set(bestLift.id, free - take);
+              needed -= take;
+
+              // Mark express rescue if empty car is racing to a big surge
+              if (d.count >= this.capacity && bestLift.passengers.length === 0) {
+                bestLift.rescueFloor = d.floor;
+              }
+            }
+          }
+
+          // Assign targets + proactive idle parking for completely idle lifts
+          const totalLifts = available.length;
+          for (let i = 0; i < totalLifts; i++) {
+            const lift = available[i];
+            if (lift.state === "doors") continue;
+            const assigned = liftTargets.get(lift.id);
+            if (lift.passengers.length > 0 || assigned.size > 0) {
+              this.selectLookTarget(lift, assigned);
+            } else {
+              // Proactive parking: anchor lift 0 at lobby, spread others across shaft
+              let parkFloor = 1;
+              if (this.config.pattern === "morning") {
+                parkFloor = i < Math.ceil(totalLifts * 0.75) ? 1 : Math.round(this.floors * 0.5);
+              } else if (this.config.pattern === "evening") {
+                parkFloor = Math.max(2, Math.round(2 + ((i + 0.5) / totalLifts) * (this.floors - 2)));
+              } else {
+                parkFloor = i === 0 ? 1 : Math.max(2, Math.round(1 + (i / totalLifts) * (this.floors - 1)));
+              }
+              if (Math.abs(lift.floor - parkFloor) > 0.5) {
+                lift.direction = parkFloor > lift.floor ? 1 : -1;
+                lift.targetFloor = parkFloor;
+              } else {
+                lift.direction = 0;
+                lift.targetFloor = null;
+              }
+            }
+          }
+        }
+
+        // 4. Zoned Express Sectors (Lobby + assigned floor band, with idle overflow help)
+        dispatchZoned() {
+          const available = this.availableLifts;
+          const liftTargets = new Map(available.map((l) => [l.id, new Set()]));
+
+          // Primary pass: each floor's calls go to its zone lift(s)
+          const lobbyQueue = this.waitingByFloor[1];
+          for (const lift of available) {
+            if (lift.passengers.length >= this.capacity) continue;
+            // Lobby passengers bound for this lift's zone
+            for (let i = 0; i < lobbyQueue.length; i++) {
+              const dest = lobbyQueue[i].destination;
+              if (dest >= lift.zone.min && dest <= lift.zone.max) {
+                liftTargets.get(lift.id).add(1);
+                break;
+              }
+            }
+            // Upper floor passengers inside this lift's zone
+            for (let f = lift.zone.min; f <= lift.zone.max; f++) {
+              if (this.waitingByFloor[f].length > 0) {
+                liftTargets.get(lift.id).add(f);
+              }
+            }
+          }
+
+          // Overflow assistance: completely idle lifts help floors with > capacity waiting
+          const idleLifts = available.filter(
+            (l) => l.state !== "doors" && l.passengers.length === 0 && liftTargets.get(l.id).size === 0
+          );
+          if (idleLifts.length > 0) {
+            const overloadedFloors = [];
+            for (let f = 1; f <= this.floors; f++) {
+              if (this.waitingByFloor[f].length >= Math.max(4, Math.floor(this.capacity * 0.6))) {
+                overloadedFloors.push({ floor: f, count: this.waitingByFloor[f].length });
+              }
+            }
+            overloadedFloors.sort((a, b) => b.count - a.count);
+            for (const ov of overloadedFloors) {
+              if (idleLifts.length === 0) break;
+              // Pick closest idle lift
+              let bestIdx = 0;
+              let bestDist = Infinity;
+              for (let i = 0; i < idleLifts.length; i++) {
+                const d = Math.abs(idleLifts[i].floor - ov.floor);
+                if (d < bestDist) {
+                  bestDist = d;
+                  bestIdx = i;
+                }
+              }
+              const helper = idleLifts.splice(bestIdx, 1)[0];
+              liftTargets.get(helper.id).add(ov.floor);
+              helper.rescueFloor = ov.floor;
+            }
+          }
+
+          for (const lift of available) {
+            if (lift.state === "doors") continue;
+            const assigned = liftTargets.get(lift.id);
+            if (lift.passengers.length > 0 || assigned.size > 0) {
+              this.selectLookTarget(lift, assigned);
+            } else {
+              // Park at lobby (morning/balanced) or zone midpoint (evening)
+              const home = this.config.pattern === "evening"
+                ? Math.round((lift.zone.min + lift.zone.max) / 2)
+                : 1;
+              if (Math.abs(lift.floor - home) > 0.5) {
+                lift.direction = home > lift.floor ? 1 : -1;
+                lift.targetFloor = home;
+              } else {
+                lift.direction = 0;
+                lift.targetFloor = null;
+              }
+            }
+          }
+        }
+
+        // 5. Staggered SCAN Sweep
+        pickNextTargetSweep(lift) {
+          const cur = lift.floor;
+          if (lift.sweepDir !== 1 && lift.sweepDir !== -1) lift.sweepDir = 1;
+          if (cur >= this.floors - 0.01) lift.sweepDir = -1;
+          else if (cur <= 1.01) lift.sweepDir = 1;
+
+          // If zero passengers anywhere in the building, wait smoothly
+          if (this.activeWaitingCount === 0 && lift.passengers.length === 0) {
+            lift.direction = 0;
+            lift.targetFloor = null;
+            return;
+          }
+
+          lift.direction = lift.sweepDir;
+          const hasSpace = lift.passengers.length < this.capacity;
+          let nextStop = lift.sweepDir === 1 ? this.floors : 1;
+
+          if (lift.sweepDir === 1) {
+            for (let f = Math.ceil(cur + 0.001); f <= this.floors; f++) {
+              const needDrop = this.hasOnboardDest(lift, f);
+              const needPick = hasSpace && (this.countWaiting(f, 1) > 0 || (f === this.floors && this.countWaiting(f, -1) > 0));
+              if (needDrop || needPick) {
+                nextStop = f;
+                break;
+              }
+            }
+          } else {
+            for (let f = Math.floor(cur - 0.001); f >= 1; f--) {
+              const needDrop = this.hasOnboardDest(lift, f);
+              const needPick = hasSpace && (this.countWaiting(f, -1) > 0 || (f === 1 && this.countWaiting(f, 1) > 0));
+              if (needDrop || needPick) {
+                nextStop = f;
+                break;
+              }
+            }
+          }
+          lift.targetFloor = nextStop;
+        }
+
+        // 6. FIFO Baseline (strict oldest-request dispatch, no intermediate hall pickups)
+        dispatchFifo() {
+          const available = this.availableLifts;
+          // Track floors currently claimed by lifts fetching a FIFO call
+          const claimed = new Set();
+          for (const lift of available) {
+            if (lift.fifoFloor !== null) {
+              // Validate the call still exists
+              if (this.countWaiting(lift.fifoFloor, lift.fifoDir) === 0) {
+                lift.fifoFloor = null;
+                lift.fifoDir = 0;
+              } else {
+                claimed.add(`${lift.fifoFloor}:${lift.fifoDir}`);
+              }
+            }
+          }
+
+          // Assign idle empty lifts to the oldest unclaimed waiting passenger
+          for (const lift of available) {
+            if (lift.state === "doors") continue;
+            if (lift.passengers.length > 0) {
+              // Deliver current passengers (nearest destination in current direction)
+              lift.fifoFloor = null;
+              lift.fifoDir = 0;
+              this.selectLookTarget(lift, null);
+              continue;
+            }
+            if (lift.fifoFloor !== null) {
+              lift.targetFloor = lift.fifoFloor;
+              lift.direction = lift.fifoFloor > lift.floor ? 1 : (lift.fifoFloor < lift.floor ? -1 : 0);
+              continue;
+            }
+
+            // Find oldest waiting passenger whose floor+dir is unclaimed (or any if none unclaimed)
+            let oldest = null;
+            let oldestFallback = null;
+            for (let f = 1; f <= this.floors; f++) {
+              const q = this.waitingByFloor[f];
+              if (q.length === 0) continue;
+              const p = q[0];
+              if (!oldestFallback || p.arrivalTime < oldestFallback.arrivalTime) oldestFallback = p;
+              const key = `${f}:${p.direction}`;
+              if (!claimed.has(key) && (!oldest || p.arrivalTime < oldest.arrivalTime)) {
+                oldest = p;
+              }
+            }
+            const pick = oldest || oldestFallback;
+            if (pick) {
+              lift.fifoFloor = pick.origin;
+              lift.fifoDir = pick.direction;
+              claimed.add(`${pick.origin}:${pick.direction}`);
+              lift.targetFloor = pick.origin;
+              lift.direction = pick.origin > lift.floor ? 1 : (pick.origin < lift.floor ? -1 : 0);
+            } else {
+              lift.targetFloor = null;
+              lift.direction = 0;
+            }
+          }
+        }
+
+        // Check if lift should stop at an integer floor (guaranteed consistent with processFloorStop)
+        shouldStopAtFloor(lift, floor) {
+          if (this.hasOnboardDest(lift, floor)) return true;
+          if (!this.hasEligibleBoardingPassenger(lift, floor)) return false;
+
+          if (this.algorithmId === "zoned") {
+            if (lift.rescueFloor === floor || floor === 1) return true;
+            return (floor >= lift.zone.min && floor <= lift.zone.max) || lift.targetFloor === floor;
+          }
+          return true;
+        }
+
+        stepLift(lift, dt) {
+          if (lift.state === "out-of-service") return;
+          if (lift.state === "doors") {
+            lift.doorTimer -= dt;
+            if (lift.doorTimer <= 0) {
+              lift.doorTimer = 0;
+              lift.state = "idle";
+            }
+            return;
+          }
+
+          if (lift.targetFloor === null) {
+            // Even while idle at a floor, check if someone just arrived on our exact floor
+            const f = Math.round(lift.floor);
+            if (Math.abs(lift.floor - f) < 0.02 && this.shouldStopAtFloor(lift, f)) {
+              lift.floor = f;
+              this.processFloorStop(lift, f);
+            } else {
+              lift.state = "idle";
+            }
+            return;
+          }
+
+          const diff = lift.targetFloor - lift.floor;
+          const stepDist = FLOOR_SPEED * dt;
+
+          if (Math.abs(diff) <= stepDist + 1e-6) {
+            lift.floorsTravelled += Math.abs(diff);
+            lift.floor = lift.targetFloor;
+            const arrivedFloor = Math.round(lift.floor);
+            if (this.shouldStopAtFloor(lift, arrivedFloor)) {
+              this.processFloorStop(lift, arrivedFloor);
+            } else {
+              // Reached park/turnaround floor with nobody to serve
+              lift.state = "idle";
+              lift.targetFloor = null;
+              if (this.algorithmId === "sweep") {
+                if (arrivedFloor >= this.floors) lift.sweepDir = -1;
+                if (arrivedFloor <= 1) lift.sweepDir = 1;
+              }
+            }
+          } else {
+            const dir = diff > 0 ? 1 : -1;
+            const prevFloor = lift.floor;
+            const nextFloor = prevFloor + dir * stepDist;
+            lift.direction = dir;
+            lift.state = "moving";
+
+            // Check if we cross an integer floor where we should stop
+            const crossed = dir === 1 ? Math.floor(nextFloor) : Math.ceil(nextFloor);
+            const crossedIt = dir === 1 ? (crossed > prevFloor && crossed <= nextFloor) : (crossed < prevFloor && crossed >= nextFloor);
+
+            if (crossedIt && crossed !== lift.targetFloor && this.shouldStopAtFloor(lift, crossed)) {
+              lift.floorsTravelled += Math.abs(crossed - prevFloor);
+              lift.floor = crossed;
+              this.processFloorStop(lift, crossed);
+            } else {
+              lift.floorsTravelled += stepDist;
+              lift.floor = nextFloor;
+            }
+          }
+        }
+
+        processFloorStop(lift, floor) {
+          let exited = 0;
+          let boarded = 0;
+
+          // 1. Alight passengers whose destination is this floor
+          if (lift.passengers.length > 0) {
+            const remaining = [];
+            for (const p of lift.passengers) {
+              if (p.destination === floor) {
+                p.exitTime = this.time;
+                const frustration = this.getPassengerFrustration(p);
+                this.completedFrustration += frustration;
+                if (frustration >= HIGH_FRUSTRATION_THRESHOLD) this.completedHighlyFrustrated++;
+                const trip = p.exitTime - p.arrivalTime;
+                this.tripTimes.push(trip);
+                this.totalTrip += trip;
+                this.deliveredCount++;
+                if (p.isMeeting) this.meetingDelivered++;
+                lift.servedCount++;
+                exited++;
+              } else {
+                remaining.push(p);
+              }
+            }
+            lift.passengers = remaining;
+          }
+
+          // 2. Determine boarding direction using unified resolver
+          if (this.algorithmId === "sweep") {
+            if (floor >= this.floors) lift.sweepDir = -1;
+            else if (floor <= 1) lift.sweepDir = 1;
+          }
+          let boardDir = this.resolveBoardDirection(lift, floor);
+
+          // 3. Board eligible waiting passengers up to capacity
+          const q = this.waitingByFloor[floor];
+          if (q.length > 0 && lift.passengers.length < this.capacity && boardDir !== 0) {
+            const stillWaiting = [];
+            for (let i = 0; i < q.length; i++) {
+              const p = q[i];
+              if (lift.passengers.length >= this.capacity) {
+                stillWaiting.push(p);
+                continue;
+              }
+
+              const canBoard = p.direction === boardDir && this.isPassengerAllowedInLift(lift, floor, p);
+
+              if (canBoard) {
+                p.boardTime = this.time;
+                const wait = p.boardTime - p.arrivalTime;
+                this.waitTimes.push(wait);
+                this.totalWait += wait;
+                if (wait > this.maxWait) this.maxWait = wait;
+                if (p.isMeeting) this.meetingWaitTimes.push(wait);
+                lift.passengers.push(p);
+                this.activeWaitingCount--;
+                boarded++;
+              } else {
+                stillWaiting.push(p);
+              }
+            }
+            this.waitingByFloor[floor] = stillWaiting;
+
+            // If Destination Dispatch car filled up and left assigned riders behind, release their assignment for another lift
+            if (this.algorithmId === "destination-dispatch" && lift.passengers.length >= this.capacity) {
+              for (const rem of stillWaiting) {
+                if (rem.assignedLiftId === lift.id) rem.assignedLiftId = null;
+              }
+            }
+          }
+
+          if (lift.fifoFloor === floor) {
+            lift.fifoFloor = null;
+            lift.fifoDir = 0;
+          }
+          if (lift.rescueFloor === floor) {
+            lift.rescueFloor = null;
+          }
+
+          lift.direction = lift.passengers.length > 0 ? (lift.passengers[0].destination > floor ? 1 : -1) : (this.algorithmId === "sweep" ? lift.sweepDir : boardDir);
+          if (exited > 0 || boarded > 0) {
+            lift.stopsCount++;
+            lift.state = "doors";
+            lift.doorTotal = STOP_OVERHEAD + (exited + boarded) * PAX_TRANSFER_TIME;
+            lift.doorTimer = lift.doorTotal;
+            this.floorFlash[floor] = 1.0;
+          } else {
+            lift.state = "idle";
+            lift.targetFloor = null;
+          }
+        }
+
+        getPassengerFrustration(passenger) {
+          const endTime = passenger.exitTime ?? this.time;
+          const wait = Math.max(0, (passenger.boardTime ?? endTime) - passenger.arrivalTime);
+          const ride = passenger.boardTime === null ? 0 : Math.max(0, endTime - passenger.boardTime);
+          // Allow a minimal boarding stop and two ticks of rounding, not just shaft travel.
+          const directRideTime = Math.abs(passenger.destination - passenger.origin) / FLOOR_SPEED
+            + STOP_OVERHEAD + PAX_TRANSFER_TIME + 2 * FIXED_DT;
+          const extraRideDelay = Math.max(0, ride - directRideTime);
+          return Math.min(100, wait + 0.5 * Math.max(0, wait - 30) + 0.5 * extraRideDelay);
+        }
+
+        getSummary() {
+          const riding = this.lifts.reduce((sum, l) => sum + l.passengers.length, 0);
+          const totalFloorsTravelled = this.lifts.reduce((sum, l) => sum + l.floorsTravelled, 0);
+          const sortedWaits = this.waitTimes.slice().sort((a, b) => a - b);
+          const avgWait = this.waitTimes.length > 0 ? this.totalWait / this.waitTimes.length : 0;
+          const p95Wait = sortedWaits.length > 0
+            ? sortedWaits[Math.min(sortedWaits.length - 1, Math.floor(sortedWaits.length * 0.95))]
+            : 0;
+          const avgTrip = this.tripTimes.length > 0 ? this.totalTrip / this.tripTimes.length : 0;
+          const avgMeetingWait = this.meetingWaitTimes.length > 0
+            ? this.meetingWaitTimes.reduce((s, v) => s + v, 0) / this.meetingWaitTimes.length
+            : 0;
+          const elapsedMin = Math.max(1 / 60, this.time / 60);
+          const activePassengers = this.activeWaitingCount + riding;
+          let activeFrustration = 0;
+          let activeHighlyFrustrated = 0;
+          for (const passengers of [...this.waitingByFloor, ...this.lifts.map((lift) => lift.passengers)]) {
+            for (const passenger of passengers) {
+              const frustration = this.getPassengerFrustration(passenger);
+              activeFrustration += frustration;
+              if (frustration >= HIGH_FRUSTRATION_THRESHOLD) activeHighlyFrustrated++;
+            }
+          }
+          const totalFrustration = this.completedFrustration + activeFrustration;
+
+          return {
+            algorithmId: this.algorithmId,
+            delivered: this.deliveredCount,
+            spawned: this.spawnedCount,
+            waiting: this.activeWaitingCount,
+            riding,
+            sharePct: this.spawnedCount > 0 ? (this.deliveredCount / this.spawnedCount) * 100 : 0,
+            throughputPerMin: this.deliveredCount / elapsedMin,
+            avgWait,
+            p95Wait,
+            maxWait: this.maxWait,
+            avgTrip,
+            activePassengers,
+            activeFrustration: activePassengers > 0 ? activeFrustration / activePassengers : 0,
+            activeHighlyFrustrated,
+            activeHighlyFrustratedPct: activePassengers > 0 ? 100 * activeHighlyFrustrated / activePassengers : 0,
+            overallFrustration: this.spawnedCount > 0 ? totalFrustration / this.spawnedCount : 0,
+            overallHighlyFrustratedPct: this.spawnedCount > 0
+              ? 100 * (this.completedHighlyFrustrated + activeHighlyFrustrated) / this.spawnedCount : 0,
+            meetingSpawned: this.meetingSpawned,
+            meetingDelivered: this.meetingDelivered,
+            avgMeetingWait,
+            peakQueue: this.peakQueue,
+            totalFloorsTravelled,
+            floorsPerPax: this.deliveredCount > 0 ? totalFloorsTravelled / this.deliveredCount : 0,
+            samples: this.samples
+          };
+        }
+      }
+
+      function runBenchmarkSuite(config, manualSurges, liftServiceEvents = []) {
+        const scenario = generateScenario(config, manualSurges, liftServiceEvents);
+        const results = ALGORITHMS.map((meta) => {
+          const sim = new ElevatorSimulation(config, scenario, meta.id);
+          const steps = Math.ceil(config.duration / FIXED_DT);
+          for (let i = 0; i < steps; i++) {
+            sim.step(FIXED_DT);
+          }
+          return {
+            meta,
+            ...sim.getSummary()
+          };
+        });
+
+        // Rank primarily by total passengers delivered (highest wins), tie-break by lowest avgWait, then lowest avgTrip
+        results.sort((a, b) => {
+          if (b.delivered !== a.delivered) return b.delivered - a.delivered;
+          if (Math.abs(a.avgWait - b.avgWait) > 0.05) return a.avgWait - b.avgWait;
+          return a.avgTrip - b.avgTrip;
+        });
+
+        return { scenario, results };
+      }
+
+      // Theme helper (reads CSS custom properties so zero colors are hardcoded)
+      function getThemeColors() {
+        const s = getComputedStyle(document.documentElement);
+        const get = (name) => s.getPropertyValue(name).trim() || "#888888";
+        return {
+          bg: get("--cp-bg"),
+          bgElevated: get("--cp-bg-elevated"),
+          surface: get("--cp-surface"),
+          surfaceSoft: get("--cp-surface-soft"),
+          border: get("--cp-border"),
+          borderStrong: get("--cp-border-strong"),
+          text: get("--cp-text"),
+          textMuted: get("--cp-text-muted"),
+          textSoft: get("--cp-text-soft"),
+          accent: get("--cp-accent"),
+          accentSoft: get("--cp-accent-soft"),
+          accentFg: get("--cp-accent-fg"),
+          success: get("--cp-success"),
+          danger: get("--cp-danger"),
+          warning: get("--cp-warning"),
+          link: get("--cp-link")
+        };
+      }
+
+      function formatClock(seconds) {
+        const total = Math.max(0, Math.floor(seconds));
+        const mins = Math.floor(total / 60);
+        const secs = total % 60;
+        return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+      }
+
+      // DOM References
+      const els = {
+        towerCanvas: document.getElementById("tower-canvas"),
+        throughputChart: document.getElementById("throughput-chart"),
+        queueChart: document.getElementById("queue-chart"),
+        waitChart: document.getElementById("wait-chart"),
+        activeAlgorithm: document.getElementById("active-algorithm"),
+        pause: document.getElementById("pause"),
+        restart: document.getElementById("restart"),
+        runBenchmark: document.getElementById("run-benchmark"),
+        rerunBenchmark: document.getElementById("rerun-benchmark"),
+        watchWinner: document.getElementById("watch-winner"),
+        buildingTitle: document.getElementById("building-title"),
+        buildingSubtitle: document.getElementById("building-subtitle"),
+        status: document.getElementById("status"),
+        statusText: document.getElementById("status-text"),
+        surgeFloor: document.getElementById("surge-floor"),
+        surgeCount: document.getElementById("surge-count"),
+        surgeTarget: document.getElementById("surge-target"),
+        triggerSurge: document.getElementById("trigger-surge"),
+        surgeStatus: document.getElementById("surge-status"),
+        elapsed: document.getElementById("elapsed"),
+        durationLabel: document.getElementById("duration-label"),
+        activeAlgoLabel: document.getElementById("active-algo-label"),
+        progress: document.getElementById("progress"),
+        statDelivered: document.getElementById("stat-delivered"),
+        statThroughput: document.getElementById("stat-throughput"),
+        statWaiting: document.getElementById("stat-waiting"),
+        statRiding: document.getElementById("stat-riding"),
+        statAvgWait: document.getElementById("stat-avg-wait"),
+        statFrustration: document.getElementById("stat-frustration"),
+        frustrationCard: document.getElementById("frustration-card"),
+        frustrationLevel: document.getElementById("frustration-level"),
+        frustrationMeter: document.getElementById("frustration-meter"),
+        frustrationFill: document.getElementById("frustration-fill"),
+        frustrationSummary: document.getElementById("frustration-summary"),
+        frustrationHighActive: document.getElementById("frustration-high-active"),
+        statRunFrustration: document.getElementById("stat-run-frustration"),
+        frustrationHighRun: document.getElementById("frustration-high-run"),
+        statPeak: document.getElementById("stat-peak"),
+        statMeeting: document.getElementById("stat-meeting"),
+        liftPills: document.getElementById("lift-pills"),
+        liftServiceSummary: document.getElementById("lift-service-summary"),
+        liftServiceMessage: document.getElementById("lift-service-message"),
+        activeSeed: document.getElementById("active-seed"),
+        scenarioSummary: document.getElementById("scenario-summary"),
+        benchmarkSection: document.getElementById("benchmark-section"),
+        benchmarkSubtitle: document.getElementById("benchmark-subtitle"),
+        benchmarkServiceNote: document.getElementById("benchmark-service-note"),
+        verdictKicker: document.getElementById("verdict-kicker"),
+        verdictTitle: document.getElementById("verdict-title"),
+        verdictBody: document.getElementById("verdict-body"),
+        verdictDelivered: document.getElementById("verdict-delivered"),
+        verdictRate: document.getElementById("verdict-rate"),
+        verdictWait: document.getElementById("verdict-wait"),
+        verdictFrustration: document.getElementById("verdict-frustration"),
+        verdictGain: document.getElementById("verdict-gain"),
+        benchmarkBody: document.getElementById("benchmark-body"),
+        throughputChartKey: document.getElementById("throughput-chart-key"),
+        queueChartKey: document.getElementById("queue-chart-key"),
+        settingsForm: document.getElementById("settings"),
+        cfgFloors: document.getElementById("cfg-floors"),
+        cfgLifts: document.getElementById("cfg-lifts"),
+        cfgCapacity: document.getElementById("cfg-capacity"),
+        cfgPattern: document.getElementById("cfg-pattern"),
+        cfgRate: document.getElementById("cfg-rate"),
+        cfgDuration: document.getElementById("cfg-duration"),
+        cfgMeetings: document.getElementById("cfg-meetings"),
+        cfgMeetingSize: document.getElementById("cfg-meeting-size"),
+        cfgMeetingFloor: document.getElementById("cfg-meeting-floor"),
+        cfgMeetingTarget: document.getElementById("cfg-meeting-target"),
+        cfgSpeed: document.getElementById("cfg-speed"),
+        cfgSeed: document.getElementById("cfg-seed"),
+        newSeed: document.getElementById("new-seed")
+      };
+
+      // Application state
+      let config = readConfigFromForm();
+      let manualSurges = [];
+      let liftServiceEvents = [];
+      let liftControlRows = [];
+      let activeAlgorithm = els.activeAlgorithm.value;
+      let liveScenario = null;
+      let liveSim = null;
+      let lastBenchmark = null;
+      let paused = false;
+      let playbackSpeed = Number(els.cfgSpeed.value) || 4;
+      let lastFrameTime = null;
+      let accumulator = 0;
+      let hoverFloor = null;
+      let layoutMetrics = null;
+
+      function readConfigFromForm() {
+        const floors = clamp(parseInt(els.cfgFloors.value, 10) || 20, 6, 60);
+        const lifts = clamp(parseInt(els.cfgLifts.value, 10) || 4, 1, 12);
+        const capacity = clamp(parseInt(els.cfgCapacity.value, 10) || 10, 4, 24);
+        const pattern = els.cfgPattern.value || "balanced";
+        const rate = clamp(parseInt(els.cfgRate.value, 10) || 48, 6, 150);
+        const duration = clamp(parseInt(els.cfgDuration.value, 10) || 600, 120, 1800);
+        const meetings = clamp(parseInt(els.cfgMeetings.value, 10) || 0, 0, 8);
+        const meetingSize = clamp(parseInt(els.cfgMeetingSize.value, 10) || 28, 5, 80);
+        const meetingFloorRaw = parseInt(els.cfgMeetingFloor.value, 10) || 0;
+        const meetingFloor = meetingFloorRaw > floors ? 0 : meetingFloorRaw;
+        const meetingTarget = els.cfgMeetingTarget.value || "lobby";
+        const seed = (els.cfgSeed.value || "sky-tower-01").trim();
+        return {
+          floors, lifts, capacity, pattern, rate, duration,
+          meetings, meetingSize, meetingFloor, meetingTarget, seed
+        };
+      }
+
+      function syncFloorDropdowns(floors) {
+        const prevSurge = parseInt(els.surgeFloor.value, 10);
+        const surgeOptions = [];
+        for (let f = floors; f >= 2; f--) {
+          surgeOptions.push(new Option(`Floor ${f}`, String(f)));
+        }
+        surgeOptions.push(new Option("Lobby (Floor 1)", "1"));
+        els.surgeFloor.replaceChildren(...surgeOptions);
+        const defaultSurge = prevSurge >= 1 && prevSurge <= floors ? prevSurge : Math.max(2, Math.round(floors * 0.7));
+        els.surgeFloor.value = String(defaultSurge);
+
+        const prevCfgFloor = parseInt(els.cfgMeetingFloor.value, 10) || 0;
+        const cfgOptions = [new Option("Varied upper floors (random)", "0")];
+        for (let f = floors; f >= 2; f--) {
+          cfgOptions.push(new Option(`Always Floor ${f}`, String(f)));
+        }
+        els.cfgMeetingFloor.replaceChildren(...cfgOptions);
+        els.cfgMeetingFloor.value = prevCfgFloor >= 2 && prevCfgFloor <= floors ? String(prevCfgFloor) : "0";
+      }
+
+      function sizeCanvas(canvas, logicalW, logicalH) {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const rect = canvas.getBoundingClientRect();
+        const w = Math.max(1, Math.round((rect.width || logicalW) * dpr));
+        const h = Math.max(1, Math.round((rect.height || logicalH) * dpr));
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+        }
+        const ctx = canvas.getContext("2d");
+        ctx.setTransform(w / logicalW, 0, 0, h / logicalH, 0, 0);
+        return ctx;
+      }
+
+      function drawTower() {
+        if (!liveSim) return;
+        const W = 960;
+        const H = 560;
+        const ctx = sizeCanvas(els.towerCanvas, W, H);
+        const c = getThemeColors();
+
+        ctx.clearRect(0, 0, W, H);
+        ctx.fillStyle = c.bgElevated;
+        ctx.fillRect(0, 0, W, H);
+
+        const padTop = 44;
+        const padBottom = 18;
+        const padLeft = 14;
+        const padRight = 16;
+        const floors = liveSim.floors;
+        const lifts = liveSim.lifts.length;
+
+        const labelW = 58;
+        const lobbyW = 248;
+        const rightStatsW = 68;
+        const shaftAreaX = padLeft + labelW + lobbyW + 12;
+        const shaftAreaW = W - shaftAreaX - rightStatsW - padRight;
+        const usableH = H - padTop - padBottom;
+        const floorH = usableH / floors;
+
+        layoutMetrics = { padTop, floorH, floors, W, H };
+
+        const floorToY = (f) => padTop + (floors - f) * floorH;
+
+        // Building outline
+        ctx.fillStyle = c.surface;
+        ctx.strokeStyle = c.border;
+        ctx.lineWidth = 1;
+        ctx.fillRect(padLeft + labelW, padTop, W - padLeft - labelW - padRight, usableH);
+        ctx.strokeRect(padLeft + labelW, padTop, W - padLeft - labelW - padRight, usableH);
+
+        // Column headers
+        ctx.font = "700 11px 'Segoe UI', sans-serif";
+        ctx.fillStyle = c.textMuted;
+        ctx.textAlign = "left";
+        ctx.fillText("FLOOR", padLeft + 4, 24);
+        ctx.fillText("WAITING LOBBY (click floor for meeting exit)", padLeft + labelW + 8, 24);
+        ctx.textAlign = "right";
+        ctx.fillText("QUEUE", W - padRight - 4, 24);
+
+        // Floors & waiting passengers
+        const labelStep = floors > 40 ? 5 : (floors > 24 ? 2 : 1);
+        for (let f = 1; f <= floors; f++) {
+          const y = floorToY(f);
+          const q = liveSim.waitingByFloor[f];
+
+          // Hover highlight
+          if (hoverFloor === f) {
+            ctx.fillStyle = c.accentSoft;
+            ctx.fillRect(padLeft + labelW, y, W - padLeft - labelW - padRight, floorH);
+          }
+
+          // Surge flash highlight
+          if (liveSim.surgeFlash[f] > 0.02) {
+            ctx.save();
+            ctx.globalAlpha = liveSim.surgeFlash[f] * 0.28;
+            ctx.fillStyle = c.accent;
+            ctx.fillRect(padLeft + labelW, y, lobbyW, floorH);
+            ctx.restore();
+          }
+
+          // Lobby floor tint
+          if (f === 1) {
+            ctx.fillStyle = c.surfaceSoft;
+            ctx.fillRect(padLeft + labelW, y, lobbyW, floorH);
+          }
+
+          // Floor divider line
+          ctx.strokeStyle = c.border;
+          ctx.lineWidth = f === 1 ? 1.5 : 0.75;
+          ctx.beginPath();
+          ctx.moveTo(padLeft + labelW, y + floorH);
+          ctx.lineTo(W - padRight, y + floorH);
+          ctx.stroke();
+
+          // Floor number label
+          if (f === 1 || f === floors || f % labelStep === 0 || hoverFloor === f || q.length >= 6) {
+            ctx.font = f === 1 ? "700 10px Consolas, monospace" : "600 10px Consolas, monospace";
+            ctx.fillStyle = f === 1 || hoverFloor === f ? c.accent : c.textMuted;
+            ctx.textAlign = "right";
+            ctx.fillText(f === 1 ? "1F LBY" : `F${f}`, padLeft + labelW - 8, y + floorH * 0.5 + 3.5);
+          }
+
+          // Draw waiting passengers on this floor
+          if (q.length > 0) {
+            const dotR = clamp(floorH * 0.24, 1.8, 4.2);
+            const spacing = Math.max(dotR * 2.2, 4.5);
+            const maxDots = Math.max(8, Math.floor((lobbyW - 44) / spacing));
+            const shown = Math.min(q.length, maxDots);
+            const startX = padLeft + labelW + lobbyW - 10;
+            const cy = y + floorH * 0.5;
+
+            for (let i = 0; i < shown; i++) {
+              const p = q[i];
+              const px = startX - i * spacing;
+              ctx.beginPath();
+              ctx.arc(px, cy, dotR, 0, Math.PI * 2);
+              if (p.isMeeting) {
+                ctx.fillStyle = c.accent;
+              } else {
+                ctx.fillStyle = p.direction === 1 ? c.link : c.warning;
+              }
+              ctx.fill();
+            }
+
+            // Right-side queue count badge
+            ctx.font = "700 10px Consolas, monospace";
+            ctx.textAlign = "right";
+            ctx.fillStyle = q.length >= liveSim.capacity ? c.accent : c.text;
+            ctx.fillText(`${q.length}`, W - padRight - 6, y + floorH * 0.5 + 3.5);
+          }
+        }
+
+        // Elevator shafts
+        const shaftGap = lifts > 8 ? 5 : 9;
+        const shaftW = Math.min(72, (shaftAreaW - shaftGap * (lifts - 1)) / lifts);
+        const totalShaftsW = shaftW * lifts + shaftGap * (lifts - 1);
+        const shaftStartX = shaftAreaX + (shaftAreaW - totalShaftsW) * 0.5;
+
+        for (let i = 0; i < lifts; i++) {
+          const lift = liveSim.lifts[i];
+          const sx = shaftStartX + i * (shaftW + shaftGap);
+
+          // Shaft track background
+          ctx.fillStyle = c.surfaceSoft;
+          ctx.fillRect(sx, padTop, shaftW, usableH);
+          ctx.strokeStyle = c.border;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(sx, padTop, shaftW, usableH);
+
+          // Center cable line
+          ctx.strokeStyle = c.border;
+          ctx.lineWidth = 1;
+          ctx.setLineDash([3, 4]);
+          ctx.beginPath();
+          ctx.moveTo(sx + shaftW * 0.5, padTop);
+          ctx.lineTo(sx + shaftW * 0.5, padTop + usableH);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Zoned overlay band
+          if (liveSim.algorithmId === "zoned" && lift.inService) {
+            const zTop = floorToY(lift.zone.max);
+            const zBot = floorToY(lift.zone.min) + floorH;
+            ctx.save();
+            ctx.fillStyle = c.accentSoft;
+            ctx.fillRect(sx + 1, zTop, shaftW - 2, zBot - zTop);
+            ctx.restore();
+          }
+
+          // Shaft header label
+          const dirGlyph = lift.direction === 1 ? "▲" : (lift.direction === -1 ? "▼" : "•");
+          ctx.font = "700 10px Consolas, monospace";
+          ctx.textAlign = "center";
+          ctx.fillStyle = !lift.inService || lift.passengers.length >= liveSim.capacity ? c.danger : c.text;
+          ctx.fillText(lift.inService ? `L${lift.id}${dirGlyph}${lift.passengers.length}` : `L${lift.id} OOS`, sx + shaftW * 0.5, 24);
+
+          // Target floor indicator tick
+          if (lift.targetFloor !== null) {
+            const ty = floorToY(lift.targetFloor) + floorH * 0.5;
+            ctx.fillStyle = c.accent;
+            ctx.fillRect(sx + 2, ty - 1.5, 4, 3);
+            ctx.fillRect(sx + shaftW - 6, ty - 1.5, 4, 3);
+          }
+
+          // Elevator car
+          const carY = floorToY(lift.floor);
+          const carH = Math.max(8, floorH - 2);
+          const carX = sx + 3;
+          const carW = Math.max(10, shaftW - 6);
+          const loadFrac = lift.passengers.length / liveSim.capacity;
+
+          // Car body
+          ctx.fillStyle = c.surface;
+          ctx.fillRect(carX, carY + 1, carW, carH);
+
+          // Load fill bar inside car
+          if (loadFrac > 0) {
+            ctx.fillStyle = loadFrac >= 1 ? c.danger : (lift.state === "doors" ? c.success : c.link);
+            ctx.save();
+            ctx.globalAlpha = 0.28;
+            ctx.fillRect(carX + 1, carY + 1 + carH * (1 - loadFrac), carW - 2, carH * loadFrac);
+            ctx.restore();
+          }
+
+          // Car border
+          ctx.strokeStyle = !lift.inService ? c.danger : lift.state === "doors"
+            ? c.success
+            : (loadFrac >= 1 ? c.danger : (lift.rescueFloor ? c.accent : c.borderStrong));
+          ctx.lineWidth = lift.state === "doors" || lift.rescueFloor ? 2 : 1.4;
+          ctx.strokeRect(carX, carY + 1, carW, carH);
+
+          // Door open visual cue
+          if (lift.state === "doors" && carW >= 18) {
+            ctx.fillStyle = c.success;
+            ctx.fillRect(carX + 2, carY + 2, 2.5, carH - 2);
+            ctx.fillRect(carX + carW - 4.5, carY + 2, 2.5, carH - 2);
+          }
+
+          // Passenger count inside car when tall enough
+          if (carH >= 13 && carW >= 20) {
+            ctx.font = "700 9.5px Consolas, monospace";
+            ctx.textAlign = "center";
+            ctx.fillStyle = c.text;
+            ctx.fillText(`${lift.passengers.length}/${liveSim.capacity}`, carX + carW * 0.5, carY + carH * 0.5 + 4);
+          }
+        }
+      }
+
+      function drawMultiLineChart(canvas, keyEl, results, field, unit) {
+        const W = 320;
+        const H = 150;
+        const ctx = sizeCanvas(canvas, W, H);
+        const c = getThemeColors();
+        const pad = { top: 12, right: 12, bottom: 24, left: 36 };
+        const plotW = W - pad.left - pad.right;
+        const plotH = H - pad.top - pad.bottom;
+
+        ctx.clearRect(0, 0, W, H);
+        ctx.fillStyle = c.surface;
+        ctx.fillRect(0, 0, W, H);
+
+        let maxX = 1;
+        let maxY = 1;
+        for (const r of results) {
+          for (const pt of r.samples) {
+            if (pt.time > maxX) maxX = pt.time;
+            if (pt[field] > maxY) maxY = pt[field];
+          }
+        }
+        maxY = Math.max(5, Math.ceil(maxY * 1.1));
+
+        // Gridlines & Y labels
+        ctx.strokeStyle = c.border;
+        ctx.lineWidth = 0.75;
+        ctx.font = "600 9px Consolas, monospace";
+        ctx.fillStyle = c.textMuted;
+        ctx.textAlign = "right";
+        for (let i = 0; i <= 3; i++) {
+          const frac = i / 3;
+          const y = pad.top + plotH * (1 - frac);
+          ctx.beginPath();
+          ctx.moveTo(pad.left, y);
+          ctx.lineTo(W - pad.right, y);
+          ctx.stroke();
+          ctx.fillText(String(Math.round(maxY * frac)), pad.left - 5, y + 3);
+        }
+
+        // X axis labels
+        ctx.textAlign = "left";
+        ctx.fillText("0:00", pad.left, H - 7);
+        ctx.textAlign = "center";
+        ctx.fillText(formatClock(maxX * 0.5), pad.left + plotW * 0.5, H - 7);
+        ctx.textAlign = "right";
+        ctx.fillText(formatClock(maxX), W - pad.right, H - 7);
+
+        // Vertical markers for meeting surges
+        if (lastBenchmark && lastBenchmark.scenario.surges.length > 0) {
+          ctx.save();
+          ctx.strokeStyle = c.accent;
+          ctx.globalAlpha = 0.35;
+          ctx.setLineDash([2, 3]);
+          for (const surge of lastBenchmark.scenario.surges) {
+            const x = pad.left + (surge.time / maxX) * plotW;
+            ctx.beginPath();
+            ctx.moveTo(x, pad.top);
+            ctx.lineTo(x, pad.top + plotH);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+
+        // Draw series (draw worst-to-best so winner is on top!)
+        const palette = [c.accent, c.link, c.success, c.warning, c.textMuted, c.danger];
+        const colorById = new Map();
+        results.forEach((r, idx) => colorById.set(r.meta.id, palette[idx % palette.length]));
+
+        for (let i = results.length - 1; i >= 0; i--) {
+          const r = results[i];
+          const color = colorById.get(r.meta.id);
+          ctx.strokeStyle = color;
+          ctx.lineWidth = i === 0 ? 2.4 : 1.4;
+          ctx.beginPath();
+          r.samples.forEach((pt, idx) => {
+            const x = pad.left + (pt.time / maxX) * plotW;
+            const y = pad.top + plotH * (1 - pt[field] / maxY);
+            if (idx === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          });
+          ctx.stroke();
+        }
+
+        // Populate legend
+        if (keyEl) {
+          const items = results.map((r) => {
+            const li = document.createElement("li");
+            const sw = document.createElement("span");
+            sw.className = "chart-swatch";
+            sw.style.setProperty("--swatch-color", colorById.get(r.meta.id));
+            li.appendChild(sw);
+            li.appendChild(document.createTextNode(r.meta.short));
+            return li;
+          });
+          keyEl.replaceChildren(...items);
+        }
+      }
+
+      function drawWaitBarChart(canvas, results) {
+        const W = 320;
+        const H = 150;
+        const ctx = sizeCanvas(canvas, W, H);
+        const c = getThemeColors();
+        const pad = { top: 10, right: 34, bottom: 18, left: 90 };
+        const plotW = W - pad.left - pad.right;
+        const plotH = H - pad.top - pad.bottom;
+
+        ctx.clearRect(0, 0, W, H);
+        ctx.fillStyle = c.surface;
+        ctx.fillRect(0, 0, W, H);
+
+        const maxWait = Math.max(10, ...results.map((r) => r.p95Wait));
+        const rowH = plotH / results.length;
+
+        ctx.font = "600 9.5px 'Segoe UI', sans-serif";
+        results.forEach((r, idx) => {
+          const y = pad.top + idx * rowH;
+          const barY = y + rowH * 0.2;
+          const barH = Math.max(6, rowH * 0.56);
+
+          ctx.fillStyle = idx === 0 ? c.accent : c.text;
+          ctx.textAlign = "right";
+          ctx.fillText(r.meta.short, pad.left - 8, y + rowH * 0.62);
+
+          // P95 bar (soft outline)
+          const p95W = (r.p95Wait / maxWait) * plotW;
+          ctx.fillStyle = c.surfaceSoft;
+          ctx.strokeStyle = c.borderStrong;
+          ctx.lineWidth = 1;
+          ctx.fillRect(pad.left, barY, p95W, barH);
+          ctx.strokeRect(pad.left, barY, p95W, barH);
+
+          // Avg wait bar (solid)
+          const avgW = (r.avgWait / maxWait) * plotW;
+          ctx.fillStyle = idx === 0 ? c.accent : c.link;
+          ctx.fillRect(pad.left, barY, avgW, barH);
+
+          // Label
+          ctx.font = "600 9px Consolas, monospace";
+          ctx.fillStyle = c.textMuted;
+          ctx.textAlign = "left";
+          ctx.fillText(`${r.avgWait.toFixed(0)}s`, pad.left + p95W + 4, y + rowH * 0.62);
+          ctx.font = "600 9.5px 'Segoe UI', sans-serif";
+        });
+      }
+
+      function buildLiftControls() {
+        liftControlRows = liveSim.lifts.map((lift) => {
+          const row = document.createElement("div");
+          row.className = "lift-pill";
+          const header = document.createElement("div");
+          header.className = "lift-pill-header";
+          const position = document.createElement("span");
+          const load = document.createElement("span");
+          load.className = "pill-load";
+          header.append(position, load);
+          const status = document.createElement("span");
+          status.className = "lift-service-state";
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "subtle";
+          button.addEventListener("click", () => {
+            if (liveSim.done) return;
+            const inService = !lift.inService;
+            liveSim.setLiftService(lift.id, inService);
+            liftServiceEvents.push({ time: liveSim.time, liftId: lift.id, inService });
+            els.liftServiceMessage.textContent = `Lift ${lift.id} ${inService
+              ? "restored to service" : "taken out of service; no new pickups"} at ${formatClock(liveSim.time)}.`;
+            els.benchmarkServiceNote.textContent =
+              "Results are out of date: re-run the comparison to include the latest lift service changes.";
+            updateTelemetry();
+            drawTower();
+          });
+          row.append(header, status, button);
+          return { row, position, load, status, button };
+        });
+        els.liftPills.replaceChildren(...liftControlRows.map((control) => control.row));
+      }
+
+      function updateTelemetry() {
+        if (!liveSim) return;
+        const s = liveSim.getSummary();
+        const meta = ALGORITHMS.find((a) => a.id === liveSim.algorithmId);
+
+        els.elapsed.textContent = formatClock(liveSim.time);
+        els.durationLabel.textContent = `/ ${formatClock(liveSim.duration)}`;
+        els.activeAlgoLabel.textContent = `Running: ${meta ? meta.name : liveSim.algorithmId}`;
+
+        const pct = clamp((liveSim.time / liveSim.duration) * 100, 0, 100);
+        els.progress.style.width = `${pct.toFixed(1)}%`;
+        els.progress.parentElement.setAttribute("aria-valuenow", String(Math.round(pct)));
+
+        els.statDelivered.textContent = String(s.delivered);
+        els.statThroughput.textContent = `${s.throughputPerMin.toFixed(1)}/m`;
+        els.statWaiting.textContent = String(s.waiting);
+        els.statRiding.textContent = String(s.riding);
+        els.statAvgWait.textContent = `${s.avgWait.toFixed(1)}s`;
+        const frustrationLevel = s.activePassengers === 0 ? "none" : s.activeFrustration >= 75 ? "severe"
+          : s.activeFrustration >= HIGH_FRUSTRATION_THRESHOLD ? "high"
+          : s.activeFrustration >= 25 ? "moderate" : "low";
+        const frustrationLabel = frustrationLevel[0].toUpperCase() + frustrationLevel.slice(1);
+        els.statFrustration.textContent = s.activePassengers > 0 ? s.activeFrustration.toFixed(1) : "—";
+        els.frustrationCard.dataset.level = frustrationLevel;
+        els.frustrationLevel.textContent = s.activePassengers > 0 ? `${frustrationLabel} frustration` : "No active journeys";
+        els.frustrationFill.style.width = `${s.activeFrustration.toFixed(1)}%`;
+        els.frustrationMeter.setAttribute("aria-valuenow", s.activeFrustration.toFixed(1));
+        els.frustrationMeter.setAttribute("aria-valuetext", s.activePassengers > 0
+          ? `${s.activeFrustration.toFixed(1)} out of 100, ${frustrationLevel} frustration among active passengers`
+          : "No active journeys");
+        els.frustrationSummary.textContent =
+          `Live average across ${s.activePassengers} active passengers: ${s.waiting} waiting, ${s.riding} riding. ${s.delivered} completed journeys excluded.`;
+        els.frustrationHighActive.textContent = s.activePassengers > 0
+          ? `${s.activeHighlyFrustratedPct.toFixed(1)}% (${s.activeHighlyFrustrated}/${s.activePassengers})` : "—";
+        els.statRunFrustration.textContent = s.spawned > 0 ? `${s.overallFrustration.toFixed(1)} / 100` : "—";
+        els.frustrationHighRun.textContent = s.spawned > 0 ? `${s.overallHighlyFrustratedPct.toFixed(1)}%` : "—";
+        els.statPeak.textContent = `${Math.round(s.maxWait)}s / ${s.peakQueue}`;
+        els.statMeeting.textContent = `${s.meetingDelivered} / ${s.meetingSpawned}`;
+        els.activeSeed.textContent = config.seed;
+
+        const availableCount = liveSim.availableLifts.length;
+        els.liftServiceSummary.textContent = `${availableCount} / ${liveSim.lifts.length} lifts accepting pickups.${
+          availableCount === 0 ? " All lifts offline: queues will grow until service is restored." : ""}`;
+        liveSim.lifts.forEach((l, index) => {
+          const control = liftControlRows[index];
+          const dir = l.direction === 1 ? "▲" : (l.direction === -1 ? "▼" : "•");
+          control.position.textContent = `L${l.id} F${Math.round(l.floor)} ${dir}`;
+          control.load.textContent = `${l.passengers.length}/${liveSim.capacity}`;
+          control.row.dataset.service = l.inService ? "online" : l.passengers.length > 0 ? "draining" : "offline";
+          control.status.textContent = l.inService ? "In service"
+            : l.passengers.length > 0 ? "Finishing trips" : l.state === "out-of-service" ? "Out of service" : "Parking";
+          control.button.textContent = l.inService ? "Take offline" : "Restore service";
+          control.button.setAttribute("aria-label", l.inService
+            ? `Take lift ${l.id} out of service` : `Restore lift ${l.id} to service`);
+          control.button.disabled = liveSim.done;
+        });
+
+        if (liveSim.done) {
+          els.status.dataset.state = "ended";
+          els.statusText.textContent = "Run complete";
+        } else if (paused) {
+          els.status.dataset.state = "paused";
+          els.statusText.textContent = "Paused";
+        } else {
+          els.status.dataset.state = "running";
+          els.statusText.textContent = `Running at ${playbackSpeed}×`;
+        }
+      }
+
+      function renderBenchmark(bench) {
+        lastBenchmark = bench;
+        const { results, scenario } = bench;
+        const winner = results[0];
+        const runnerUp = results[1];
+        const fifo = results.find((r) => r.meta.id === "fifo") || results[results.length - 1];
+
+        const gainCount = winner.delivered - fifo.delivered;
+        const gainPct = fifo.delivered > 0 ? (gainCount / fifo.delivered) * 100 : 0;
+        const marginCount = runnerUp ? winner.delivered - runnerUp.delivered : 0;
+
+        els.benchmarkSubtitle.textContent =
+          `${config.floors} floors · ${config.lifts} lifts (cap ${config.capacity}) · ${scenario.arrivals.length} total passengers (${scenario.surges.length} meeting surges) over ${formatClock(config.duration)}.`;
+        const serviceEventCount = scenario.liftServiceEvents.length;
+        els.benchmarkServiceNote.textContent = serviceEventCount > 0
+          ? `Includes ${serviceEventCount} timed lift service changes, replayed identically for every algorithm.`
+          : "All lifts in service throughout this benchmark.";
+
+        els.verdictKicker.textContent = winner.delivered > 0
+          ? `Best algorithm for this ${config.floors}-floor, ${config.lifts}-lift tower` : "No throughput winner for this run";
+        els.verdictTitle.textContent = winner.delivered > 0
+          ? `${winner.meta.name} moved the most passengers` : "No passengers delivered";
+        els.watchWinner.disabled = winner.delivered === 0;
+
+        let reason = "";
+        if (winner.meta.id === "destination-dispatch") {
+          reason = "Pre-grouping riders with shared destinations reduced intermediate stops per trip, freeing lift capacity faster.";
+        } else if (winner.meta.id === "demand-weighted") {
+          reason = "Queue-weighted scoring and multi-lift surge rescue mobilized multiple cars to meeting exits while idle lifts stayed positioned near demand.";
+        } else if (winner.meta.id === "zoned") {
+          reason = "Express floor bands eliminated redundant low-floor stops on tall runs while keeping lobby turnaround high.";
+        } else if (winner.meta.id === "look-nearest") {
+          reason = "Collective directional sweeps paired with nearest-ETA hall dispatch minimized empty shaft travel for this traffic mix.";
+        } else if (winner.meta.id === "sweep") {
+          reason = "Continuous staggered patrol maintained steady cadence under sustained heavy load across all floors.";
+        } else {
+          reason = "Light load allowed direct request-by-request trips without congestion penalties.";
+        }
+
+        const marginText = marginCount > 0
+          ? `ahead of ${runnerUp.meta.name} by ${marginCount} passengers`
+          : `tied on throughput with ${runnerUp.meta.name} but with faster average waits (${winner.avgWait.toFixed(1)}s vs ${runnerUp.avgWait.toFixed(1)}s)`;
+
+        els.verdictBody.textContent = winner.delivered > 0
+          ? `${winner.meta.name} delivered ${winner.delivered} of ${winner.spawned} passengers (${winner.sharePct.toFixed(1)}%), ${marginText}. ${reason}`
+          : "No algorithm delivered a passenger within this run. Check the lift service history and waiting queues, or restore service and compare again.";
+
+        els.verdictDelivered.textContent = `${winner.delivered}`;
+        els.verdictRate.textContent = `${winner.throughputPerMin.toFixed(1)}/m`;
+        els.verdictWait.textContent = `${winner.avgWait.toFixed(1)}s`;
+        els.verdictFrustration.textContent = `${winner.overallFrustration.toFixed(1)} / 100`;
+        els.verdictGain.textContent = `${gainCount >= 0 ? "+" : ""}${gainPct.toFixed(1)}%`;
+
+        // Table rows
+        const maxDelivered = Math.max(1, ...results.map((r) => r.delivered));
+        const rows = results.map((r, idx) => {
+          const tr = document.createElement("tr");
+          if (idx === 0) tr.classList.add("winner-row");
+          if (r.meta.id === activeAlgorithm) tr.classList.add("active-row");
+
+          const tdRank = document.createElement("td");
+          const badge = document.createElement("span");
+          badge.className = `rank-badge${idx === 0 ? " rank-1" : ""}`;
+          badge.textContent = `#${idx + 1}`;
+          tdRank.appendChild(badge);
+
+          const tdName = document.createElement("td");
+          tdName.className = "algo-name-cell";
+          const st = document.createElement("strong");
+          st.textContent = r.meta.name;
+          const sp = document.createElement("span");
+          sp.textContent = r.meta.desc;
+          tdName.append(st, sp);
+
+          const tdMoved = document.createElement("td");
+          tdMoved.className = "num";
+          tdMoved.textContent = String(r.delivered);
+
+          const tdBar = document.createElement("td");
+          tdBar.className = "bar-cell";
+          const pctText = document.createElement("span");
+          pctText.className = "small";
+          pctText.textContent = `${r.sharePct.toFixed(1)}%`;
+          const track = document.createElement("div");
+          track.className = "bar-track";
+          const fill = document.createElement("div");
+          fill.className = "bar-fill";
+          fill.style.width = `${clamp((r.delivered / maxDelivered) * 100, 2, 100).toFixed(1)}%`;
+          track.appendChild(fill);
+          tdBar.append(pctText, track);
+
+          const makeNum = (text) => {
+            const td = document.createElement("td");
+            td.className = "num";
+            td.textContent = text;
+            return td;
+          };
+
+          const tdAction = document.createElement("td");
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "subtle";
+          btn.textContent = r.meta.id === activeAlgorithm ? "Active" : "Watch";
+          btn.disabled = r.meta.id === activeAlgorithm;
+          btn.addEventListener("click", () => {
+            activeAlgorithm = r.meta.id;
+            els.activeAlgorithm.value = activeAlgorithm;
+            restartLiveSimulation();
+            renderBenchmark(lastBenchmark);
+          });
+          tdAction.appendChild(btn);
+
+          tr.append(
+            tdRank,
+            tdName,
+            tdMoved,
+            tdBar,
+            makeNum(`${r.throughputPerMin.toFixed(1)}`),
+            makeNum(`${r.avgWait.toFixed(1)}s`),
+            makeNum(`${r.p95Wait.toFixed(1)}s`),
+            makeNum(`${r.avgTrip.toFixed(1)}s`),
+            makeNum(`${r.overallFrustration.toFixed(1)}`),
+            makeNum(`${r.overallHighlyFrustratedPct.toFixed(1)}%`),
+            makeNum(r.meetingSpawned > 0 ? `${r.avgMeetingWait.toFixed(1)}s` : "—"),
+            makeNum(`${r.floorsPerPax.toFixed(1)}`),
+            tdAction
+          );
+          return tr;
+        });
+        els.benchmarkBody.replaceChildren(...rows);
+
+        drawMultiLineChart(els.throughputChart, els.throughputChartKey, results, "delivered", "pax");
+        drawMultiLineChart(els.queueChart, els.queueChartKey, results, "waiting", "waiting");
+        drawWaitBarChart(els.waitChart, results);
+      }
+
+      function restartLiveSimulation() {
+        liveScenario = generateScenario(config, manualSurges, liftServiceEvents);
+        liveSim = new ElevatorSimulation(config, liveScenario, activeAlgorithm);
+        buildLiftControls();
+        paused = false;
+        els.pause.textContent = "Pause";
+        accumulator = 0;
+        lastFrameTime = null;
+        els.buildingTitle.textContent = `${config.floors}-Floor Skyscraper · ${config.lifts} Lift${config.lifts === 1 ? "" : "s"}`;
+        els.scenarioSummary.textContent =
+          `${liveScenario.arrivals.length} scheduled riders · ${liveScenario.surges.length} meeting exit${liveScenario.surges.length === 1 ? "" : "s"}`;
+        updateTelemetry();
+        drawTower();
+      }
+
+      function applySettingsAndRun({ resetManual = true } = {}) {
+        config = readConfigFromForm();
+        syncFloorDropdowns(config.floors);
+        if (resetManual) {
+          manualSurges = [];
+          liftServiceEvents = [];
+          els.liftServiceMessage.textContent = "Take any lift offline or restore it while the simulation runs.";
+          els.surgeStatus.textContent =
+            config.meetings > 0
+              ? `${config.meetings} scheduled meeting exit${config.meetings === 1 ? "" : "s"} active. Click any floor or press Release to force more.`
+              : "No scheduled meetings. Click any floor or press Release to force a meeting exit crowd.";
+        }
+        const bench = runBenchmarkSuite(config, manualSurges, liftServiceEvents);
+        renderBenchmark(bench);
+        restartLiveSimulation();
+      }
+
+      function triggerManualMeeting(floor) {
+        if (!liveSim) return;
+        const size = clamp(parseInt(els.surgeCount.value, 10) || 25, 5, 80);
+        const target = els.surgeTarget.value || "lobby";
+        const surge = liveSim.injectManualSurge(floor, size, target);
+        manualSurges.push({
+          time: surge.time,
+          floor: surge.floor,
+          size: surge.size,
+          target: surge.target
+        });
+        const goalLabel = target === "lobby" ? "exiting to Lobby" : "dispersing across floors";
+        els.surgeStatus.textContent =
+          `Released ${size} people on Floor ${surge.floor} (${goalLabel}) at ${formatClock(surge.time)}. Click "Find Best Algorithm" to include this surge in the comparison.`;
+        updateTelemetry();
+        drawTower();
+      }
+
+      // Animation loop
+      function tick(now) {
+        if (lastFrameTime === null) lastFrameTime = now;
+        const realDt = Math.min(0.1, Math.max(0, (now - lastFrameTime) / 1000));
+        lastFrameTime = now;
+
+        if (!paused && liveSim && !liveSim.done) {
+          accumulator += realDt * playbackSpeed;
+          let guard = 0;
+          while (accumulator >= FIXED_DT && !liveSim.done && guard < 40) {
+            liveSim.step(FIXED_DT);
+            accumulator -= FIXED_DT;
+            guard++;
+          }
+          if (liveSim.done) {
+            // Replay manual surges and lift outages in the end-of-run comparison.
+            const bench = runBenchmarkSuite(config, manualSurges, liftServiceEvents);
+            renderBenchmark(bench);
+          }
+          updateTelemetry();
+          drawTower();
+        }
+        requestAnimationFrame(tick);
+      }
+
+      // Event Listeners
+      els.activeAlgorithm.addEventListener("change", () => {
+        activeAlgorithm = els.activeAlgorithm.value;
+        restartLiveSimulation();
+        if (lastBenchmark) renderBenchmark(lastBenchmark);
+      });
+
+      els.pause.addEventListener("click", () => {
+        paused = !paused;
+        els.pause.textContent = paused ? "Resume" : "Pause";
+        updateTelemetry();
+      });
+
+      els.restart.addEventListener("click", () => {
+        restartLiveSimulation();
+      });
+
+      const handleRunBenchmark = () => {
+        const bench = runBenchmarkSuite(config, manualSurges, liftServiceEvents);
+        renderBenchmark(bench);
+        els.benchmarkSection.scrollIntoView?.({ behavior: "smooth", block: "start" });
+      };
+      els.runBenchmark.addEventListener("click", handleRunBenchmark);
+      els.rerunBenchmark.addEventListener("click", () => {
+        const bench = runBenchmarkSuite(config, manualSurges, liftServiceEvents);
+        renderBenchmark(bench);
+      });
+
+      els.watchWinner.addEventListener("click", () => {
+        if (!lastBenchmark || !lastBenchmark.results.length) return;
+        activeAlgorithm = lastBenchmark.results[0].meta.id;
+        els.activeAlgorithm.value = activeAlgorithm;
+        restartLiveSimulation();
+        renderBenchmark(lastBenchmark);
+        window.scrollTo?.({ top: 0, behavior: "smooth" });
+      });
+
+      els.triggerSurge.addEventListener("click", () => {
+        const floor = parseInt(els.surgeFloor.value, 10) || Math.max(2, Math.round(config.floors * 0.7));
+        triggerManualMeeting(floor);
+      });
+
+      els.cfgSpeed.addEventListener("change", () => {
+        playbackSpeed = clamp(Number(els.cfgSpeed.value) || 4, 1, 32);
+        updateTelemetry();
+      });
+
+      els.cfgFloors.addEventListener("change", () => {
+        const f = clamp(parseInt(els.cfgFloors.value, 10) || 20, 6, 60);
+        syncFloorDropdowns(f);
+      });
+
+      els.settingsForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        if (els.settingsForm.reportValidity && !els.settingsForm.reportValidity()) return;
+        applySettingsAndRun({ resetManual: true });
+      });
+
+      els.newSeed.addEventListener("click", () => {
+        const token = Math.random().toString(36).slice(2, 8);
+        els.cfgSeed.value = `tower-${token}`;
+        applySettingsAndRun({ resetManual: true });
+      });
+
+      // Presets
+      document.querySelectorAll?.(".preset-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const p = PRESETS[btn.dataset.preset];
+          if (!p) return;
+          els.cfgFloors.value = String(p.floors);
+          els.cfgLifts.value = String(p.lifts);
+          els.cfgCapacity.value = String(p.capacity);
+          els.cfgPattern.value = p.pattern;
+          els.cfgRate.value = String(p.rate);
+          els.cfgDuration.value = String(p.duration);
+          els.cfgMeetings.value = String(p.meetings);
+          els.cfgMeetingSize.value = String(p.meetingSize);
+          syncFloorDropdowns(p.floors);
+          els.cfgMeetingFloor.value = String(p.meetingFloor);
+          els.cfgMeetingTarget.value = p.meetingTarget;
+          els.cfgSeed.value = p.seed;
+          applySettingsAndRun({ resetManual: true });
+        });
+      });
+
+      // Click & hover on building canvas to trigger a meeting exit directly on any floor
+      function floorFromPointerEvent(ev) {
+        if (!layoutMetrics) return null;
+        const rect = els.towerCanvas.getBoundingClientRect();
+        if (!rect.height) return null;
+        const y = ((ev.clientY - rect.top) / rect.height) * layoutMetrics.H;
+        const rel = y - layoutMetrics.padTop;
+        if (rel < 0 || rel > layoutMetrics.floorH * layoutMetrics.floors) return null;
+        const idxFromTop = Math.floor(rel / layoutMetrics.floorH);
+        return clamp(layoutMetrics.floors - idxFromTop, 1, layoutMetrics.floors);
+      }
+
+      els.towerCanvas.addEventListener("mousemove", (ev) => {
+        const f = floorFromPointerEvent(ev);
+        if (f !== hoverFloor) {
+          hoverFloor = f;
+          drawTower();
+        }
+      });
+      els.towerCanvas.addEventListener("mouseleave", () => {
+        if (hoverFloor !== null) {
+          hoverFloor = null;
+          drawTower();
+        }
+      });
+      els.towerCanvas.addEventListener("click", (ev) => {
+        const f = floorFromPointerEvent(ev);
+        if (f !== null) {
+          els.surgeFloor.value = String(f);
+          triggerManualMeeting(f);
+        }
+      });
+
+      // Responsive canvas redraws
+      if (typeof ResizeObserver !== "undefined") {
+        const ro = new ResizeObserver(() => {
+          drawTower();
+          if (lastBenchmark) {
+            drawMultiLineChart(els.throughputChart, els.throughputChartKey, lastBenchmark.results, "delivered", "pax");
+            drawMultiLineChart(els.queueChart, els.queueChartKey, lastBenchmark.results, "waiting", "waiting");
+            drawWaitBarChart(els.waitChart, lastBenchmark.results);
+          }
+        });
+        ro.observe(els.towerCanvas);
+      }
+
+      // Expose simulation API for deterministic testing & inspection
+      window.__ELEVATOR_SIM__ = {
+        ALGORITHMS,
+        PRESETS,
+        generateScenario,
+        ElevatorSimulation,
+        runBenchmarkSuite,
+        getState: () => ({ config, activeAlgorithm, liveSim, lastBenchmark, manualSurges, liftServiceEvents })
+      };
+
+      // Boot
+      syncFloorDropdowns(config.floors);
+      applySettingsAndRun({ resetManual: true });
+      requestAnimationFrame(tick);
+    })();
+  </script>
+</body>
+</html>

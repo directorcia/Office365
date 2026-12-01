@@ -8,7 +8,7 @@ Practical scripts, tools, and simulation assets for Microsoft 365 administration
 
 ## Simulators
 
-Use these interactive simulators to walk through common Microsoft 365 security scenarios.
+Use these interactive simulators to explore Microsoft 365 security scenarios and other models.
 
 | Simulator | What it helps with |
 | --- | --- |
@@ -17,6 +17,7 @@ Use these interactive simulators to walk through common Microsoft 365 security s
 | [M365 License Coverage](https://directorcia.github.io/Office365/m365-license-coverage-sim.html) | Compares selected Microsoft 365 products with security and compliance requirements, highlighting illustrative gaps and potential overlaps. |
 | [Image Model Comparison](https://directorcia.github.io/Office365/image-comparison.html) | Compares image-generation results from different models, including creation dates and image properties. |
 | [Grow Bugs](https://directorcia.github.io/Office365/grow-bugs.html) | Explores bug survival in seeded, configurable habitats with optional evolution and renewable food. |
+| [Skyscraper Elevators](https://directorcia.github.io/Office365/skyscraper-elevators.html) | Simulates configurable towers, random passenger arrivals, meeting-exit crowds, and lift outages; compares six dispatch algorithms by throughput, wait times, and passenger frustration. |
 
 ## Games
 
