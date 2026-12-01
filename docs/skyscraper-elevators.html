@@ -159,6 +159,7 @@
       flex-wrap: wrap;
       align-items: center;
     }
+    .intro > .actions { max-width: 100%; align-items: flex-end; }
 
     button {
       min-height: 40px;
@@ -191,27 +192,31 @@
     button:disabled { opacity: 0.5; cursor: not-allowed; }
 
     .algo-select-wrap {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      background: var(--cp-surface);
-      border: 1px solid var(--cp-border);
-      border-radius: 0.625rem;
-      padding: 0 10px 0 12px;
-      min-height: 40px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      width: 288px;
+      max-width: 100%;
+      min-width: 0;
       font-size: 12px;
       font-weight: 700;
-      color: var(--cp-text-muted);
+      color: var(--cp-text);
     }
     .algo-select-wrap select {
-      border: none;
-      background: transparent;
+      width: 100%;
+      min-width: 0;
+      min-height: 44px;
+      border: 1px solid var(--cp-border-strong);
+      border-radius: 0.625rem;
+      background: var(--cp-surface);
       color: var(--cp-text);
-      font-weight: 700;
-      font-size: 13px;
-      padding: 4px 2px;
+      font-weight: 600;
+      font-size: 16px;
+      padding: 10px 12px;
       cursor: pointer;
     }
+    .algo-select-wrap select:hover { border-color: var(--cp-accent); }
+    .algo-select-wrap option { background: var(--cp-surface); color: var(--cp-text); }
 
     .dashboard {
       display: grid;
@@ -750,6 +755,8 @@
     @media (max-width: 560px) {
       .shell { padding: 16px 14px 32px; }
       .settings-grid { grid-template-columns: 1fr; }
+      .intro > .actions, .algo-select-wrap { width: 100%; }
+      .algo-select-wrap select { padding: 10px 8px; }
     }
   </style>
 </head>
