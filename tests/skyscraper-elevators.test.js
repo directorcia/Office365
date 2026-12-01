@@ -193,15 +193,259 @@ test("empty lifts keep approaching their pickup without dispatch oscillation in 
   }
 });
 
-test("idle surge-aware lifts finish parking at a floor instead of hesitating between floors", () => {
+test("idle surge-aware and zoned lifts finish parking at a floor instead of hesitating between floors", () => {
   const { api } = createSimHarness();
-  const sim = new api.ElevatorSimulation(api.PRESETS.office, { arrivals: [], surges: [] }, "demand-weighted");
-  const lift = sim.lifts[1];
-  lift.floor = 5.6;
-  for (let i = 0; i < 20; i++) sim.step();
-  assert.equal(lift.floor, 6);
-  assert.equal(lift.state, "idle");
-  assert.equal(lift.targetFloor, null);
+  for (const [algorithm, start, home] of [["demand-weighted", 5.6, 6], ["zoned", 1.4, 1]]) {
+    const sim = new api.ElevatorSimulation(api.PRESETS.office, { arrivals: [], surges: [] }, algorithm);
+    const lift = sim.lifts[1];
+    lift.floor = start;
+    for (let i = 0; i < 20; i++) sim.step();
+    assert.equal(lift.floor, home, `${algorithm}: car parks exactly at the floor`);
+    assert.equal(lift.state, "idle");
+    assert.equal(lift.targetFloor, null);
+  }
+});
+
+test("stationary pickups at the lobby, intermediate floors and top floor happen before departure for every algorithm", () => {
+  const { api } = createSimHarness();
+  const cfg = { ...api.PRESETS.office, floors: 6, lifts: 1 };
+  const failures = [];
+  for (const { id } of api.ALGORITHMS) {
+    for (const [origin, destination] of [[1, 6], [3, 6], [3, 1], [6, 1]]) {
+      const sim = new api.ElevatorSimulation(cfg, { arrivals: [], surges: [] }, id);
+      const lift = sim.lifts[0];
+      lift.floor = origin;
+      if (id === "sweep") lift.sweepDir = destination > origin ? 1 : -1;
+      sim.spawnPassenger({ id: 1, arrivalTime: 0, origin, destination });
+      sim.step();
+      if (lift.floor !== origin || lift.passengers.length !== 1 || lift.state !== "doors") {
+        failures.push(`${id}: ${origin} -> ${destination} left without boarding`);
+      }
+    }
+  }
+  assert.deepEqual(failures, []);
+});
+
+test("an open-door boarding window admits new eligible passengers without restarting the stop or exceeding capacity", () => {
+  const { api } = createSimHarness();
+  const cfg = { ...api.PRESETS.office, floors: 6, lifts: 1, capacity: 4 };
+  const failures = [];
+  for (const { id } of api.ALGORITHMS) {
+    const sim = new api.ElevatorSimulation(cfg, {
+      arrivals: [0.1, 1, 1.1, 1.2, 1.3].map((arrivalTime, i) => ({
+        id: i + 1, arrivalTime, origin: 1, destination: 6
+      })), surges: []
+    }, id);
+    for (let i = 0; i < 15; i++) sim.step();
+    const lift = sim.lifts[0];
+    if (lift.floor !== 1 || lift.passengers.length !== 4 || sim.activeWaitingCount !== 1) {
+      failures.push(`${id}: did not fill available space during the original boarding window`);
+    }
+    assert.ok(lift.passengers.length <= cfg.capacity, `${id}: car capacity exceeded`);
+    assert.equal(lift.stopsCount, 1, `${id}: late boarding must not count as another stop`);
+    for (let i = 0; i < 25; i++) sim.step();
+    if (lift.floor <= 1 || lift.stopsCount !== 1) {
+      failures.push(`${id}: late boarding restarted the complete door cycle`);
+    }
+  }
+  assert.deepEqual(failures, []);
+});
+
+test("FIFO retains its pickup while boarding but still skips intermediate hall calls", () => {
+  const { api } = createSimHarness();
+  const sim = new api.ElevatorSimulation(
+    { ...api.PRESETS.office, floors: 6, lifts: 1 },
+    { arrivals: [
+      { id: 1, arrivalTime: 0.1, origin: 1, destination: 6 },
+      { id: 2, arrivalTime: 0.2, origin: 3, destination: 5 },
+      { id: 3, arrivalTime: 1, origin: 1, destination: 4 }
+    ], surges: [] }, "fifo"
+  );
+  for (let i = 0; i < 12; i++) sim.step();
+  const first = sim.lifts[0].passengers.find((p) => p.id === 1);
+  const late = sim.lifts[0].passengers.find((p) => p.id === 3);
+  const intermediate = sim.waitingByFloor[3][0];
+  assert.ok(late, "FIFO must collect the late lobby arrival while its pickup doors are open");
+  assert.equal(late.boardTime, 1);
+  for (let i = 0; i < 2000 && sim.deliveredCount < 3; i++) sim.step();
+  assert.equal(sim.deliveredCount, 3);
+  assert.ok(intermediate.boardTime >= first.exitTime, "FIFO completes its batch before collecting an intermediate call");
+});
+
+test("all algorithms clear 480 finite-demand configuration cases without lost passengers, capacity violations or deadlocks", (t) => {
+  const { api } = createSimHarness();
+  const patterns = ["balanced", "morning", "evening", "lunch", "random"];
+  const failures = [];
+  let cases = 0;
+  for (const floors of [6, 60]) {
+    for (const lifts of [1, 12]) {
+      for (const capacity of [4, 24]) {
+        for (const [patternIndex, pattern] of patterns.entries()) {
+          for (const meetingTarget of ["lobby", "mixed"]) {
+            const cfg = { ...api.PRESETS.office, floors, lifts, capacity, pattern, meetingTarget,
+              duration: 1800, rate: capacity === 4 ? 6 : 150, meetings: 1, meetingSize: 5,
+              meetingFloor: [0, 2, floors][patternIndex % 3],
+              seed: `service-matrix-${floors}-${lifts}-${capacity}-${pattern}-${meetingTarget}` };
+            const source = api.generateScenario({ ...cfg, duration: 120 });
+            const arrivals = [
+              ...source.arrivals.filter((p) => !p.isMeeting).slice(0, 8)
+                .map((p, i) => ({ ...p, arrivalTime: 0.1 + i * 0.2 })),
+              ...source.arrivals.filter((p) => p.isMeeting).map((p, i) => ({ ...p, arrivalTime: 3 + i * 0.2 }))
+            ].sort((a, b) => a.arrivalTime - b.arrivalTime);
+            const liftServiceEvents = patternIndex % 2 === 0 ? [] : [
+              ...Array.from({ length: lifts }, (_, i) => ({ time: 2, liftId: i + 1, inService: false })),
+              { time: 6, liftId: lifts, inService: true },
+              ...Array.from({ length: lifts - 1 }, (_, i) => ({ time: 12, liftId: i + 1, inService: true }))
+            ];
+            for (const { id } of api.ALGORITHMS) {
+              const label = `${id}, ${floors}F/${lifts}L/cap${capacity}, ${pattern}/${meetingTarget}`;
+              const sim = new api.ElevatorSimulation(cfg, { arrivals, surges: source.surges, liftServiceEvents }, id);
+              const passengers = new Map();
+              for (let step = 0; !sim.done; step++) {
+                const cursor = sim.arrivalCursor;
+                sim.step();
+                if (sim.arrivalCursor !== cursor) {
+                  for (const p of [...sim.waitingByFloor.flat(), ...sim.lifts.flatMap((lift) => lift.passengers)]) {
+                    passengers.set(p.id, p);
+                  }
+                }
+                if (step % 10 === 0) {
+                  const waiting = sim.waitingByFloor.reduce((sum, queue) => sum + queue.length, 0);
+                  const riding = sim.lifts.reduce((sum, lift) => sum + lift.passengers.length, 0);
+                  assert.equal(waiting, sim.activeWaitingCount, `${label}: queue accounting`);
+                  assert.equal(waiting + riding + sim.deliveredCount, sim.spawnedCount, `${label}: passenger conservation`);
+                  for (const lift of sim.lifts) {
+                    assert.ok(lift.passengers.length <= capacity, `${label}: capacity exceeded`);
+                    assert.ok(Number.isFinite(lift.floor) && lift.floor >= 1 && lift.floor <= floors, `${label}: invalid car position`);
+                  }
+                }
+                if (sim.deliveredCount === arrivals.length && sim.liftServiceCursor === liftServiceEvents.length) break;
+              }
+              assert.equal(passengers.size, arrivals.length, `${label}: every arrival was tracked`);
+              if (sim.deliveredCount !== arrivals.length || [...passengers.values()].some((p) => p.exitTime === null)) {
+                failures.push(`${label}: ${arrivals.length - sim.deliveredCount} unfinished`);
+              }
+              cases++;
+            }
+          }
+        }
+      }
+    }
+  }
+  t.diagnostic(`${cases} finite-demand scenarios exercised all six algorithms, five traffic patterns, both meeting goals and service restoration.`);
+  assert.deepEqual(failures, []);
+});
+
+test("all algorithms deliver live crowds from the lobby, intermediate and top floors for both meeting goals and size limits", (t) => {
+  const { api } = createSimHarness();
+  const cfg = { ...api.PRESETS.office, floors: 6, lifts: 2, capacity: 4, duration: 1800 };
+  const failures = [];
+  let cases = 0;
+  for (const { id } of api.ALGORITHMS) {
+    for (const floor of [1, 3, 6]) {
+      for (const target of ["lobby", "mixed"]) {
+        for (const size of [5, 80]) {
+          const label = `${id}, Floor ${floor}, ${target}, ${size} passengers`;
+          const sim = new api.ElevatorSimulation(cfg, { arrivals: [], surges: [] }, id);
+          sim.injectManualSurge(floor, size, target);
+          const arrivals = [...sim.arrivals, ...sim.waitingByFloor.flat()];
+          assert.equal(arrivals.length, size, `${label}: exact crowd size`);
+          assert.ok(arrivals.every((p) => p.origin === floor && p.destination !== floor &&
+            p.destination >= 1 && p.destination <= cfg.floors), `${label}: valid trips`);
+          if (target === "lobby" && floor !== 1 && arrivals.some((p) => p.destination !== 1)) {
+            failures.push(`${label}: exit-to-lobby option generated another destination`);
+          }
+          while (!sim.done && sim.deliveredCount < size) {
+            sim.step();
+            assert.ok(sim.lifts.every((lift) => lift.passengers.length <= cfg.capacity), `${label}: capacity exceeded`);
+          }
+          assert.equal(sim.meetingSpawned, size, `${label}: all crowd members arrived`);
+          assert.equal(sim.meetingDelivered, size, `${label}: all crowd members delivered`);
+          assert.equal(sim.activeWaitingCount, 0, `${label}: no stranded crowd`);
+          cases++;
+        }
+      }
+    }
+  }
+  t.diagnostic(`${cases} live-crowd scenarios covered all algorithms, both meeting goals, 5/80-person waves and lobby/upper-floor origins.`);
+  assert.deepEqual(failures, []);
+});
+
+test("meeting controls explain upper-floor travel when a crowd starts in the lobby", () => {
+  const { api, element } = createSimHarness();
+  element("surge-floor").value = "1";
+  element("surge-floor").dispatch("change");
+  assert.match(element("surge-lobby-target").textContent, /upper floors/i);
+  element("trigger-surge").dispatch("click");
+  assert.match(element("surge-status").textContent, /leaving the Lobby for upper floors/);
+  const { liveSim } = api.getState();
+  const crowd = [...liveSim.arrivals, ...liveSim.waitingByFloor.flat()].filter((p) => p.isMeeting && p.origin === 1);
+  assert.ok(crowd.length > 0 && crowd.every((p) => p.destination > 1));
+  element("surge-floor").value = "3";
+  element("surge-floor").dispatch("change");
+  assert.equal(element("surge-lobby-target").textContent, "Exit to Lobby (1F)");
+});
+
+test("all algorithms preserve capacity and passenger accounting at traffic, meeting and duration limits", (t) => {
+  const { api } = createSimHarness();
+  const profiles = [
+    { floors: 6, lifts: 1, capacity: 4, pattern: "morning", rate: 150, duration: 120,
+      meetings: 8, meetingSize: 80, meetingFloor: 6, meetingTarget: "lobby", seed: "overloaded-lobby" },
+    { floors: 60, lifts: 12, capacity: 24, pattern: "evening", rate: 6, duration: 1800,
+      meetings: 0, meetingSize: 5, meetingFloor: 0, meetingTarget: "mixed", seed: "long-tall-tower" },
+    { floors: 60, lifts: 12, capacity: 4, pattern: "lunch", rate: 150, duration: 120,
+      meetings: 8, meetingSize: 80, meetingFloor: 0, meetingTarget: "mixed", seed: "overloaded-mixed" }
+  ];
+  for (const cfg of profiles) {
+    const scenario = api.generateScenario(cfg);
+    assert.equal(scenario.surges.length, cfg.meetings);
+    assert.equal(scenario.arrivals.filter((p) => p.isMeeting).length, cfg.meetings * cfg.meetingSize);
+    for (const { id } of api.ALGORITHMS) {
+      const label = `${id}, ${cfg.seed}`;
+      const sim = new api.ElevatorSimulation(cfg, scenario, id);
+      while (!sim.done) {
+        sim.step();
+        if (Math.round(sim.time * 10) % 10 === 0) {
+          const waiting = sim.waitingByFloor.reduce((sum, queue) => sum + queue.length, 0);
+          const riding = sim.lifts.reduce((sum, lift) => sum + lift.passengers.length, 0);
+          assert.equal(waiting, sim.activeWaitingCount, `${label}: waiting count`);
+          assert.equal(sim.spawnedCount, sim.deliveredCount + waiting + riding, `${label}: passenger conservation`);
+          for (const lift of sim.lifts) {
+            assert.ok(lift.passengers.length <= cfg.capacity, `${label}: capacity`);
+            assert.ok(lift.floor >= 1 && lift.floor <= cfg.floors, `${label}: shaft bounds`);
+          }
+        }
+      }
+      assert.equal(sim.time, cfg.duration, `${label}: run ends at the selected duration`);
+      assert.equal(sim.spawnedCount, scenario.arrivals.length, `${label}: every scheduled arrival spawned`);
+      assert.ok(sim.deliveredCount > 0, `${label}: cars make delivery progress even when demand exceeds capacity`);
+    }
+  }
+  t.diagnostic("18 full-traffic runs covered 6/60 floors, 1/12 lifts, capacity 4/24, rate 6/150, 0/8 meetings and duration 120/1800.");
+});
+
+test("every playback speed and live algorithm selector matches the deterministic benchmark engine", (t) => {
+  const { api, element, nextFrame } = createSimHarness();
+  for (const { id } of api.ALGORITHMS) {
+    for (const speed of [1, 2, 4, 8, 16]) {
+      element("active-algorithm").value = id;
+      element("active-algorithm").dispatch("change");
+      element("cfg-speed").value = String(speed);
+      element("cfg-speed").dispatch("change");
+      nextFrame()(0);
+      for (let frame = 1; frame <= 20; frame++) nextFrame()(frame * 100);
+      const { config, liveSim } = api.getState();
+      assert.ok(Math.abs(liveSim.time - 2 * speed) < 0.100001, `${id}, ${speed}x: playback rate`);
+      const replay = new api.ElevatorSimulation(config, api.generateScenario(config), id);
+      for (let step = 0; step < Math.round(liveSim.time * 10); step++) replay.step();
+      const actual = liveSim.getSummary();
+      const expected = replay.getSummary();
+      for (const field of ["delivered", "spawned", "waiting", "riding", "avgWait", "avgTrip", "overallFrustration"]) {
+        assert.equal(actual[field], expected[field], `${id}, ${speed}x: ${field} matches headless execution`);
+      }
+    }
+  }
+  t.diagnostic("30 live-playback combinations covered all algorithms at 1x, 2x, 4x, 8x and 16x.");
 });
 
 test("forced meeting exit surges spawn crowds on the chosen floor heading to the lobby and can be injected live", () => {
@@ -426,20 +670,21 @@ test("offline lifts finish onboard journeys without new pickups, park, and resum
     sim.setLiftService(lift.id, false);
     sim.spawnPassenger({ id: 3, arrivalTime: sim.time, origin: 3, destination: 6 });
     sim.spawnPassenger({ id: 4, arrivalTime: sim.time, origin: 4, destination: 6 });
+    sim.spawnPassenger({ id: 5, arrivalTime: sim.time, origin: 1, destination: 6 });
     for (let i = 0; i < 1000 && lift.state !== "out-of-service"; i++) {
       sim.step();
       assert.equal(sim.waitTimes.length, 2, `${id}: no pickups while draining, including at a drop-off floor`);
     }
     assert.equal(sim.deliveredCount, 2, `${id}: all onboard riders delivered`);
-    assert.equal(sim.activeWaitingCount, 2);
+    assert.equal(sim.activeWaitingCount, 3);
     assert.equal(lift.state, "out-of-service");
     assert.equal(lift.floor, 6);
     const parkedDistance = lift.floorsTravelled;
     for (let i = 0; i < 100; i++) sim.step();
     assert.equal(lift.floorsTravelled, parkedDistance, `${id}: parked car stays still`);
     sim.setLiftService(lift.id, true);
-    for (let i = 0; i < 1500 && sim.deliveredCount < 4; i++) sim.step();
-    assert.equal(sim.deliveredCount, 4, `${id}: restored car collects waiting passengers`);
+    for (let i = 0; i < 1500 && sim.deliveredCount < 5; i++) sim.step();
+    assert.equal(sim.deliveredCount, 5, `${id}: restored car collects waiting passengers`);
     assert.equal(sim.activeWaitingCount, 0);
     assert.equal(lift.passengers.length, 0);
   }

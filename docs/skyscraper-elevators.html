@@ -834,7 +834,7 @@
           </label>
           <label class="control">Exit destination
             <select id="surge-target">
-              <option value="lobby">Exit to Lobby (1F)</option>
+              <option id="surge-lobby-target" value="lobby">Exit to Lobby (1F)</option>
               <option value="mixed">Disperse across floors</option>
             </select>
           </label>
@@ -1040,17 +1040,17 @@
       <div>
         <span class="note-number">01 / PHYSICS &amp; FAIRNESS</span>
         <p class="note-title">Identical passengers, identical shafts</p>
-        <p class="note-copy">Every algorithm uses the same lift speed (1.6 floors/sec), stop dwell (2.2s door cycle + 0.35s per boarding or exiting rider), car capacity, and seeded passenger schedule—including every meeting exit wave—so throughput differences come purely from dispatching strategy.</p>
+        <p class="note-copy">Every algorithm uses the same lift speed (1.6 floors/sec), stop dwell (2.2s door cycle + 0.35s per boarding or exiting rider), car capacity, and seeded passenger schedule—including every meeting exit wave—so throughput differences come purely from dispatching strategy. Cars collect eligible passengers before departing and while pickup doors remain open, adding transfer time without restarting the door cycle.</p>
       </div>
       <div>
         <span class="note-number">02 / MEETING SURGES</span>
         <p class="note-title">Handling sudden floor crowds</p>
-        <p class="note-copy">When a meeting finishes and 25+ people pile into a single floor lobby, naive algorithms send only one lift at a time. Multi-lift surge dispatch and destination grouping recognize queue size exceeding car capacity and mobilize extra cars immediately.</p>
+        <p class="note-copy">When a meeting finishes and 25+ people pile into a single floor lobby, naive algorithms send only one lift at a time. Multi-lift surge dispatch and destination grouping recognize queue size exceeding car capacity and mobilize extra cars immediately. Exit-to-Lobby crowds from upper floors all travel to Floor 1; crowds starting in the Lobby travel to upper floors instead.</p>
       </div>
       <div>
         <span class="note-number">03 / WHY THE WINNER CHANGES</span>
         <p class="note-title">No single rule fits every tower</p>
-        <p class="note-copy">Destination Dispatch shines in tall, busy towers by clustering riders heading to the same floors to cut intermediate stops. Zoned Express Sectors dominate Lobby-heavy up-peaks. Surge-Aware Demand excels when big meetings erupt unexpectedly across random floors. LOOK and Surge-Aware Demand apply direction penalties only to occupied cars, so empty cars can approach pickups from either direction.</p>
+        <p class="note-copy">Destination Dispatch shines in tall, busy towers by clustering riders heading to the same floors to cut intermediate stops. Zoned Express Sectors dominate Lobby-heavy up-peaks. Surge-Aware Demand excels when big meetings erupt unexpectedly across random floors. LOOK and Surge-Aware Demand apply direction penalties only to occupied cars, so empty cars can approach pickups from either direction. FIFO completes its current batch before taking the oldest remaining hall call; it does not collect intermediate hall calls.</p>
       </div>
     </section>
 
@@ -1260,8 +1260,7 @@
             if (surge.floor === 1) {
               destination = randInt(rng, 2, floors);
             } else {
-              destination = rng() < 0.9 ? 1 : randInt(rng, 2, floors);
-              if (destination === surge.floor) destination = 1;
+              destination = 1;
             }
           } else {
             destination = randInt(rng, 1, floors);
@@ -2255,7 +2254,7 @@
               const home = this.config.pattern === "evening"
                 ? Math.round((lift.zone.min + lift.zone.max) / 2)
                 : 1;
-              if (Math.abs(lift.floor - home) > 0.5) {
+              if (Math.abs(lift.floor - home) > 1e-6) {
                 lift.direction = home > lift.floor ? 1 : -1;
                 lift.targetFloor = home;
               } else {
@@ -2313,8 +2312,9 @@
           const claimed = new Set();
           for (const lift of available) {
             if (lift.fifoFloor !== null) {
-              // Validate the call still exists
-              if (this.countWaiting(lift.fifoFloor, lift.fifoDir) === 0) {
+              // Keep the pickup reserved through its boarding window, even if the queue briefly empties.
+              if (lift.state !== "doors" &&
+                (lift.passengers.length > 0 || this.countWaiting(lift.fifoFloor, lift.fifoDir) === 0)) {
                 lift.fifoFloor = null;
                 lift.fifoDir = 0;
               } else {
@@ -2378,10 +2378,54 @@
           return true;
         }
 
+        boardWaitingPassengers(lift, floor, boardDir = this.resolveBoardDirection(lift, floor)) {
+          let boarded = 0;
+          const q = this.waitingByFloor[floor];
+          if (lift.inService && q.length > 0 && lift.passengers.length < this.capacity && boardDir !== 0) {
+            const stillWaiting = [];
+            for (let i = 0; i < q.length; i++) {
+              const p = q[i];
+              if (lift.passengers.length >= this.capacity) {
+                stillWaiting.push(p);
+                continue;
+              }
+
+              const canBoard = p.direction === boardDir && this.isPassengerAllowedInLift(lift, floor, p);
+
+              if (canBoard) {
+                p.boardTime = this.time;
+                const wait = p.boardTime - p.arrivalTime;
+                this.waitTimes.push(wait);
+                this.totalWait += wait;
+                if (wait > this.maxWait) this.maxWait = wait;
+                if (p.isMeeting) this.meetingWaitTimes.push(wait);
+                lift.passengers.push(p);
+                this.activeWaitingCount--;
+                boarded++;
+              } else {
+                stillWaiting.push(p);
+              }
+            }
+            this.waitingByFloor[floor] = stillWaiting;
+
+            // If Destination Dispatch car filled up and left assigned riders behind, release their assignment for another lift
+            if (this.algorithmId === "destination-dispatch" && lift.passengers.length >= this.capacity) {
+              for (const rem of stillWaiting) {
+                if (rem.assignedLiftId === lift.id) rem.assignedLiftId = null;
+              }
+            }
+          }
+          if (boarded > 0) lift.direction = boardDir;
+          return boarded;
+        }
+
         stepLift(lift, dt) {
           if (lift.state === "out-of-service") return;
           if (lift.state === "doors") {
-            lift.doorTimer -= dt;
+            const boarded = this.boardWaitingPassengers(lift, Math.round(lift.floor));
+            const transferTime = boarded * PAX_TRANSFER_TIME;
+            lift.doorTotal += transferTime;
+            lift.doorTimer += transferTime - dt;
             if (lift.doorTimer <= 0) {
               lift.doorTimer = 0;
               lift.state = "idle";
@@ -2389,15 +2433,15 @@
             return;
           }
 
+          const currentFloor = Math.round(lift.floor);
+          if (Math.abs(lift.floor - currentFloor) < 1e-6 && this.shouldStopAtFloor(lift, currentFloor)) {
+            lift.floor = currentFloor;
+            this.processFloorStop(lift, currentFloor);
+            return;
+          }
+
           if (lift.targetFloor === null) {
-            // Even while idle at a floor, check if someone just arrived on our exact floor
-            const f = Math.round(lift.floor);
-            if (Math.abs(lift.floor - f) < 0.02 && this.shouldStopAtFloor(lift, f)) {
-              lift.floor = f;
-              this.processFloorStop(lift, f);
-            } else {
-              lift.state = "idle";
-            }
+            lift.state = "idle";
             return;
           }
 
@@ -2443,7 +2487,6 @@
 
         processFloorStop(lift, floor) {
           let exited = 0;
-          let boarded = 0;
 
           // 1. Alight passengers whose destination is this floor
           if (lift.passengers.length > 0) {
@@ -2473,49 +2516,9 @@
             if (floor >= this.floors) lift.sweepDir = -1;
             else if (floor <= 1) lift.sweepDir = 1;
           }
-          let boardDir = this.resolveBoardDirection(lift, floor);
+          const boardDir = this.resolveBoardDirection(lift, floor);
+          const boarded = this.boardWaitingPassengers(lift, floor, boardDir);
 
-          // 3. Board eligible waiting passengers up to capacity
-          const q = this.waitingByFloor[floor];
-          if (q.length > 0 && lift.passengers.length < this.capacity && boardDir !== 0) {
-            const stillWaiting = [];
-            for (let i = 0; i < q.length; i++) {
-              const p = q[i];
-              if (lift.passengers.length >= this.capacity) {
-                stillWaiting.push(p);
-                continue;
-              }
-
-              const canBoard = p.direction === boardDir && this.isPassengerAllowedInLift(lift, floor, p);
-
-              if (canBoard) {
-                p.boardTime = this.time;
-                const wait = p.boardTime - p.arrivalTime;
-                this.waitTimes.push(wait);
-                this.totalWait += wait;
-                if (wait > this.maxWait) this.maxWait = wait;
-                if (p.isMeeting) this.meetingWaitTimes.push(wait);
-                lift.passengers.push(p);
-                this.activeWaitingCount--;
-                boarded++;
-              } else {
-                stillWaiting.push(p);
-              }
-            }
-            this.waitingByFloor[floor] = stillWaiting;
-
-            // If Destination Dispatch car filled up and left assigned riders behind, release their assignment for another lift
-            if (this.algorithmId === "destination-dispatch" && lift.passengers.length >= this.capacity) {
-              for (const rem of stillWaiting) {
-                if (rem.assignedLiftId === lift.id) rem.assignedLiftId = null;
-              }
-            }
-          }
-
-          if (lift.fifoFloor === floor) {
-            lift.fifoFloor = null;
-            lift.fifoDir = 0;
-          }
           if (lift.rescueFloor === floor) {
             lift.rescueFloor = null;
           }
@@ -2673,6 +2676,7 @@
         surgeFloor: document.getElementById("surge-floor"),
         surgeCount: document.getElementById("surge-count"),
         surgeTarget: document.getElementById("surge-target"),
+        surgeLobbyTarget: document.getElementById("surge-lobby-target"),
         triggerSurge: document.getElementById("trigger-surge"),
         surgeStatus: document.getElementById("surge-status"),
         elapsed: document.getElementById("elapsed"),
@@ -2783,6 +2787,11 @@
         }
         els.cfgMeetingFloor.replaceChildren(...cfgOptions);
         els.cfgMeetingFloor.value = prevCfgFloor >= 2 && prevCfgFloor <= floors ? String(prevCfgFloor) : "0";
+        syncSurgeTargetLabel();
+      }
+
+      function syncSurgeTargetLabel() {
+        els.surgeLobbyTarget.textContent = Number(els.surgeFloor.value) === 1 ? "To upper floors" : "Exit to Lobby (1F)";
       }
 
       function sizeCanvas(canvas, logicalW, logicalH) {
@@ -3432,6 +3441,7 @@
 
       function triggerManualMeeting(floor) {
         if (!liveSim) return;
+        syncSurgeTargetLabel();
         const size = clamp(parseInt(els.surgeCount.value, 10) || 25, 5, 80);
         const target = els.surgeTarget.value || "lobby";
         const surge = liveSim.injectManualSurge(floor, size, target);
@@ -3441,7 +3451,8 @@
           size: surge.size,
           target: surge.target
         });
-        const goalLabel = target === "lobby" ? "exiting to Lobby" : "dispersing across floors";
+        const goalLabel = floor === 1 ? "leaving the Lobby for upper floors"
+          : target === "lobby" ? "exiting to Lobby" : "dispersing across floors";
         els.surgeStatus.textContent =
           `Released ${size} people on Floor ${surge.floor} (${goalLabel}) at ${formatClock(surge.time)}. Click "Find Best Algorithm" to include this surge in the comparison.`;
         updateTelemetry();
@@ -3514,6 +3525,7 @@
         const floor = parseInt(els.surgeFloor.value, 10) || Math.max(2, Math.round(config.floors * 0.7));
         triggerManualMeeting(floor);
       });
+      els.surgeFloor.addEventListener("change", syncSurgeTargetLabel);
 
       els.cfgSpeed.addEventListener("change", () => {
         playbackSpeed = clamp(Number(els.cfgSpeed.value) || 4, 1, 32);
