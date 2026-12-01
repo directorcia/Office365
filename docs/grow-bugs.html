@@ -99,7 +99,12 @@
     .eyebrow { color: var(--cp-accent); margin: 0 0 12px; }
     h1 { margin: 0; font-size: clamp(42px, 6vw, 72px); letter-spacing: -.055em; line-height: .98; font-weight: 700; }
     .intro-copy { color: var(--cp-text-muted); font-size: 16px; max-width: 460px; line-height: 1.6; margin: 16px 0 0; }
-    .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .mode-switch { display: inline-flex; padding: 3px; border: 1px solid var(--cp-border); border-radius: .625rem; background: var(--cp-surface); gap: 3px; }
+    .mode-btn { min-height: 36px; padding: 0 14px; border: none; border-radius: .45rem; background: transparent; color: var(--cp-text-muted); font-weight: 700; font-size: 13px; }
+    .mode-btn:hover { color: var(--cp-text); border-color: transparent; }
+    .mode-btn.active { background: var(--cp-accent); color: var(--cp-accent-fg); }
+    .hidden { display: none !important; }
     button { min-height: 44px; padding: 0 18px; border: 1px solid var(--cp-border); border-radius: .625rem; cursor: pointer; background: var(--cp-surface); color: var(--cp-text); font-weight: 700; font-size: 13px; }
     button:hover { border-color: var(--cp-border-strong); }
     button.primary { background: var(--cp-accent); color: var(--cp-accent-fg); border-color: var(--cp-accent); }
@@ -126,6 +131,17 @@
     .legend-dot.food { background: var(--cp-link); width: 7px; height: 7px; }
     .legend-dot.shelter { background: var(--cp-success); border: 2px solid var(--cp-border-strong); width: 9px; height: 9px; }
     .legend-dot.predator { background: var(--cp-text); }
+    .legend-dot.queen { background: var(--cp-accent); width: 10px; height: 10px; border: 2px solid var(--cp-warning); }
+    .legend-dot.nurse { background: #10b981; }
+    .legend-dot.forager { background: #d97706; }
+    .legend-dot.scout { background: #0284c7; }
+    .legend-dot.soldier { background: #dc2626; width: 9px; height: 9px; }
+    .legend-dot.nest { background: var(--cp-accent-soft); border: 2px solid var(--cp-warning); width: 10px; height: 10px; }
+    .legend-dot.trail { background: #38bdf8; box-shadow: 0 0 6px #38bdf8; }
+    .legend-dot.alarm { background: #ef4444; box-shadow: 0 0 6px #ef4444; }
+    .role-mix { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; }
+    .role-pill { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--cp-border); background: var(--cp-surface-soft); font-size: 11px; font-weight: 700; color: var(--cp-text); font-variant-numeric: tabular-nums; }
+    .role-pill .legend-dot { width: 7px; height: 7px; }
     .side-card { padding: 22px; display: flex; flex-direction: column; }
     .section-label { color: var(--cp-text-soft); margin: 0; }
     .elapsed-number { font-size: 32px; font-weight: 700; letter-spacing: -.04em; margin: 12px 0 3px; font-variant-numeric: tabular-nums; }
@@ -212,6 +228,10 @@
         <p class="intro-copy">A little experiment in movement, meals, and staying alive.</p>
       </div>
       <div class="actions">
+        <div class="mode-switch" role="group" aria-label="Simulation mode">
+          <button id="mode-classic" type="button" class="mode-btn active" aria-pressed="true">Classic</button>
+          <button id="mode-colony" type="button" class="mode-btn" aria-pressed="false">Colony</button>
+        </div>
         <button id="pause" type="button">Pause</button>
         <button id="restart" class="primary" type="button">↻ &nbsp; New world</button>
       </div>
@@ -227,7 +247,7 @@
           <canvas id="habitat" width="960" height="560" aria-label="Animated habitat showing bugs moving and eating food"></canvas>
         </div>
         <div class="field-footer">
-          <div class="legend">
+          <div class="legend" id="legend-classic">
             <span class="legend-item"><span class="legend-dot fed"></span> Green: health at least 75% of one food portion</span>
             <span class="legend-item"><span class="legend-dot hungry"></span> Hungry</span>
             <span class="legend-item"><span class="legend-dot starving"></span> Near starvation</span>
@@ -235,7 +255,18 @@
             <span class="legend-item"><span class="legend-dot shelter"></span> Shelter</span>
             <span class="legend-item"><span class="legend-dot predator"></span> Predator</span>
           </div>
-          <span>Each dot has a story.</span>
+          <div class="legend hidden" id="legend-colony">
+            <span class="legend-item"><span class="legend-dot queen"></span> Queen</span>
+            <span class="legend-item"><span class="legend-dot nurse"></span> Nurse</span>
+            <span class="legend-item"><span class="legend-dot forager"></span> Forager</span>
+            <span class="legend-item"><span class="legend-dot scout"></span> Scout</span>
+            <span class="legend-item"><span class="legend-dot soldier"></span> Soldier</span>
+            <span class="legend-item"><span class="legend-dot nest"></span> Nest &amp; brood</span>
+            <span class="legend-item"><span class="legend-dot trail"></span> Scent trail</span>
+            <span class="legend-item"><span class="legend-dot alarm"></span> Alarm scent</span>
+            <span class="legend-item"><span class="legend-dot predator"></span> Predator</span>
+          </div>
+          <span id="field-tagline">Each dot has a story.</span>
         </div>
         <div class="interaction">
           <label class="control">Habitat click
@@ -252,15 +283,30 @@
       <aside class="side-card" aria-label="Simulation statistics">
         <p class="section-label">Time elapsed</p>
         <div class="elapsed-number"><span id="elapsed">0.0</span>s</div>
-        <div class="small">Average time remaining: <span id="average-life">15.0</span>s</div>
+        <div class="small" id="life-summary">Average time remaining: <span id="average-life">15.0</span>s</div>
         <div class="progress" role="progressbar" aria-label="Average bug health relative to one food portion" aria-valuemin="0" aria-valuemax="15" aria-valuenow="15"><span id="progress"></span></div>
-        <div class="stats">
+        <div class="stats" id="stats-classic">
           <div class="stat"><span>Living bugs</span><strong id="bugs">0</strong></div>
           <div class="stat"><span>Food left</span><strong id="food">0</strong></div>
           <div class="stat"><span>Bugs replaced</span><strong id="replaced">0</strong></div>
           <div class="stat"><span>Contact births</span><strong id="contact-births">0</strong></div>
           <div class="stat"><span>Starvation</span><strong id="starvation-deaths">0</strong></div>
           <div class="stat"><span>Predation</span><strong id="predation-deaths">0</strong></div>
+        </div>
+        <div class="stats hidden" id="stats-colony">
+          <div class="stat"><span>Living adults</span><strong id="colony-adults">0</strong></div>
+          <div class="stat"><span>Food store</span><strong id="colony-store">0.0</strong></div>
+          <div class="stat"><span>Brood (egg / larva)</span><strong id="colony-brood">0 / 0</strong></div>
+          <div class="stat"><span>Field food</span><strong id="colony-food">0</strong></div>
+          <div class="stat"><span>Starvation / Predation</span><strong id="colony-losses">0 / 0</strong></div>
+          <div class="stat"><span>Repelled / Killed</span><strong id="colony-defence">0 / 0</strong></div>
+        </div>
+        <div class="role-mix hidden" id="role-mix" aria-label="Colony role breakdown">
+          <span class="role-pill"><span class="legend-dot queen"></span>Q <span id="role-queen">0</span></span>
+          <span class="role-pill"><span class="legend-dot nurse"></span>N <span id="role-nurse">0</span></span>
+          <span class="role-pill"><span class="legend-dot forager"></span>F <span id="role-forager">0</span></span>
+          <span class="role-pill"><span class="legend-dot scout"></span>Sc <span id="role-scout">0</span></span>
+          <span class="role-pill"><span class="legend-dot soldier"></span>So <span id="role-soldier">0</span></span>
         </div>
         <div class="side-foot">
           <p class="section-label">Selected bug</p>
@@ -274,6 +320,9 @@
       <h2 class="section-heading">Set up an experiment</h2>
       <p class="small settings-intro">Settings apply when you start or replay a world. Simulation speed, habitat clicks, and sprinkling work immediately.</p>
       <div class="settings-grid">
+        <label class="control">Simulation mode
+          <select id="sim-mode"><option value="classic">Classic (individual bugs)</option><option value="colony">Colony (nest, trails &amp; roles)</option></select>
+        </label>
         <label class="control">Starting bugs (1–100)
           <input id="start-bugs" type="number" min="1" max="100" step="1" placeholder="Random: 14–24">
         </label>
@@ -322,7 +371,14 @@
       <div class="chart-grid">
         <article class="chart"><h3>Survival</h3><p class="small" id="survival-summary">No samples yet.</p><canvas id="survival-chart" width="300" height="120" role="img" aria-label="Survival percentage over time"></canvas></article>
         <article class="chart"><h3>Average speed</h3><p class="small" id="speed-summary">No samples yet.</p><canvas id="speed-chart" width="300" height="120" role="img" aria-label="Average speed of living bugs over time"></canvas></article>
-        <article class="chart"><h3>Food consumed</h3><p class="small" id="food-summary">No samples yet.</p><canvas id="food-chart" width="300" height="120" role="img" aria-label="Food consumed over time"></canvas></article>
+        <article class="chart">
+          <h3 id="food-chart-title">Food consumed</h3><p class="small" id="food-summary">No samples yet.</p>
+          <canvas id="food-chart" width="300" height="120" role="img" aria-label="Food consumed over time"></canvas>
+          <ul class="chart-key hidden" id="food-chart-key" aria-label="Colony food chart colour key">
+            <li data-series="store"><span class="chart-key-line" style="--chart-key-color: var(--cp-link)" aria-hidden="true"></span>Colony store</li>
+            <li data-series="food"><span class="chart-key-line" style="--chart-key-color: var(--cp-accent)" aria-hidden="true"></span>Delivered</li>
+          </ul>
+        </article>
         <article class="chart">
           <h3>Population</h3><p class="small" id="population-summary">No samples yet.</p>
           <canvas id="population-chart" width="300" height="120" role="img" aria-label="Population, births, starvation, and predation over time"></canvas>
@@ -345,10 +401,15 @@
       </div>
     </section>
 
-    <section class="notes" aria-label="How the simulation works">
+    <section class="notes" id="notes-classic" aria-label="How the simulation works">
       <div><span class="note-number">01 / EXPLORE</span><p class="note-title">A repeatable beginning</p><p class="note-copy">Leave starting counts blank for random amounts. A seed and the same settings recreate the same world.</p></div>
       <div><span class="note-number">02 / SURVIVE</span><p class="note-title">Build up some health</p><p class="note-copy">Health starts at one food portion and drains continuously. Every blue food pill adds another full portion, so a well-fed bug can survive far longer. Bugs turn amber and red as their final portion runs low.</p></div>
       <div><span class="note-number">03 / BEGIN AGAIN</span><p class="note-title">Life finds a way</p><p class="note-copy">Two green bugs need stored meals to produce a child that inherits one parent's movement genes. Enable mutation and inherited replacements to introduce variations and give replacements a survivor's genes. With replacement off, deaths reduce the population and finite worlds end when the last bug dies.</p></div>
+    </section>
+    <section class="notes hidden" id="notes-colony" aria-label="How colony mode works">
+      <div><span class="note-number">01 / NEST &amp; TRAILS</span><p class="note-title">Shared store and scent highways</p><p class="note-copy">Scouts explore beyond existing trails to find food patches, while foragers carry one food piece home to the central nest store instead of eating on the spot. Returning carriers lay blue pheromone trails that strengthen with traffic and fade as patches run dry. All bugs refuel from the store, and the colony starves if it runs out.</p></div>
+      <div><span class="note-number">02 / QUEEN &amp; BROOD</span><p class="note-title">Eggs, larvae, and division of labour</p><p class="note-copy">A single queen lays eggs when the food store allows. Eggs hatch into larvae that nurses feed from the store until they emerge as young adults. Young adults start as nurses and graduate into foragers, scouts, and soldiers as they age, switching roles automatically whenever brood care, foraging, exploration, or defence falls behind.</p></div>
+      <div><span class="note-number">03 / COLLECTIVE DEFENCE</span><p class="note-title">Alarm scent and soldier swarms</p><p class="note-copy">When a predator attacks or threatens a bug, it releases a burst of red alarm scent. Soldiers detect the alarm, converge on the threat, and fight back together—enough soldiers drive predators into retreat or kill them outright, dropping fresh food for the colony.</p></div>
     </section>
     <p class="bottom">A simple simulation, not a scientific model.</p>
     <section class="ciaops-footer" aria-label="CIAOPS footer branding">
@@ -392,19 +453,33 @@
       const pauseButton = document.getElementById("pause");
       const seedInput = document.getElementById("seed");
       const foodMode = document.getElementById("food-mode");
+      const simModeSelect = document.getElementById("sim-mode");
+      const modeClassicBtn = document.getElementById("mode-classic");
+      const modeColonyBtn = document.getElementById("mode-colony");
       const clickMode = document.getElementById("click-mode");
       const bugSelect = document.getElementById("bug-select");
       const inspector = document.getElementById("inspector");
       const status = document.getElementById("status");
       const statusText = document.getElementById("status-text");
       const elapsedEl = document.getElementById("elapsed");
-      const averageLifeEl = document.getElementById("average-life");
+      const lifeSummaryEl = document.getElementById("life-summary");
       const bugsEl = document.getElementById("bugs");
       const foodEl = document.getElementById("food");
       const replacedEl = document.getElementById("replaced");
       const contactBirthsEl = document.getElementById("contact-births");
       const starvationDeathsEl = document.getElementById("starvation-deaths");
       const predationDeathsEl = document.getElementById("predation-deaths");
+      const colonyAdultsEl = document.getElementById("colony-adults");
+      const colonyStoreEl = document.getElementById("colony-store");
+      const colonyBroodEl = document.getElementById("colony-brood");
+      const colonyFoodEl = document.getElementById("colony-food");
+      const colonyLossesEl = document.getElementById("colony-losses");
+      const colonyDefenceEl = document.getElementById("colony-defence");
+      const roleQueenEl = document.getElementById("role-queen");
+      const roleNurseEl = document.getElementById("role-nurse");
+      const roleForagerEl = document.getElementById("role-forager");
+      const roleScoutEl = document.getElementById("role-scout");
+      const roleSoldierEl = document.getElementById("role-soldier");
       const progress = document.getElementById("progress");
       const progressBar = progress.parentElement;
       const colors = getComputedStyle(document.documentElement);
@@ -413,9 +488,14 @@
         const hex = color(name);
         return [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16));
       };
+      const isDarkTheme = () => document.documentElement.getAttribute("data-theme") === "dark";
       const fedColor = rgb("--cp-success");
       const hungryColor = rgb("--cp-warning");
       const starvingColor = rgb("--cp-danger");
+      const roleColors = () => isDarkTheme()
+        ? { queen: color("--cp-accent"), nurse: "#34d399", forager: "#fbbf24", scout: "#38bdf8", soldier: "#f87171" }
+        : { queen: color("--cp-accent"), nurse: "#10b981", forager: "#d97706", scout: "#0284c7", soldier: "#dc2626" };
+      const roleLabels = { queen: "Queen", nurse: "Nurse", forager: "Forager", scout: "Scout", soldier: "Soldier" };
       function bugColor(lifeFraction) {
         const remaining = Math.max(0, Math.min(1, lifeFraction));
         const from = remaining > .5 ? hungryColor : starvingColor;
@@ -423,10 +503,24 @@
         const blend = remaining > .5 ? Math.min(1, (remaining - .5) * 4) : Math.max(0, (remaining - .1) / .4);
         return `rgb(${from.map((channel, i) => Math.round(channel + (to[i] - channel) * blend)).join(", ")})`;
       }
+      const trailCell = 10;
+      const gridCols = Math.floor(width / trailCell);
+      const gridRows = Math.floor(height / trailCell);
+      const gridSize = gridCols * gridRows;
+      let foodTrail = new Float32Array(gridSize);
+      let foodTrailNext = new Float32Array(gridSize);
+      let alarmTrail = new Float32Array(gridSize);
+      let alarmTrailNext = new Float32Array(gridSize);
+      let blockedCells = new Uint8Array(gridSize);
+      const pheromoneCanvas = document.createElement("canvas");
+      pheromoneCanvas.width = gridCols;
+      pheromoneCanvas.height = gridRows;
+      const pheromoneCtx = pheromoneCanvas.getContext("2d");
+      const pheromoneImage = pheromoneCtx.createImageData(gridCols, gridRows);
       let randomValue;
       const random = (min, max) => min + randomValue() * (max - min);
       const randomInt = (min, max) => Math.floor(random(min, max + 1));
-      let bugs, food, predators, terrain, elapsedSteps, replaced, contactBirths, starvationDeaths, predationDeaths;
+      let bugs, food, predators, terrain, colony, elapsedSteps, replaced, contactBirths, starvationDeaths, predationDeaths;
       let activeContacts, state, lastTime, accumulator, birthsSinceSample, starvationSinceSample, predationSinceSample;
       let config, nextId, selectedId, eatenSinceSample, sampleCohort, sampleStartCount, history, baselineTraits;
 
@@ -464,6 +558,36 @@
         document.getElementById("renewal-interval").disabled = disabled;
       }
 
+      function updateModeControls() {
+        const isColony = simModeSelect.value === "colony";
+        document.getElementById("replace-starved").disabled = isColony;
+        document.getElementById("replacement-help").textContent = isColony
+          ? "Colony mode replaces contact breeding and starved-bug replacement with a Queen who lays eggs when the food store allows."
+          : "Only starved bugs are replaced, not those killed by predators. No replacements are created if all bugs die in the same step.";
+        document.getElementById("evolution-help").textContent = isColony
+          ? "Newly emerged adults inherit movement genes from the queen. Enable mutation to introduce variations across generations."
+          : "Contact-born babies always inherit one parent's genes. When enabled, inherited genes can mutate and replacements inherit from a survivor; otherwise replacements have random genes.";
+      }
+
+      function syncModeUI(activeMode) {
+        const isColony = activeMode === "colony";
+        modeClassicBtn.classList.toggle("active", !isColony);
+        modeClassicBtn.setAttribute("aria-pressed", String(!isColony));
+        modeColonyBtn.classList.toggle("active", isColony);
+        modeColonyBtn.setAttribute("aria-pressed", String(isColony));
+        document.getElementById("legend-classic").classList.toggle("hidden", isColony);
+        document.getElementById("legend-colony").classList.toggle("hidden", !isColony);
+        document.getElementById("stats-classic").classList.toggle("hidden", isColony);
+        document.getElementById("stats-colony").classList.toggle("hidden", !isColony);
+        document.getElementById("role-mix").classList.toggle("hidden", !isColony);
+        document.getElementById("notes-classic").classList.toggle("hidden", isColony);
+        document.getElementById("notes-colony").classList.toggle("hidden", !isColony);
+        document.getElementById("food-chart-title").textContent = isColony ? "Colony store & deliveries" : "Food consumed";
+        document.getElementById("food-chart-key").classList.toggle("hidden", !isColony);
+        document.getElementById("field-tagline").textContent = isColony ? "Many roles, one nest." : "Each dot has a story.";
+        progressBar.setAttribute("aria-label", isColony ? "Colony food store relative to colony size" : "Average bug health relative to one food portion");
+      }
+
       function pointInCircle(x, y, circle, margin = 0) {
         return Math.hypot(x - circle.x, y - circle.y) < circle.r + margin;
       }
@@ -491,8 +615,32 @@
         return { x: 24, y: 24 };
       }
 
-      function buildTerrain() {
-        if (document.getElementById("terrain-mode").value === "open") {
+      function buildTerrain(mode) {
+        const open = document.getElementById("terrain-mode").value === "open";
+        if (mode === "colony") {
+          const walls = open ? [] : [
+            { x: 265 + random(-18, 18), y: 100, w: 18, h: 170 },
+            { x: 665 + random(-18, 18), y: 290, w: 18, h: 170 },
+            { x: 390, y: 420 + random(-12, 12), w: 190, h: 18 }
+          ];
+          const obstacles = open ? [] : [
+            { x: 485 + random(-20, 20), y: 145 + random(-15, 15), r: 30 },
+            { x: 155 + random(-15, 15), y: 405 + random(-12, 12), r: 26 },
+            { x: 795 + random(-15, 15), y: 125 + random(-12, 12), r: 22 }
+          ];
+          const shelters = open ? [] : [
+            { x: 110, y: 100, r: 45 },
+            { x: 830, y: 455, r: 45 }
+          ];
+          const foodZones = [
+            { x: 175 + random(-18, 18), y: 200 + random(-18, 18), r: 58 },
+            { x: 820 + random(-18, 18), y: 175 + random(-18, 18), r: 58 },
+            { x: 205 + random(-18, 18), y: 465 + random(-16, 16), r: 54 },
+            { x: 785 + random(-18, 18), y: 375 + random(-18, 18), r: 58 }
+          ];
+          return { walls, obstacles, shelters, foodZones };
+        }
+        if (open) {
           return { walls: [], obstacles: [], shelters: [], foodZones: [] };
         }
         const walls = [
@@ -516,6 +664,177 @@
         return { walls, obstacles, shelters, foodZones };
       }
 
+      function resetPheromones() {
+        foodTrail.fill(0);
+        foodTrailNext.fill(0);
+        alarmTrail.fill(0);
+        alarmTrailNext.fill(0);
+        for (let gy = 0; gy < gridRows; gy++) {
+          const cy = (gy + .5) * trailCell;
+          for (let gx = 0; gx < gridCols; gx++) {
+            const cx = (gx + .5) * trailCell;
+            blockedCells[gy * gridCols + gx] = isBlocked(cx, cy, 4) ? 1 : 0;
+          }
+        }
+      }
+
+      function depositPheromone(field, x, y, amount, spread = 0) {
+        const gx = Math.floor(x / trailCell);
+        const gy = Math.floor(y / trailCell);
+        for (let dy = -spread; dy <= spread; dy++) {
+          const ny = gy + dy;
+          if (ny < 0 || ny >= gridRows) continue;
+          for (let dx = -spread; dx <= spread; dx++) {
+            const nx = gx + dx;
+            if (nx < 0 || nx >= gridCols) continue;
+            const dist = Math.hypot(dx, dy);
+            if (dist > spread + .25) continue;
+            const idx = ny * gridCols + nx;
+            if (blockedCells[idx]) continue;
+            const add = amount * (spread === 0 ? 1 : 1 - dist / (spread + 1.15));
+            field[idx] = Math.min(1, field[idx] + add);
+          }
+        }
+      }
+
+      function samplePheromone(field, x, y) {
+        const gx = Math.floor(x / trailCell);
+        const gy = Math.floor(y / trailCell);
+        if (gx < 0 || gx >= gridCols || gy < 0 || gy >= gridRows) return 0;
+        const idx = gy * gridCols + gx;
+        return blockedCells[idx] ? 0 : field[idx];
+      }
+
+      function stepPheromones(dt) {
+        const foodDecay = Math.exp(-0.048 * dt);
+        const alarmDecay = Math.exp(-0.24 * dt);
+        for (let gy = 0; gy < gridRows; gy++) {
+          const row = gy * gridCols;
+          for (let gx = 0; gx < gridCols; gx++) {
+            const idx = row + gx;
+            if (blockedCells[idx]) {
+              foodTrailNext[idx] = 0;
+              alarmTrailNext[idx] = 0;
+              continue;
+            }
+            const fCenter = foodTrail[idx];
+            const aCenter = alarmTrail[idx];
+            const fL = gx > 0 ? foodTrail[idx - 1] : 0;
+            const fR = gx < gridCols - 1 ? foodTrail[idx + 1] : 0;
+            const fU = gy > 0 ? foodTrail[idx - gridCols] : 0;
+            const fD = gy < gridRows - 1 ? foodTrail[idx + gridCols] : 0;
+            const fVal = (fCenter * .94 + (fL + fR + fU + fD) * .015) * foodDecay;
+            foodTrailNext[idx] = fVal < .004 ? 0 : fVal;
+
+            const aL = gx > 0 ? alarmTrail[idx - 1] : 0;
+            const aR = gx < gridCols - 1 ? alarmTrail[idx + 1] : 0;
+            const aU = gy > 0 ? alarmTrail[idx - gridCols] : 0;
+            const aD = gy < gridRows - 1 ? alarmTrail[idx + gridCols] : 0;
+            const aVal = (aCenter * .86 + (aL + aR + aU + aD) * .035) * alarmDecay;
+            alarmTrailNext[idx] = aVal < .004 ? 0 : aVal;
+          }
+        }
+        [foodTrail, foodTrailNext] = [foodTrailNext, foodTrail];
+        [alarmTrail, alarmTrailNext] = [alarmTrailNext, alarmTrail];
+      }
+
+      function newColonyBug(role, parent, initialAge = 0) {
+        const nest = colony.nest;
+        const angle = random(0, Math.PI * 2);
+        const offsetR = role === "queen" ? random(0, nest.r * .25) : random(6, nest.r * .65);
+        const spawnX = nest.x + Math.cos(angle) * offsetR;
+        const spawnY = nest.y + Math.sin(angle) * offsetR;
+        const speedMutation = parent && config.evolution ? random(.9, 1.1) : 1;
+        const turnMutation = parent && config.evolution ? random(.9, 1.1) : 1;
+        const speed = parent ? Math.max(22, Math.min(110, parent.genes.speed * speedMutation)) : random(40, 72);
+        const turnSpeed = parent ? Math.max(.4, Math.min(3.5, parent.genes.turnSpeed * turnMutation)) : random(.85, 2.2);
+        const maxLife = role === "queen" ? config.lifetime * 2.5 : config.lifetime;
+        const maxArmor = role === "soldier" ? 3 : 1;
+        return {
+          id: nextId++,
+          parentId: parent ? parent.id : null,
+          x: spawnX, y: spawnY,
+          angle: random(0, Math.PI * 2),
+          speed,
+          turnSpeed,
+          genes: { speed, turnSpeed },
+          turnDirection: randomValue() < .5 ? -1 : 1,
+          turnTimer: random(.4, 2.0),
+          life: maxLife,
+          maxLife,
+          meals: 0,
+          birthEnergy: 0,
+          generation: parent ? parent.generation + 1 : 1,
+          role,
+          age: initialAge,
+          carryingFood: false,
+          carryStrength: 0,
+          deliveries: 0,
+          larvaeFed: 0,
+          combatHits: 0,
+          roleSwitches: 0,
+          switchCooldown: initialAge > 0 ? random(3, 8) : 6,
+          armor: maxArmor,
+          maxArmor,
+          avoidTimer: 0,
+          avoidDir: randomValue() < .5 ? -1 : 1,
+          stateLabel: role === "queen" ? "Tending nest" : role === "nurse" ? "Tending brood" : role === "scout" ? "Scouting" : role === "soldier" ? "Patrolling" : "Foraging"
+        };
+      }
+
+      function initColony(bugCount) {
+        const nest = { x: width / 2, y: height / 2, r: 42 };
+        colony = {
+          nest,
+          store: Math.max(4, Math.round(bugCount * .45)),
+          brood: [],
+          nextBroodId: 1,
+          eggsLaid: 0,
+          adultsEmerged: 0,
+          foodDelivered: 0,
+          predatorsRepelled: 0,
+          predatorsKilled: 0,
+          roleCheckTimer: 1.0,
+          eggTimer: 1.8,
+          alarmPulses: [],
+          queenAlive: true
+        };
+        const queen = newColonyBug("queen", null, 45);
+        const list = [queen];
+        const workerCount = Math.max(0, bugCount - 1);
+        const soldierCount = workerCount >= 6
+          ? (config.predatorCount > 0 ? Math.max(3, Math.round(workerCount * .2)) : Math.max(1, Math.round(workerCount * .08)))
+          : (workerCount >= 3 && config.predatorCount > 0 ? 1 : 0);
+        const nurseCount = workerCount >= 2 ? Math.max(1, Math.round(workerCount * .16)) : 0;
+        const scoutCount = workerCount >= 3 ? Math.max(1, Math.round(workerCount * .16)) : 0;
+        for (let i = 0; i < workerCount; i++) {
+          let role = "forager";
+          let age = random(24, 52);
+          if (i < nurseCount) { role = "nurse"; age = random(2, 16); }
+          else if (i < nurseCount + scoutCount) { role = "scout"; age = random(26, 56); }
+          else if (i < nurseCount + scoutCount + soldierCount) { role = "soldier"; age = random(28, 58); }
+          list.push(newColonyBug(role, null, age));
+        }
+        // Seed a small starter brood so nurses have work right away
+        const starterBrood = Math.min(3, Math.max(1, Math.floor(bugCount / 6)));
+        for (let i = 0; i < starterBrood && list.length + colony.brood.length < populationLimit; i++) {
+          const a = random(0, Math.PI * 2);
+          const d = random(6, nest.r * .44);
+          colony.brood.push({
+            id: colony.nextBroodId++,
+            stage: i === 0 ? "larva" : "egg",
+            x: nest.x + Math.cos(a) * d,
+            y: nest.y + Math.sin(a) * d,
+            age: i === 0 ? 1.0 : random(0, 2.5),
+            fed: i === 0 ? .15 : 0,
+            starveTimer: config.lifetime * 1.1,
+            feedCooldown: 0,
+            recentFed: 0
+          });
+        }
+        return list;
+      }
+
       function newBug(parent) {
         const spawn = randomPoint(13);
         const angle = random(0, Math.PI * 2);
@@ -537,23 +856,52 @@
         };
       }
 
-      const bugRadius = (bug) => 8 + Math.min(bug.meals, 5);
+      const bugRadius = (bug) => {
+        if (config && config.mode === "colony") {
+          if (bug.role === "queen") return 12;
+          if (bug.role === "soldier") return 9.4;
+          if (bug.role === "nurse") return 7.2;
+          return 7.8;
+        }
+        return 8 + Math.min(bug.meals, 5);
+      };
       const isGreen = (bug) => bug.life + .000001 >= config.lifetime * .75;
       const canBreed = (bug) => isGreen(bug) && bug.birthEnergy > 0;
       const contactKey = (a, b) => a.id < b.id ? `${a.id}:${b.id}` : `${b.id}:${a.id}`;
       const touching = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) <= bugRadius(a) + bugRadius(b);
 
-      function addRandomFood(count) {
+      function addRandomFood(count, focusedPatch = false) {
         const before = food.length;
+        const isColony = config && config.mode === "colony";
+        const patchZone = isColony && focusedPatch && terrain.foodZones.length
+          ? terrain.foodZones[randomInt(0, terrain.foodZones.length - 1)]
+          : null;
         for (let i = 0; i < count && food.length < foodLimit; i++) {
           let point;
-          if (terrain.foodZones.length && randomValue() < .55) {
+          if (isColony && terrain.foodZones.length && (patchZone || randomValue() < .85)) {
+            const zone = patchZone || terrain.foodZones[randomInt(0, terrain.foodZones.length - 1)];
+            const angle = random(0, Math.PI * 2);
+            const distance = Math.sqrt(randomValue()) * zone.r;
+            point = { x: Math.max(14, Math.min(width - 14, zone.x + Math.cos(angle) * distance)), y: Math.max(14, Math.min(height - 14, zone.y + Math.sin(angle) * distance)) };
+            if (isBlocked(point.x, point.y, 5)) point = randomPoint(5);
+          } else if (terrain.foodZones.length && randomValue() < .55) {
             const zone = terrain.foodZones[randomInt(0, terrain.foodZones.length - 1)];
             const angle = random(0, Math.PI * 2);
             const distance = Math.sqrt(randomValue()) * zone.r;
             point = { x: zone.x + Math.cos(angle) * distance, y: zone.y + Math.sin(angle) * distance };
             if (isBlocked(point.x, point.y, 5)) point = randomPoint(5);
-          } else point = randomPoint(5);
+          } else {
+            point = randomPoint(5);
+            if (isColony && colony && Math.hypot(point.x - colony.nest.x, point.y - colony.nest.y) < colony.nest.r + 75) {
+              const fallbackZone = terrain.foodZones[randomInt(0, terrain.foodZones.length - 1)];
+              if (fallbackZone) {
+                const a = random(0, Math.PI * 2);
+                const d = Math.sqrt(randomValue()) * fallbackZone.r;
+                const candidate = { x: fallbackZone.x + Math.cos(a) * d, y: fallbackZone.y + Math.sin(a) * d };
+                if (!isBlocked(candidate.x, candidate.y, 5)) point = candidate;
+              }
+            }
+          }
           food.push(point);
         }
         return food.length - before;
@@ -561,8 +909,23 @@
 
       function newPredators() {
         return Array.from({ length: config.predatorCount }, (_, index) => {
-          const point = randomPoint(22);
-          return { id: index + 1, x: point.x, y: point.y, angle: random(0, Math.PI * 2), speed: random(38, 58), turnSpeed: random(.7, 1.4) };
+          let point = randomPoint(22);
+          if (config.mode === "colony" && colony) {
+            for (let attempt = 0; attempt < 40; attempt++) {
+              const candidate = randomPoint(22);
+              if (Math.hypot(candidate.x - colony.nest.x, candidate.y - colony.nest.y) > 210) {
+                point = candidate;
+                break;
+              }
+            }
+          }
+          return {
+            id: index + 1, x: point.x, y: point.y, angle: random(0, Math.PI * 2),
+            speed: config.mode === "colony" ? random(40, 52) : random(38, 58),
+            turnSpeed: random(.75, 1.45),
+            hp: 120, maxHp: 120, state: "hunting", retreatTimer: 0, attackCooldown: 0, engagedCount: 0,
+            avoidTimer: 0, avoidDir: randomValue() < .5 ? -1 : 1
+          };
         });
       }
 
@@ -575,23 +938,32 @@
       function newWorld(generateNewSeed = false) {
         if (!settings.reportValidity()) return;
         if (generateNewSeed) seedInput.value = generateSeed();
+        const mode = simModeSelect.value;
         config = {
+          mode,
           lifetime: Number(document.getElementById("bug-lifetime").value),
           renewable: foodMode.value === "renewable",
           renewalAmount: Number(document.getElementById("renewal-amount").value),
           renewalSteps: Math.round(Number(document.getElementById("renewal-interval").value) / step),
           evolution: document.getElementById("evolution").checked,
-          replaceStarved: document.getElementById("replace-starved").checked,
+          replaceStarved: mode === "colony" ? false : document.getElementById("replace-starved").checked,
           predatorCount: Number(document.getElementById("predator-count").value)
         };
+        syncModeUI(mode);
         randomValue = seededRandom(seedInput.value);
         const bugInput = document.getElementById("start-bugs").value;
         const foodInput = document.getElementById("start-food").value;
         const bugCount = bugInput === "" ? randomInt(14, 24) : Number(bugInput);
         const foodCount = foodInput === "" ? randomInt(90, 150) : Number(foodInput);
-        terrain = buildTerrain();
+        terrain = buildTerrain(mode);
         nextId = 1;
-        bugs = Array.from({ length: bugCount }, () => newBug());
+        colony = null;
+        if (mode === "colony") {
+          resetPheromones();
+          bugs = initColony(bugCount);
+        } else {
+          bugs = Array.from({ length: bugCount }, () => newBug());
+        }
         food = [];
         addRandomFood(foodCount);
         elapsedSteps = 0;
@@ -616,7 +988,9 @@
         progressBar.setAttribute("aria-valuemax", config.lifetime);
         document.getElementById("active-seed").textContent = seedInput.value;
         const terrainLabel = terrain.walls.length ? " with terrain" : "";
-        document.getElementById("habitat-description").textContent = `${config.renewable ? "A renewable" : "A finite"} habitat${terrainLabel}${predators.length ? ` and ${predators.length} predator${predators.length === 1 ? "" : "s"}` : ""}`;
+        document.getElementById("habitat-description").textContent = mode === "colony"
+          ? `${config.renewable ? "A renewable" : "A finite"} colony habitat${terrainLabel}${predators.length ? ` and ${predators.length} predator${predators.length === 1 ? "" : "s"}` : ""}`
+          : `${config.renewable ? "A renewable" : "A finite"} habitat${terrainLabel}${predators.length ? ` and ${predators.length} predator${predators.length === 1 ? "" : "s"}` : ""}`;
         document.getElementById("sprinkle-status").textContent = "Sprinkle up to 15 pieces anywhere in the habitat (300 maximum).";
         updateInteractionHint();
         refreshBugSelect();
@@ -628,7 +1002,10 @@
       function refreshBugSelect() {
         const options = [new Option("None selected", "")];
         for (const bug of bugs) {
-          options.push(new Option(`Bug #${bug.id} · Gen ${bug.generation} · Speed ${bug.genes.speed.toFixed(1)} units/s · Turn ${bug.genes.turnSpeed.toFixed(2)} rad/s`, String(bug.id)));
+          const label = config.mode === "colony"
+            ? `${roleLabels[bug.role]} #${bug.id}${bug.carryingFood ? " · Carrying" : ""} · Age ${bug.age.toFixed(0)}s · Gen ${bug.generation}`
+            : `Bug #${bug.id} · Gen ${bug.generation} · Speed ${bug.genes.speed.toFixed(1)} units/s · Turn ${bug.genes.turnSpeed.toFixed(2)} rad/s`;
+          options.push(new Option(label, String(bug.id)));
         }
         bugSelect.replaceChildren(...options);
         bugSelect.value = selectedId === null ? "" : String(selectedId);
@@ -636,27 +1013,73 @@
 
       function updateInspector() {
         const bug = bugs.find((item) => item.id === selectedId);
-        const text = bug
-          ? `Bug #${bug.id} · ${bug.parentId === null ? "Random origin" : `Parent #${bug.parentId}`} · Generation ${bug.generation} · Speed gene ${bug.genes.speed.toFixed(1)} units/s · Turn gene ${bug.genes.turnSpeed.toFixed(2)} rad/s · Meals ${bug.meals} · Birth energy ${bug.birthEnergy} · Health ${Math.max(0, bug.life).toFixed(1)}`
-          : "No bug selected. Click one in the habitat or choose one from the list.";
+        let text;
+        if (bug && config.mode === "colony") {
+          const workInfo = bug.role === "queen"
+            ? `Eggs laid ${colony.eggsLaid}`
+            : bug.role === "nurse"
+              ? `Larvae fed ${bug.larvaeFed}`
+              : bug.role === "soldier"
+                ? `Hits ${bug.combatHits} · Armor ${bug.armor}/${bug.maxArmor}`
+                : `Delivered ${bug.deliveries}${bug.carryingFood ? " · Carrying food" : ""}`;
+          text = `${roleLabels[bug.role]} #${bug.id} · ${bug.stateLabel} · Age ${bug.age.toFixed(1)}s · Gen ${bug.generation} · ${workInfo} · Switches ${bug.roleSwitches} · Speed ${bug.genes.speed.toFixed(1)} · Health ${Math.max(0, bug.life).toFixed(1)}`;
+        } else if (bug) {
+          text = `Bug #${bug.id} · ${bug.parentId === null ? "Random origin" : `Parent #${bug.parentId}`} · Generation ${bug.generation} · Speed gene ${bug.genes.speed.toFixed(1)} units/s · Turn gene ${bug.genes.turnSpeed.toFixed(2)} rad/s · Meals ${bug.meals} · Birth energy ${bug.birthEnergy} · Health ${Math.max(0, bug.life).toFixed(1)}`;
+        } else if (config && config.mode === "colony" && colony) {
+          const queenStatus = colony.queenAlive ? "Queen active" : "Queen lost (no new eggs)";
+          text = `${queenStatus} · Store ${colony.store.toFixed(1)} · Delivered ${colony.foodDelivered} · Emerged ${colony.adultsEmerged}. Click a bug to inspect its role.`;
+        } else {
+          text = "No bug selected. Click one in the habitat or choose one from the list.";
+        }
         if (inspector.textContent !== text) inspector.textContent = text;
       }
 
       function updateUI() {
         const averageLife = bugs.length ? bugs.reduce((sum, bug) => sum + bug.life, 0) / bugs.length : 0;
         elapsedEl.textContent = (elapsedSteps * step).toFixed(1);
-        averageLifeEl.textContent = averageLife.toFixed(1);
-        bugsEl.textContent = bugs.length;
-        foodEl.textContent = food.length;
-        replacedEl.textContent = replaced;
-        contactBirthsEl.textContent = contactBirths;
-        starvationDeathsEl.textContent = starvationDeaths;
-        predationDeathsEl.textContent = predationDeaths;
-        progress.style.width = `${Math.min(100, averageLife / config.lifetime * 100)}%`;
-        progressBar.setAttribute("aria-valuemax", Math.max(config.lifetime, averageLife).toFixed(1));
-        progressBar.setAttribute("aria-valuenow", averageLife.toFixed(1));
+        if (config.mode === "colony" && colony) {
+          const storeTarget = Math.max(8, bugs.length * .8);
+          const eggs = colony.brood.filter((item) => item.stage === "egg").length;
+          const larvae = colony.brood.length - eggs;
+          let q = 0, n = 0, f = 0, sc = 0, so = 0;
+          for (const bug of bugs) {
+            if (bug.role === "queen") q++;
+            else if (bug.role === "nurse") n++;
+            else if (bug.role === "forager") f++;
+            else if (bug.role === "scout") sc++;
+            else if (bug.role === "soldier") so++;
+          }
+          lifeSummaryEl.textContent = `Colony store: ${colony.store.toFixed(1)} portions · Avg health ${averageLife.toFixed(1)}s`;
+          colonyAdultsEl.textContent = bugs.length;
+          colonyStoreEl.textContent = colony.store.toFixed(1);
+          colonyBroodEl.textContent = `${eggs} / ${larvae}`;
+          colonyFoodEl.textContent = food.length;
+          colonyLossesEl.textContent = `${starvationDeaths} / ${predationDeaths}`;
+          colonyDefenceEl.textContent = `${colony.predatorsRepelled} / ${colony.predatorsKilled}`;
+          roleQueenEl.textContent = q;
+          roleNurseEl.textContent = n;
+          roleForagerEl.textContent = f;
+          roleScoutEl.textContent = sc;
+          roleSoldierEl.textContent = so;
+          progress.style.width = `${Math.min(100, colony.store / storeTarget * 100)}%`;
+          progressBar.setAttribute("aria-valuemax", storeTarget.toFixed(1));
+          progressBar.setAttribute("aria-valuenow", colony.store.toFixed(1));
+        } else {
+          lifeSummaryEl.textContent = `Average time remaining: ${averageLife.toFixed(1)}s`;
+          bugsEl.textContent = bugs.length;
+          foodEl.textContent = food.length;
+          replacedEl.textContent = replaced;
+          contactBirthsEl.textContent = contactBirths;
+          starvationDeathsEl.textContent = starvationDeaths;
+          predationDeathsEl.textContent = predationDeaths;
+          progress.style.width = `${Math.min(100, averageLife / config.lifetime * 100)}%`;
+          progressBar.setAttribute("aria-valuemax", Math.max(config.lifetime, averageLife).toFixed(1));
+          progressBar.setAttribute("aria-valuenow", averageLife.toFixed(1));
+        }
         status.dataset.state = state;
-        statusText.textContent = state === "running" ? "Simulation running" : state === "paused" ? "Simulation paused" : "No bugs survived";
+        statusText.textContent = state === "running"
+          ? (config.mode === "colony" && colony && !colony.queenAlive ? "Colony running · Queen lost" : "Simulation running")
+          : state === "paused" ? "Simulation paused" : (config.mode === "colony" ? "Colony collapsed" : "No bugs survived");
         pauseButton.textContent = state === "paused" ? "Resume" : "Pause";
         pauseButton.disabled = state === "ended";
         updateInspector();
@@ -677,9 +1100,10 @@
           births: birthsSinceSample,
           starvation: starvationSinceSample,
           predation: predationSinceSample,
-          speedChange: baselineTraits ? (averageSpeed - baselineTraits.speed) / baselineTraits.speed * 100 : 0,
-          turnChange: baselineTraits ? (averageTurn - baselineTraits.turn) / baselineTraits.turn * 100 : 0,
-          food: eatenSinceSample
+          speedChange: baselineTraits && averageSpeed !== null ? (averageSpeed - baselineTraits.speed) / baselineTraits.speed * 100 : 0,
+          turnChange: baselineTraits && averageTurn !== null ? (averageTurn - baselineTraits.turn) / baselineTraits.turn * 100 : 0,
+          food: eatenSinceSample,
+          store: colony ? colony.store : null
         });
         if (history.length > 120) history.shift();
         sampleCohort = new Set(bugs.map((bug) => bug.id));
@@ -691,7 +1115,591 @@
         drawCharts();
       }
 
+      function steerToward(currentAngle, targetAngle, maxTurn) {
+        const diff = Math.atan2(Math.sin(targetAngle - currentAngle), Math.cos(targetAngle - currentAngle));
+        return currentAngle + Math.max(-maxTurn, Math.min(maxTurn, diff));
+      }
+
+      function moveEntityWithAvoidance(entity, radius, speed, dt, minBound = 8) {
+        if (entity.avoidTimer > 0) entity.avoidTimer = Math.max(0, entity.avoidTimer - dt);
+        let nx = entity.x + Math.cos(entity.angle) * speed * dt;
+        let ny = entity.y + Math.sin(entity.angle) * speed * dt;
+        if (!isBlocked(nx, ny, radius)) {
+          entity.x = nx;
+          entity.y = ny;
+        } else {
+          let moved = false;
+          const dir = entity.avoidDir || 1;
+          const offsets = [.55, 1.05, 1.55, 2.15, -.55, -1.05, -1.55, -2.15];
+          for (const off of offsets) {
+            const testAngle = entity.angle + off * dir;
+            const tx = entity.x + Math.cos(testAngle) * speed * dt;
+            const ty = entity.y + Math.sin(testAngle) * speed * dt;
+            if (!isBlocked(tx, ty, radius)) {
+              entity.angle = testAngle;
+              entity.x = tx;
+              entity.y = ty;
+              entity.avoidDir = off > 0 ? dir : -dir;
+              entity.avoidTimer = .45;
+              moved = true;
+              break;
+            }
+          }
+          if (!moved) entity.angle += Math.PI * random(.7, 1.3);
+        }
+        if (entity.x < minBound || entity.x > width - minBound) {
+          entity.x = Math.max(minBound, Math.min(width - minBound, entity.x));
+          entity.angle = Math.PI - entity.angle;
+        }
+        if (entity.y < minBound || entity.y > height - minBound) {
+          entity.y = Math.max(minBound, Math.min(height - minBound, entity.y));
+          entity.angle = -entity.angle;
+        }
+      }
+
+      function setBugRole(bug, newRole) {
+        if (bug.role === newRole) return;
+        bug.role = newRole;
+        bug.roleSwitches += 1;
+        bug.switchCooldown = 10;
+        if (newRole === "soldier") {
+          bug.maxArmor = 3;
+          bug.armor = Math.max(bug.armor, 3);
+        } else {
+          bug.maxArmor = 1;
+          bug.armor = 1;
+        }
+      }
+
+      function rebalanceColonyRoles(alarmActive) {
+        const workers = bugs.filter((b) => b.role !== "queen");
+        if (!workers.length) return false;
+        let changed = false;
+        const switchTo = (bug, role) => {
+          if (!bug || bug.role === role) return;
+          setBugRole(bug, role);
+          changed = true;
+        };
+        const nurses = workers.filter((b) => b.role === "nurse");
+        const foragers = workers.filter((b) => b.role === "forager");
+        const scouts = workers.filter((b) => b.role === "scout");
+        const soldiers = workers.filter((b) => b.role === "soldier");
+        const larvaeCount = colony.brood.filter((b) => b.stage === "larva").length;
+        const totalBrood = colony.brood.length;
+
+        const desiredNurses = totalBrood === 0 ? 0 : Math.max(1, Math.min(Math.ceil(larvaeCount / 2) + (totalBrood > larvaeCount ? 1 : 0), Math.ceil(workers.length * .32)));
+        const desiredSoldiers = predators.length === 0
+          ? (workers.length >= 12 ? 1 : 0)
+          : Math.max(Math.min(3, Math.floor(workers.length * .35)), Math.round(workers.length * (alarmActive ? .3 : .2)));
+        const desiredScouts = food.length > 0 ? Math.max(1, Math.round(workers.length * .15)) : 0;
+
+        // Age progression: older nurses graduate to foragers once brood care is covered
+        if (nurses.length > desiredNurses) {
+          const readyNurse = nurses
+            .filter((b) => b.switchCooldown <= 0 && (b.age >= 22 || totalBrood === 0))
+            .sort((a, b) => b.age - a.age)[0];
+          switchTo(readyNurse, "forager");
+        }
+
+        // Release excess soldiers back to foraging when threats are gone
+        if (!alarmActive && soldiers.length > desiredSoldiers + (predators.length ? 1 : 0)) {
+          const idleSoldier = soldiers.find((b) => b.switchCooldown <= 0 && b.stateLabel === "Patrolling perimeter");
+          switchTo(idleSoldier, "forager");
+        }
+
+        // Neglected defence always takes priority when predators threaten the colony
+        if (soldiers.length < desiredSoldiers) {
+          const candidate = workers
+            .filter((b) => (b.role === "forager" || b.role === "scout") && !b.carryingFood && b.switchCooldown <= 0)
+            .sort((a, b) => b.age - a.age)[0];
+          switchTo(candidate, "soldier");
+        }
+
+        // Neglected food store emergency: pull idle/excess nurses or unengaged soldiers to forage
+        if (colony.store < Math.max(1.5, bugs.length * .14) && food.length > 0) {
+          const minNurses = larvaeCount > 0 ? 1 : 0;
+          if (nurses.length > minNurses) {
+            const candidate = nurses.filter((b) => b.switchCooldown <= 0).sort((a, b) => b.age - a.age)[0];
+            switchTo(candidate, "forager");
+          } else if (!alarmActive && soldiers.length > Math.max(2, Math.floor(desiredSoldiers * .6))) {
+            const candidate = soldiers.find((b) => b.switchCooldown <= 0 && b.stateLabel === "Patrolling perimeter");
+            switchTo(candidate, "forager");
+          }
+          if (scouts.length === 0 && foragers.length > 1) {
+            const candidate = foragers.find((b) => !b.carryingFood && b.switchCooldown <= 0);
+            switchTo(candidate, "scout");
+          }
+          return changed;
+        }
+
+        // Neglected brood care: youngest available forager switches back to nurse
+        if (nurses.length < desiredNurses) {
+          const candidate = workers
+            .filter((b) => (b.role === "forager" || b.role === "scout") && !b.carryingFood && b.switchCooldown <= 0)
+            .sort((a, b) => a.age - b.age)[0];
+          switchTo(candidate, "nurse");
+        }
+
+        // Neglected exploration: forager becomes scout
+        if (scouts.length < desiredScouts) {
+          const candidate = workers
+            .filter((b) => b.role === "forager" && !b.carryingFood && b.switchCooldown <= 0)
+            .sort((a, b) => b.age - a.age)[0];
+          switchTo(candidate, "scout");
+        }
+        return changed;
+      }
+
+      function addAlarmPulse(x, y, maxRadius = 46, kind = "alarm") {
+        colony.alarmPulses.push({ x, y, r: 6, maxRadius, alpha: 1, kind });
+      }
+
+      function updateColony(dt) {
+        const nest = colony.nest;
+        stepPheromones(dt);
+        for (let i = colony.alarmPulses.length - 1; i >= 0; i--) {
+          const pulse = colony.alarmPulses[i];
+          pulse.r += (pulse.maxRadius - 6) * dt * 1.4;
+          pulse.alpha -= dt * 1.35;
+          if (pulse.alpha <= 0) colony.alarmPulses.splice(i, 1);
+        }
+        for (const predator of predators) {
+          predator.engagedCount = 0;
+          predator.attackCooldown = Math.max(0, predator.attackCooldown - dt);
+        }
+
+        let alarmActive = false;
+        for (let i = 0; i < gridSize; i += 4) {
+          if (alarmTrail[i] > .08) { alarmActive = true; break; }
+        }
+
+        const queen = bugs.find((b) => b.role === "queen") || null;
+        colony.queenAlive = Boolean(queen);
+
+        // Update eggs and larvae in nest
+        let emerged = 0;
+        let broodStarved = 0;
+        for (let i = colony.brood.length - 1; i >= 0; i--) {
+          const item = colony.brood[i];
+          item.age += dt;
+          item.feedCooldown = Math.max(0, item.feedCooldown - dt);
+          item.recentFed = Math.max(0, item.recentFed - dt);
+          if (item.stage === "egg") {
+            if (item.age >= 4.8) {
+              item.stage = "larva";
+              item.age = 0;
+              item.starveTimer = config.lifetime * 1.1;
+            }
+          } else {
+            item.starveTimer -= dt;
+            if (item.starveTimer <= 0) {
+              colony.brood.splice(i, 1);
+              broodStarved += 1;
+            } else if (item.fed >= .65 && item.age >= 5.5 && bugs.length < populationLimit) {
+              const parent = queen || bugs[randomInt(0, bugs.length - 1)] || null;
+              const newborn = newColonyBug("nurse", parent, 0);
+              newborn.x = item.x;
+              newborn.y = item.y;
+              bugs.push(newborn);
+              colony.brood.splice(i, 1);
+              colony.adultsEmerged += 1;
+              emerged += 1;
+              birthsSinceSample += 1;
+            }
+          }
+        }
+        if (broodStarved) {
+          starvationDeaths += broodStarved;
+          starvationSinceSample += broodStarved;
+        }
+
+        // Queen egg laying
+        if (queen) {
+          colony.eggTimer -= dt;
+          if (colony.eggTimer <= 0) {
+            colony.eggTimer = 2.6;
+            if (colony.store >= 1.4 && bugs.length + colony.brood.length < populationLimit) {
+              colony.store = Math.max(0, colony.store - .35);
+              const a = random(0, Math.PI * 2);
+              const d = random(5, nest.r * .46);
+              colony.brood.push({
+                id: colony.nextBroodId++,
+                stage: "egg",
+                x: nest.x + Math.cos(a) * d,
+                y: nest.y + Math.sin(a) * d,
+                age: 0,
+                fed: 0,
+                starveTimer: config.lifetime * 1.1,
+                feedCooldown: 0,
+                recentFed: 0
+              });
+              colony.eggsLaid += 1;
+            }
+          }
+        }
+
+        // Update each adult bug according to role
+        for (const bug of bugs) {
+          bug.age += dt;
+          bug.switchCooldown = Math.max(0, bug.switchCooldown - dt);
+          bug.turnTimer -= dt;
+          const distToNest = Math.hypot(bug.x - nest.x, bug.y - nest.y);
+          const insideNest = distToNest <= nest.r;
+
+          // Drain energy (colony workers burn energy slower relative to a hauled food piece) and refuel from colony store
+          const drainRate = insideNest ? (bug.role === "queen" ? .28 : .26) : .42;
+          bug.life -= dt * drainRate;
+          if (insideNest && colony.store > 0 && bug.life < bug.maxLife * .88) {
+            const neededPortions = (bug.maxLife - bug.life) / config.lifetime;
+            const taken = Math.min(colony.store, neededPortions);
+            colony.store = Math.max(0, colony.store - taken);
+            bug.life += taken * config.lifetime;
+          }
+          if (insideNest && bug.role === "soldier" && bug.armor < bug.maxArmor && bug.life > config.lifetime * .6) {
+            bug.armor = bug.maxArmor;
+          }
+
+          let nearestPredator = null;
+          let predatorDistance = Infinity;
+          for (const predator of predators) {
+            const d = Math.hypot(predator.x - bug.x, predator.y - bug.y);
+            if (d < predatorDistance) { nearestPredator = predator; predatorDistance = d; }
+          }
+
+          if (bug.turnTimer <= 0) {
+            bug.turnDirection = randomValue() < .5 ? -1 : 1;
+            bug.turnTimer = random(.35, 1.8);
+          }
+
+          const radius = bugRadius(bug);
+          const returnTime = (distToNest / Math.max(25, bug.speed) + 2.0) * .42;
+          const needsRefuel = !bug.carryingFood && bug.role !== "queen" && bug.role !== "nurse"
+            && colony.store > .05
+            && bug.life < Math.min(config.lifetime * .72, Math.max(config.lifetime * .35, returnTime));
+
+          if (bug.role === "queen") {
+            bug.stateLabel = colony.store >= 1.4 ? "Laying eggs" : colony.store > .05 ? "Conserving store" : "Starving";
+            if (distToNest > nest.r * .36) {
+              const homeAngle = Math.atan2(nest.y - bug.y, nest.x - bug.x);
+              bug.angle = steerToward(bug.angle, homeAngle, bug.turnSpeed * dt * 2.5);
+            } else {
+              bug.angle += bug.turnDirection * bug.turnSpeed * dt * .5;
+            }
+            moveEntityWithAvoidance(bug, radius, bug.speed * .25, dt, 12);
+          } else if (bug.role === "nurse") {
+            let hungryLarva = null;
+            let mostUrgent = Infinity;
+            for (const item of colony.brood) {
+              if (item.stage !== "larva" || item.feedCooldown > 0 || item.fed >= .65) continue;
+              if (item.starveTimer < mostUrgent) { mostUrgent = item.starveTimer; hungryLarva = item; }
+            }
+            if (hungryLarva && colony.store > .02) {
+              bug.stateLabel = "Feeding larva";
+              const toLarva = Math.atan2(hungryLarva.y - bug.y, hungryLarva.x - bug.x);
+              bug.angle = steerToward(bug.angle, toLarva, bug.turnSpeed * dt * 3.5);
+              const dLarva = Math.hypot(hungryLarva.x - bug.x, hungryLarva.y - bug.y);
+              if (dLarva <= 13) {
+                const bite = Math.min(.22, .65 - hungryLarva.fed, colony.store);
+                colony.store = Math.max(0, colony.store - bite);
+                hungryLarva.fed += bite;
+                hungryLarva.starveTimer = config.lifetime * 1.1;
+                hungryLarva.feedCooldown = 1.4;
+                hungryLarva.recentFed = .9;
+                bug.larvaeFed += 1;
+              }
+            } else {
+              bug.stateLabel = colony.brood.length ? "Tending brood" : "Idle in nest";
+              if (distToNest > nest.r * .72) {
+                const homeAngle = Math.atan2(nest.y - bug.y, nest.x - bug.x);
+                bug.angle = steerToward(bug.angle, homeAngle, bug.turnSpeed * dt * 3);
+              } else {
+                bug.angle += bug.turnDirection * bug.turnSpeed * dt;
+              }
+            }
+            moveEntityWithAvoidance(bug, radius, bug.speed * .72, dt, 10);
+          } else if (bug.role === "soldier") {
+            let moveSpeed = bug.speed;
+            if (nearestPredator && predatorDistance < 190) {
+              bug.stateLabel = predatorDistance <= radius + 18 ? "Fighting predator" : "Charging predator";
+              const toPred = Math.atan2(nearestPredator.y - bug.y, nearestPredator.x - bug.x);
+              bug.angle = steerToward(bug.angle, toPred, bug.turnSpeed * dt * 4.2);
+              moveSpeed = bug.speed * 1.26;
+              if (predatorDistance < 115) {
+                depositPheromone(alarmTrail, bug.x, bug.y, .32 * dt * 10, 1);
+              }
+              if (predatorDistance <= radius + 16) {
+                nearestPredator.hp -= 18 * dt;
+                nearestPredator.engagedCount += 1;
+                if (randomValue() < dt * 2.5) {
+                  bug.combatHits += 1;
+                  addAlarmPulse(nearestPredator.x, nearestPredator.y, 24, "clash");
+                }
+              }
+            } else if (needsRefuel) {
+              bug.stateLabel = "Returning to refuel";
+              const homeAngle = Math.atan2(nest.y - bug.y, nest.x - bug.x);
+              if (bug.avoidTimer <= 0) bug.angle = steerToward(bug.angle, homeAngle, bug.turnSpeed * dt * 3.2);
+            } else {
+              // Follow alarm pheromone gradient if present
+              let bestAlarm = .02;
+              let bestAngle = null;
+              for (let dir = 0; dir < 8; dir++) {
+                const probeAngle = dir * (Math.PI / 4);
+                const nearScent = samplePheromone(alarmTrail, bug.x + Math.cos(probeAngle) * 28, bug.y + Math.sin(probeAngle) * 28);
+                const farScent = samplePheromone(alarmTrail, bug.x + Math.cos(probeAngle) * 62, bug.y + Math.sin(probeAngle) * 62);
+                const score = nearScent * .65 + farScent;
+                if (score > bestAlarm) { bestAlarm = score; bestAngle = probeAngle; }
+              }
+              if (bestAngle !== null) {
+                bug.stateLabel = "Responding to alarm";
+                if (bug.avoidTimer <= 0) bug.angle = steerToward(bug.angle, bestAngle, bug.turnSpeed * dt * 4);
+                moveSpeed = bug.speed * 1.28;
+              } else {
+                bug.stateLabel = "Patrolling perimeter";
+                const idealRadius = nest.r + 75;
+                if (distToNest > idealRadius + 55) {
+                  const backAngle = Math.atan2(nest.y - bug.y, nest.x - bug.x);
+                  if (bug.avoidTimer <= 0) bug.angle = steerToward(bug.angle, backAngle, bug.turnSpeed * dt * 2.2);
+                } else if (distToNest < nest.r + 18) {
+                  const outAngle = Math.atan2(bug.y - nest.y, bug.x - nest.x);
+                  if (bug.avoidTimer <= 0) bug.angle = steerToward(bug.angle, outAngle, bug.turnSpeed * dt * 2.2);
+                } else {
+                  const orbitAngle = Math.atan2(bug.y - nest.y, bug.x - nest.x) + (bug.id % 2 === 0 ? 1.25 : -1.25);
+                  if (bug.avoidTimer <= 0) bug.angle = steerToward(bug.angle, orbitAngle, bug.turnSpeed * dt * 1.4);
+                }
+                bug.angle += bug.turnDirection * bug.turnSpeed * dt * .35;
+              }
+            }
+            moveEntityWithAvoidance(bug, radius, moveSpeed, dt, 10);
+          } else {
+            // Forager or Scout
+            const isScout = bug.role === "scout";
+            let moveSpeed = isScout ? bug.speed * 1.15 : bug.speed;
+            if (bug.carryingFood) {
+              bug.stateLabel = "Carrying food home";
+              bug.carryStrength = Math.max(.2, bug.carryStrength - dt * .07);
+              const deposit = (isScout ? .48 : .32) * (.55 + .45 * bug.carryStrength);
+              depositPheromone(foodTrail, bug.x, bug.y, deposit, 0);
+              if (bug.avoidTimer <= 0) {
+                const homeAngle = Math.atan2(nest.y - bug.y, nest.x - bug.x);
+                bug.angle = steerToward(bug.angle, homeAngle, bug.turnSpeed * dt * 3.4);
+              }
+              if (nearestPredator && predatorDistance < 75 && !inShelter(bug)) {
+                depositPheromone(alarmTrail, bug.x, bug.y, .45, 2);
+                const escape = Math.atan2(bug.y - nearestPredator.y, bug.x - nearestPredator.x);
+                bug.angle = steerToward(bug.angle, escape, bug.turnSpeed * dt * 2.4);
+              }
+              moveEntityWithAvoidance(bug, radius, moveSpeed * 1.1, dt, 8);
+              if (Math.hypot(bug.x - nest.x, bug.y - nest.y) <= nest.r * .8) {
+                colony.store += 1;
+                colony.foodDelivered += 1;
+                eatenSinceSample += 1;
+                bug.meals += 1;
+                bug.deliveries += 1;
+                bug.carryingFood = false;
+                bug.angle += Math.PI + random(-.45, .45);
+              }
+            } else {
+              if (nearestPredator && predatorDistance < 95 && !inShelter(bug)) {
+                bug.stateLabel = "Fleeing predator";
+                depositPheromone(alarmTrail, bug.x, bug.y, .4, 2);
+                const escape = Math.atan2(bug.y - nearestPredator.y, bug.x - nearestPredator.x);
+                bug.angle = steerToward(bug.angle, escape, bug.turnSpeed * dt * 3.8);
+                moveSpeed *= 1.12;
+              } else if (needsRefuel) {
+                bug.stateLabel = "Returning to refuel";
+                if (bug.avoidTimer <= 0) {
+                  const homeAngle = Math.atan2(nest.y - bug.y, nest.x - bug.x);
+                  bug.angle = steerToward(bug.angle, homeAngle, bug.turnSpeed * dt * 3.2);
+                }
+              } else {
+                // 1. Direct food sensing
+                const senseRadius = isScout ? 105 : 74;
+                let nearestFood = null;
+                let foodDist = senseRadius;
+                for (let i = 0; i < food.length; i++) {
+                  const d = Math.hypot(food[i].x - bug.x, food[i].y - bug.y);
+                  if (d < foodDist) { nearestFood = food[i]; foodDist = d; }
+                }
+                if (nearestFood) {
+                  bug.stateLabel = "Approaching food";
+                  if (bug.avoidTimer <= 0) {
+                    const toFood = Math.atan2(nearestFood.y - bug.y, nearestFood.x - bug.x);
+                    bug.angle = steerToward(bug.angle, toFood, bug.turnSpeed * dt * 4.2);
+                  }
+                } else if (distToNest < nest.r + 8) {
+                  // Exit nest: foragers sample rim for strongest trail, scouts head outward freely
+                  bug.stateLabel = isScout ? "Heading out to scout" : "Leaving nest";
+                  let exitAngle = Math.atan2(bug.y - nest.y, bug.x - nest.x);
+                  if (!isScout) {
+                    let bestRim = .03;
+                    for (let k = 0; k < 12; k++) {
+                      const a = k * (Math.PI / 6);
+                      const val = samplePheromone(foodTrail, nest.x + Math.cos(a) * (nest.r + 22), nest.y + Math.sin(a) * (nest.r + 22));
+                      if (val > bestRim) { bestRim = val; exitAngle = a; }
+                    }
+                  }
+                  if (bug.avoidTimer <= 0) bug.angle = steerToward(bug.angle, exitAngle, bug.turnSpeed * dt * 3);
+                } else {
+                  // 2. Antennae pheromone sensing
+                  const sensorDist = 24;
+                  const spreadAngle = .55;
+                  const sampleSensor = (offset) => {
+                    const sx = bug.x + Math.cos(bug.angle + offset) * sensorDist;
+                    const sy = bug.y + Math.sin(bug.angle + offset) * sensorDist;
+                    const sDist = Math.hypot(sx - nest.x, sy - nest.y);
+                    if (sDist < nest.r + 10) return 0;
+                    const raw = samplePheromone(foodTrail, sx, sy);
+                    const outwardBoost = sDist >= distToNest ? 1.15 : .78;
+                    return raw * outwardBoost;
+                  };
+                  const leftVal = sampleSensor(-spreadAngle);
+                  const centerVal = sampleSensor(0);
+                  const rightVal = sampleSensor(spreadAngle);
+                  const maxVal = Math.max(leftVal, centerVal, rightVal);
+
+                  if (!isScout && maxVal > .02 && bug.avoidTimer <= 0) {
+                    bug.stateLabel = "Following scent trail";
+                    moveSpeed *= 1.12;
+                    if (leftVal > centerVal && leftVal > rightVal) bug.angle -= bug.turnSpeed * dt * 2.2;
+                    else if (rightVal > centerVal && rightVal > leftVal) bug.angle += bug.turnSpeed * dt * 2.2;
+                    else bug.angle += random(-.35, .35) * dt;
+                  } else if (isScout && maxVal > .14 && bug.avoidTimer <= 0) {
+                    bug.stateLabel = "Exploring uncharted area";
+                    if (leftVal < rightVal) bug.angle -= bug.turnSpeed * dt * 1.8;
+                    else bug.angle += bug.turnSpeed * dt * 1.8;
+                  } else {
+                    bug.stateLabel = isScout ? "Scouting" : "Searching for food";
+                    bug.angle += bug.turnDirection * bug.turnSpeed * dt * .85;
+                  }
+                }
+              }
+              moveEntityWithAvoidance(bug, radius, moveSpeed, dt, 8);
+              // Pickup one food piece
+              for (let i = food.length - 1; i >= 0; i--) {
+                if (Math.hypot(bug.x - food[i].x, bug.y - food[i].y) < radius + 4.5) {
+                  food.splice(i, 1);
+                  bug.carryingFood = true;
+                  bug.carryStrength = 1;
+                  depositPheromone(foodTrail, bug.x, bug.y, isScout ? .7 : .48, 1);
+                  bug.angle = Math.atan2(nest.y - bug.y, nest.x - bug.x);
+                  break;
+                }
+              }
+            }
+          }
+        }
+
+        // Predators in colony mode
+        const huntedIds = new Set();
+        for (let pIndex = predators.length - 1; pIndex >= 0; pIndex--) {
+          const predator = predators[pIndex];
+          if (predator.hp <= 0) {
+            colony.predatorsKilled += 1;
+            addAlarmPulse(predator.x, predator.y, 44, "kill");
+            for (let k = 0; k < 3 && food.length < foodLimit; k++) {
+              const a = random(0, Math.PI * 2);
+              const fx = Math.max(14, Math.min(width - 14, predator.x + Math.cos(a) * random(4, 14)));
+              const fy = Math.max(14, Math.min(height - 14, predator.y + Math.sin(a) * random(4, 14)));
+              if (!isBlocked(fx, fy, 5)) food.push({ x: fx, y: fy });
+            }
+            predators.splice(pIndex, 1);
+            continue;
+          }
+          if (predator.engagedCount >= 3 || (predator.engagedCount >= 2 && predator.hp <= 75)) {
+            if (predator.state !== "retreating") {
+              predator.state = "retreating";
+              predator.retreatTimer = 6.0;
+              colony.predatorsRepelled += 1;
+              addAlarmPulse(predator.x, predator.y, 38, "repel");
+            }
+          }
+          if (predator.state === "retreating") {
+            predator.retreatTimer -= dt;
+            const fleeAngle = Math.atan2(predator.y - nest.y, predator.x - nest.x);
+            if (predator.avoidTimer <= 0) predator.angle = steerToward(predator.angle, fleeAngle, predator.turnSpeed * dt * 2.5);
+            moveEntityWithAvoidance(predator, 11, predator.speed * 1.24, dt, 12);
+            if (predator.retreatTimer <= 0) predator.state = "hunting";
+          } else {
+            const soldiersAlive = bugs.some((b) => b.role === "soldier" && !huntedIds.has(b.id));
+            let target = null;
+            let targetDist = Infinity;
+            for (const bug of bugs) {
+              if (inShelter(bug) || huntedIds.has(bug.id)) continue;
+              if (bug.role === "queen" && soldiersAlive) continue;
+              const inCore = Math.hypot(bug.x - nest.x, bug.y - nest.y) < nest.r * .55;
+              const d = Math.hypot(bug.x - predator.x, bug.y - predator.y) + (inCore ? 110 : 0);
+              if (d < targetDist) { target = bug; targetDist = d; }
+            }
+            if (target && predator.avoidTimer <= 0) {
+              const desired = Math.atan2(target.y - predator.y, target.x - predator.x);
+              predator.angle = steerToward(predator.angle, desired, predator.turnSpeed * dt * 1.35);
+            }
+            moveEntityWithAvoidance(predator, 11, predator.speed, dt, 12);
+            if (predator.attackCooldown <= 0) {
+              for (const bug of bugs) {
+                if (inShelter(bug) || huntedIds.has(bug.id)) continue;
+                if (bug.role === "queen" && soldiersAlive) continue;
+                if (Math.hypot(predator.x - bug.x, predator.y - bug.y) <= bugRadius(bug) + 10) {
+                  depositPheromone(alarmTrail, bug.x, bug.y, 1.0, 4);
+                  addAlarmPulse(bug.x, bug.y, 52, "alarm");
+                  predator.attackCooldown = 1.0;
+                  if (bug.role === "soldier") {
+                    bug.armor -= 1;
+                    if (bug.armor <= 0) huntedIds.add(bug.id);
+                  } else {
+                    huntedIds.add(bug.id);
+                  }
+                  break;
+                }
+              }
+            }
+          }
+        }
+
+        elapsedSteps += 1;
+        const starved = bugs.filter((bug) => bug.life <= .000001);
+        const deadIds = new Set([...starved.map((b) => b.id), ...huntedIds]);
+        const huntedCount = [...huntedIds].filter((id) => !starved.some((b) => b.id === id)).length;
+        const survivors = bugs.filter((bug) => !deadIds.has(bug.id));
+        const lost = deadIds.size;
+        if (lost) {
+          for (const id of deadIds) sampleCohort.delete(id);
+          starvationDeaths += starved.length;
+          predationDeaths += huntedCount;
+          starvationSinceSample += starved.length;
+          predationSinceSample += huntedCount;
+          if (!survivors.length) {
+            bugs = [];
+            selectedId = null;
+            state = "ended";
+            updateInteractionHint();
+          } else {
+            bugs = survivors;
+            if (!survivors.some((bug) => bug.id === selectedId)) selectedId = null;
+          }
+        }
+
+        let roleChanged = false;
+        if (state === "running") {
+          colony.roleCheckTimer -= dt;
+          if (colony.roleCheckTimer <= 0) {
+            colony.roleCheckTimer = 1.2;
+            roleChanged = rebalanceColonyRoles(alarmActive);
+          }
+          if (config.renewable && elapsedSteps % config.renewalSteps === 0) {
+            addRandomFood(config.renewalAmount, true);
+          }
+        }
+        if (lost || emerged || roleChanged) refreshBugSelect();
+        if (elapsedSteps % sampleSteps === 0 || state === "ended") recordSample();
+      }
+
       function update(dt) {
+        if (config.mode === "colony") {
+          updateColony(dt);
+          return;
+        }
         const newbornIds = new Set();
         for (const bug of bugs) {
           bug.life -= dt;
@@ -834,10 +1842,13 @@
       }
 
       function drawCharts() {
+        const isColony = config && config.mode === "colony";
         const charts = [
           { id: "survival", unit: "%", maximum: 100, series: [{ key: "survival", color: "--cp-accent" }] },
           { id: "speed", unit: " units/s", series: [{ key: "speed", color: "--cp-accent" }] },
-          { id: "food", unit: " pieces", series: [{ key: "food", color: "--cp-accent" }] },
+          isColony
+            ? { id: "food", unit: "", series: [{ key: "store", color: "--cp-link" }, { key: "food", color: "--cp-accent" }] }
+            : { id: "food", unit: " pieces", series: [{ key: "food", color: "--cp-accent" }] },
           { id: "population", unit: "", series: [
             { key: "population", color: "--cp-link" },
             { key: "births", color: "--cp-success" },
@@ -874,10 +1885,12 @@
             return value === null ? "n/a" : `${value.toFixed(chart.unit === "" || chart.unit === " pieces" ? 0 : 1)}${chart.unit}`;
           }).join(" · ");
           summary.textContent = chart.id === "population"
-            ? `At ${latest.time.toFixed(1)}s: ${latest.population} alive · ${latest.births} births · ${latest.starvation} starved · ${latest.predation} hunted`
+            ? `At ${latest.time.toFixed(1)}s: ${latest.population} alive · ${latest.births} ${isColony ? "emerged" : "births"} · ${latest.starvation} starved · ${latest.predation} hunted`
             : chart.id === "selection"
               ? `At ${latest.time.toFixed(1)}s: speed ${latest.speedChange.toFixed(1)}% · turning ${latest.turnChange.toFixed(1)}%`
-              : `At ${latest.time.toFixed(1)}s: ${display} · scale ${minValue.toFixed(0)}–${maxValue.toFixed(chart.unit === " units/s" ? 1 : 0)}${chart.unit}`;
+              : chart.id === "food" && isColony
+                ? `At ${latest.time.toFixed(1)}s: store ${(latest.store ?? 0).toFixed(1)} · delivered ${latest.food} pieces`
+                : `At ${latest.time.toFixed(1)}s: ${display} · scale ${minValue.toFixed(0)}–${maxValue.toFixed(chart.unit === " units/s" ? 1 : 0)}${chart.unit}`;
           element.setAttribute("aria-label", `${chart.id} over time. ${summary.textContent}`);
           if (chart.signed) {
             graph.strokeStyle = color("--cp-border-strong");
@@ -910,6 +1923,110 @@
         }
       }
 
+      function drawPheromones() {
+        const data = pheromoneImage.data;
+        const dark = isDarkTheme();
+        const fR = dark ? 56 : 2;
+        const fG = dark ? 189 : 132;
+        const fB = dark ? 248 : 199;
+        const aR = dark ? 248 : 220;
+        const aG = dark ? 113 : 38;
+        const aB = dark ? 113 : 38;
+        for (let i = 0; i < gridSize; i++) {
+          const f = foodTrail[i];
+          const a = alarmTrail[i];
+          const p = i * 4;
+          if (f <= 0 && a <= 0) {
+            data[p + 3] = 0;
+            continue;
+          }
+          const fa = f > 0 ? Math.min(.62, Math.pow(f, .68) * .62) : 0;
+          const aa = a > 0 ? Math.min(.72, Math.pow(a, .65) * .72) : 0;
+          const total = fa + aa;
+          const r = (fR * fa + aR * aa) / total;
+          const g = (fG * fa + aG * aa) / total;
+          const b = (fB * fa + aB * aa) / total;
+          data[p] = Math.round(r);
+          data[p + 1] = Math.round(g);
+          data[p + 2] = Math.round(b);
+          data[p + 3] = Math.round(Math.min(.78, Math.max(fa, aa) + Math.min(fa, aa) * .3) * 255);
+        }
+        pheromoneCtx.putImageData(pheromoneImage, 0, 0);
+        ctx.save();
+        ctx.imageSmoothingEnabled = true;
+        ctx.drawImage(pheromoneCanvas, 0, 0, width, height);
+        ctx.restore();
+      }
+
+      function drawNest() {
+        const nest = colony.nest;
+        const dark = isDarkTheme();
+        const storeTarget = Math.max(8, bugs.length * .8);
+        const fillRatio = Math.max(0, Math.min(1, colony.store / storeTarget));
+        ctx.save();
+        // Soft nest chamber fill
+        ctx.fillStyle = dark ? "rgba(251, 191, 36, 0.11)" : "rgba(217, 119, 6, 0.10)";
+        ctx.beginPath();
+        ctx.arc(nest.x, nest.y, nest.r, 0, Math.PI * 2);
+        ctx.fill();
+        // Inner brood chamber
+        ctx.fillStyle = dark ? "rgba(253, 142, 161, 0.10)" : "rgba(177, 31, 75, 0.08)";
+        ctx.beginPath();
+        ctx.arc(nest.x, nest.y, nest.r * .54, 0, Math.PI * 2);
+        ctx.fill();
+        // Outer nest outline
+        ctx.strokeStyle = color("--cp-border-strong");
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.arc(nest.x, nest.y, nest.r, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        // Food store gauge arc around nest
+        ctx.strokeStyle = fillRatio < .2 ? color("--cp-danger") : fillRatio < .45 ? color("--cp-warning") : color("--cp-link");
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.arc(nest.x, nest.y, nest.r + 3, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * fillRatio);
+        ctx.stroke();
+        // Stored food pantry pellets around inner ring
+        const pellets = Math.min(24, Math.floor(colony.store));
+        ctx.fillStyle = color("--cp-link");
+        for (let i = 0; i < pellets; i++) {
+          const a = (i / 24) * Math.PI * 2 - Math.PI / 2;
+          const px = nest.x + Math.cos(a) * (nest.r * .74);
+          const py = nest.y + Math.sin(a) * (nest.r * .74);
+          ctx.beginPath();
+          ctx.arc(px, py, 2.3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        // Brood: eggs & larvae
+        for (const item of colony.brood) {
+          ctx.save();
+          ctx.translate(item.x, item.y);
+          if (item.stage === "egg") {
+            ctx.fillStyle = dark ? "#f5f5f4" : "#fffbeb";
+            ctx.strokeStyle = dark ? "#a8a29e" : "#d6d3d1";
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.ellipse(0, 0, 3.3, 2.2, (item.id * .9) % Math.PI, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          } else {
+            const grow = Math.min(1, item.fed / .65);
+            const starving = item.starveTimer < config.lifetime * .35;
+            ctx.fillStyle = starving ? color("--cp-danger") : item.recentFed > 0 ? color("--cp-success") : (dark ? "#fde68a" : "#f59e0b");
+            ctx.strokeStyle = dark ? "rgba(0,0,0,0.35)" : "rgba(120,53,15,0.4)";
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.ellipse(0, 0, 3.8 + grow * 1.8, 2.5 + grow * 1.1, (item.id * 1.3) % Math.PI, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+        ctx.restore();
+      }
+
       function draw() {
         resizeCanvas(canvas, ctx, width, height);
         ctx.clearRect(0, 0, width, height);
@@ -923,6 +2040,8 @@
         for (const zone of terrain.foodZones) {
           ctx.beginPath(); ctx.arc(zone.x, zone.y, zone.r, 0, Math.PI * 2); ctx.fill();
         }
+        const isColony = config && config.mode === "colony" && colony;
+        if (isColony) drawPheromones();
         ctx.fillStyle = color("--cp-border-strong");
         for (const wall of terrain.walls) ctx.fillRect(wall.x, wall.y, wall.w, wall.h);
         for (const obstacle of terrain.obstacles) {
@@ -935,10 +2054,12 @@
           ctx.beginPath(); ctx.arc(shelter.x, shelter.y, shelter.r, 0, Math.PI * 2); ctx.stroke();
         }
         ctx.setLineDash([]);
+        if (isColony) drawNest();
         ctx.fillStyle = color("--cp-link");
         for (const piece of food) {
           ctx.beginPath(); ctx.arc(piece.x, piece.y, 3.5, 0, Math.PI * 2); ctx.fill();
         }
+        const palette = isColony ? roleColors() : null;
         for (const bug of bugs) {
           const size = bugRadius(bug);
           ctx.save();
@@ -948,25 +2069,72 @@
             ctx.lineWidth = 2;
             ctx.beginPath(); ctx.arc(0, 0, size + 6, 0, Math.PI * 2); ctx.stroke();
           }
+          if (isColony && bug.life < bug.maxLife * .35) {
+            ctx.strokeStyle = color("--cp-danger");
+            ctx.lineWidth = 1.5;
+            ctx.beginPath(); ctx.arc(0, 0, size + 3, 0, Math.PI * 2); ctx.stroke();
+          }
           ctx.rotate(bug.angle);
-          ctx.strokeStyle = bugColor(bug.life / config.lifetime);
-          ctx.fillStyle = ctx.strokeStyle;
-          ctx.lineWidth = 1.5;
+          const fill = isColony ? palette[bug.role] : bugColor(bug.life / config.lifetime);
+          ctx.strokeStyle = fill;
+          ctx.fillStyle = fill;
+          ctx.lineWidth = isColony && bug.role === "soldier" ? 2 : 1.5;
           ctx.beginPath();
           ctx.moveTo(0, -size * .6); ctx.lineTo(-size * .7, -size);
           ctx.moveTo(0, size * .6); ctx.lineTo(-size * .7, size);
-          ctx.moveTo(size * .55, -size * .3); ctx.lineTo(size * 1.2, -size * .7);
-          ctx.moveTo(size * .55, size * .3); ctx.lineTo(size * 1.2, size * .7);
+          const antReach = isColony && bug.role === "scout" ? 1.5 : 1.2;
+          ctx.moveTo(size * .55, -size * .3); ctx.lineTo(size * antReach, -size * .72);
+          ctx.moveTo(size * .55, size * .3); ctx.lineTo(size * antReach, size * .72);
           ctx.stroke();
-          ctx.beginPath(); ctx.ellipse(0, 0, size, size * .67, 0, 0, Math.PI * 2); ctx.fill();
+          if (isColony && bug.role === "soldier") {
+            // Soldier mandibles
+            ctx.beginPath();
+            ctx.moveTo(size * .75, -size * .32); ctx.lineTo(size * 1.35, -size * .14);
+            ctx.moveTo(size * .75, size * .32); ctx.lineTo(size * 1.35, size * .14);
+            ctx.stroke();
+          }
+          ctx.beginPath(); ctx.ellipse(0, 0, size, size * (isColony && bug.role === "queen" ? .62 : .67), 0, 0, Math.PI * 2); ctx.fill();
+          if (isColony && bug.role === "queen") {
+            ctx.strokeStyle = color("--cp-warning");
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(-size * .35, -size * .45); ctx.lineTo(-size * .35, size * .45);
+            ctx.moveTo(size * .15, -size * .52); ctx.lineTo(size * .15, size * .52);
+            ctx.stroke();
+          }
+          if (isColony && bug.carryingFood) {
+            ctx.fillStyle = color("--cp-link");
+            ctx.beginPath();
+            ctx.arc(size * 1.05, 0, 3.6, 0, Math.PI * 2);
+            ctx.fill();
+          }
           ctx.restore();
+        }
+        if (isColony) {
+          for (const pulse of colony.alarmPulses) {
+            ctx.save();
+            ctx.globalAlpha = Math.max(0, pulse.alpha);
+            ctx.strokeStyle = pulse.kind === "kill" ? color("--cp-success") : pulse.kind === "repel" ? color("--cp-warning") : color("--cp-danger");
+            ctx.lineWidth = pulse.kind === "clash" ? 1.5 : 2.2;
+            ctx.beginPath();
+            ctx.arc(pulse.x, pulse.y, pulse.r, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          }
         }
         for (const predator of predators) {
           ctx.save();
           ctx.translate(predator.x, predator.y);
+          if (isColony && predator.hp < predator.maxHp) {
+            const ratio = Math.max(0, predator.hp / predator.maxHp);
+            ctx.fillStyle = color("--cp-border");
+            ctx.fillRect(-14, -20, 28, 4);
+            ctx.fillStyle = predator.state === "retreating" ? color("--cp-warning") : color("--cp-danger");
+            ctx.fillRect(-14, -20, 28 * ratio, 4);
+          }
           ctx.rotate(predator.angle);
           ctx.fillStyle = color("--cp-text");
-          ctx.strokeStyle = color("--cp-danger");
+          ctx.strokeStyle = isColony && predator.state === "retreating" ? color("--cp-warning") : color("--cp-danger");
           ctx.lineWidth = 2;
           ctx.beginPath();
           ctx.moveTo(14, 0); ctx.lineTo(-9, -10); ctx.lineTo(-4, 0); ctx.lineTo(-9, 10); ctx.closePath(); ctx.fill(); ctx.stroke();
@@ -998,6 +2166,15 @@
         updateUI();
       });
       foodMode.addEventListener("change", updateRenewalControls);
+      simModeSelect.addEventListener("change", updateModeControls);
+      function switchMode(mode) {
+        if (simModeSelect.value === mode && config && config.mode === mode) return;
+        simModeSelect.value = mode;
+        updateModeControls();
+        newWorld(false);
+      }
+      modeClassicBtn.addEventListener("click", () => switchMode("classic"));
+      modeColonyBtn.addEventListener("click", () => switchMode("colony"));
       settings.addEventListener("submit", (event) => { event.preventDefault(); newWorld(); });
       document.getElementById("restart").addEventListener("click", () => { newWorld(true); });
       document.getElementById("new-seed").addEventListener("click", () => { newWorld(true); });
@@ -1039,7 +2216,10 @@
         updateUI();
         draw();
       });
+      const initialMode = new URLSearchParams(window.location.search).get("mode");
+      if (initialMode === "colony" || initialMode === "classic") simModeSelect.value = initialMode;
       updateRenewalControls();
+      updateModeControls();
       seedInput.value = generateSeed();
       newWorld();
       const redrawCanvases = () => { draw(); drawCharts(); };
