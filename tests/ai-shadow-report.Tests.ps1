@@ -435,3 +435,119 @@ Describe 'End-to-end mocked Shadow AI report generation' {
         @(Get-ChildItem -LiteralPath $outDir).Count | Should Be 0
     }
 }
+
+Describe 'Non-Microsoft AI detection and HTML report filtering' {
+    BeforeAll {
+        $script:testCatalog = Initialize-AiShadowCatalog -Path ''
+    }
+
+    It 'classifies copilot.cloud.microsoft as Microsoft / GitHub Copilot and recognizes Microsoft / M365 AI apps' {
+        $m365Copilot = Get-AiAppClassification -AppName 'Web Service' -Domains @('copilot.cloud.microsoft') -Catalog $script:testCatalog
+        $m365Copilot.Confidence | Should Be 'Known AI-capable product'
+        $m365Copilot.Products | Should Be 'Microsoft / GitHub Copilot'
+
+        foreach ($msCase in @(
+            @{ Name = 'Microsoft Copilot'; Domains = 'copilot.microsoft.com'; Confidence = 'Known AI-capable product'; Products = 'Microsoft / GitHub Copilot' },
+            @{ Name = 'Microsoft 365 Copilot'; Domains = 'copilot.cloud.microsoft; m365.cloud.microsoft'; Confidence = 'Known AI-capable product'; Products = 'Microsoft / GitHub Copilot' },
+            @{ Name = 'Copilot'; Domains = ''; Confidence = 'Known AI-capable product'; Products = 'Microsoft / GitHub Copilot' },
+            @{ Name = 'Copilot Studio'; Domains = 'copilotstudio.microsoft.com'; Confidence = 'Known AI-capable product'; Products = 'Microsoft / GitHub Copilot' },
+            @{ Name = 'Security Copilot'; Domains = ''; Confidence = 'Known AI-capable product'; Products = 'Microsoft / GitHub Copilot' },
+            @{ Name = 'Microsoft Editor'; Domains = 'office.com'; Confidence = 'Known AI-capable product'; Products = 'Microsoft Editor' },
+            @{ Name = 'Azure OpenAI Service'; Domains = 'openai.azure.com'; Confidence = 'Known AI-capable product'; Products = 'ChatGPT' },
+            @{ Name = 'GitHub Copilot'; Domains = 'githubcopilot.com; github.com'; Confidence = 'Known AI-capable product'; Products = 'Microsoft / GitHub Copilot' }
+        )) {
+            (Test-MicrosoftAiApp -AppName $msCase.Name -Domains $msCase.Domains -AiConfidence $msCase.Confidence -AiProducts $msCase.Products) |
+                Should Be $true
+        }
+    }
+
+    It 'does not misclassify third-party Copilot-named apps, Azure-hosted Shadow AI, or non-AI Microsoft apps as Microsoft AI' {
+        foreach ($nonMsCase in @(
+            @{ Name = 'Final Round AI Interview Copilot'; Domains = 'finalroundai.com'; Confidence = 'Known AI-capable product'; Products = 'Microsoft / GitHub Copilot' },
+            @{ Name = 'Copilot'; Domains = 'roguecopilot.io'; Confidence = 'Known AI-capable product'; Products = 'Microsoft / GitHub Copilot' },
+            @{ Name = 'ShadowBot AI'; Domains = 'shadowbot.azurewebsites.net'; Confidence = 'Possible AI product'; Products = '' },
+            @{ Name = 'ChatGPT'; Domains = 'chatgpt.com; openai.com'; Confidence = 'Known AI-capable product'; Products = 'ChatGPT' },
+            @{ Name = 'Microsoft SharePoint'; Domains = 'contoso.sharepoint.com'; Confidence = 'No AI match'; Products = '' }
+        )) {
+            (Test-MicrosoftAiApp -AppName $nonMsCase.Name -Domains $nonMsCase.Domains -AiConfidence $nonMsCase.Confidence -AiProducts $nonMsCase.Products) |
+                Should Be $false
+        }
+    }
+
+    It 'renders Non-Microsoft AI summary card, scope filters, row data attributes, and non-Microsoft user row priority' {
+        $appRows = @(
+            [pscustomobject]@{
+                StreamId = 's1'; StreamName = 'Defender Endpoints'; AppId = 'a-copilot'; AppName = 'Microsoft 365 Copilot'
+                Domains = 'copilot.cloud.microsoft'; AiConfidence = 'Known AI-capable product'; AiProducts = 'Microsoft / GitHub Copilot'
+                AiEvidence = 'Catalog/domain match'; Category = 'generativeAi'; SanctionStatus = 'Not tagged'
+                RiskScore = 2; UploadBytes = 1024; DownloadBytes = 2048; TotalBytes = 3072; UserCount = 505
+            },
+            [pscustomobject]@{
+                StreamId = 's1'; StreamName = 'Defender Endpoints'; AppId = 'a-chatgpt'; AppName = 'ChatGPT'
+                Domains = 'chatgpt.com'; AiConfidence = 'Known AI-capable product'; AiProducts = 'ChatGPT'
+                AiEvidence = 'Catalog/domain match'; Category = 'generativeAi'; SanctionStatus = 'Unsanctioned'
+                RiskScore = 8; UploadBytes = 4096; DownloadBytes = 8192; TotalBytes = 12288; UserCount = 1
+            },
+            [pscustomobject]@{
+                StreamId = 's1'; StreamName = 'Defender Endpoints'; AppId = 'a-claude'; AppName = 'Claude'
+                Domains = 'claude.ai'; AiConfidence = 'Known AI-capable product'; AiProducts = 'Claude'
+                AiEvidence = 'Catalog/domain match'; Category = 'generativeAi'; SanctionStatus = 'Sanctioned'
+                RiskScore = 4; UploadBytes = 512; DownloadBytes = 1024; TotalBytes = 1536; UserCount = 1
+            },
+            [pscustomobject]@{
+                StreamId = 's1'; StreamName = 'Defender Endpoints'; AppId = 'a-box'; AppName = 'Box'
+                Domains = 'box.com'; AiConfidence = 'No AI match'; AiProducts = ''
+                AiEvidence = 'No match'; Category = 'cloudStorage'; SanctionStatus = 'Sanctioned'
+                RiskScore = 2; UploadBytes = 100; DownloadBytes = 200; TotalBytes = 300; UserCount = 1
+            }
+        )
+
+        $userRows = [System.Collections.Generic.List[object]]::new()
+        for ($i = 1; $i -le 505; $i++) {
+            $userRows.Add([pscustomobject]@{
+                StreamId = 's1'; StreamName = 'Defender Endpoints'; AppId = 'a-copilot'; AppName = 'Microsoft 365 Copilot'
+                AiConfidence = 'Known AI-capable product'; AiProducts = 'Microsoft / GitHub Copilot'; SanctionStatus = 'Not tagged'
+                UserIdentifier = "copilot-user-$i@contoso.com"; AnonymizeUserData = $false
+            })
+        }
+        $userRows.Add([pscustomobject]@{
+            StreamId = 's1'; StreamName = 'Defender Endpoints'; AppId = 'a-chatgpt'; AppName = 'ChatGPT'
+            AiConfidence = 'Known AI-capable product'; AiProducts = 'ChatGPT'; SanctionStatus = 'Unsanctioned'
+            UserIdentifier = 'shadow-user@contoso.com'; AnonymizeUserData = $false
+        })
+
+        $streams = @([pscustomobject]@{
+            StreamName = 'Defender Endpoints'; StreamId = 's1'; Provider = 'windowsDefenderAtp'
+            LastDataReceived = '2026-11-30T00:00:00Z'; DiscoveredApps = 4; Status = 'Scanned'
+        })
+
+        $html = ConvertTo-ShadowReportHtml `
+            -AppRows $appRows `
+            -UserRows $userRows.ToArray() `
+            -Streams $streams `
+            -Warnings @() `
+            -Catalog $script:testCatalog `
+            -TenantId '00000000-0000-0000-0000-000000000001' `
+            -EnvironmentName 'Global' `
+            -PeriodDays 30 `
+            -AiOnlyFilter $false `
+            -UsersSkipped $false `
+            -AppsCsvLeaf 'apps.csv' `
+            -UsersCsvLeaf 'users.csv' `
+            -Started ([datetime]'2026-12-01T10:00:00Z') `
+            -Finished ([datetime]'2026-12-01T10:00:05Z')
+
+        $html | Should Match '<span class="number">2</span>Non-Microsoft AI matches'
+        $html | Should Match 'id="ai-scope"'
+        $html | Should Match 'id="user-ai-scope"'
+        $html | Should Match 'value="non-ms-ai"'
+        $html | Should Match 'value="unapproved-ai"'
+        $html | Should Match 'value="ms-ai"'
+        $html | Should Match '<tr data-ai="true" data-ms-ai="true" data-sanctioned="false" data-unsanctioned="false"><td><strong>Microsoft 365 Copilot</strong>'
+        $html | Should Match '<tr data-ai="true" data-ms-ai="false" data-sanctioned="false" data-unsanctioned="true"><td><strong>ChatGPT</strong>'
+        $html | Should Match '<tr data-ai="true" data-ms-ai="false" data-sanctioned="true" data-unsanctioned="false"><td><strong>Claude</strong>'
+        $html | Should Match '<tr data-ai="false" data-ms-ai="false" data-sanctioned="true" data-unsanctioned="false"><td><strong>Box</strong>'
+        $html | Should Match 'shadow-user@contoso\.com'
+    }
+}
+

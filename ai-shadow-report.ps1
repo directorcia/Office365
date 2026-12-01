@@ -9,7 +9,9 @@
     Discovered apps are classified against the AI application catalog (by app
     name and domain), Microsoft Defender for Cloud Apps AI categories
     (generativeAi, aiModelProvider, mcpServer, clientAiApp), and AI keyword
-    heuristics.
+    heuristics. The HTML report includes interactive AI scope filters to focus
+    on non-Microsoft AI and filter out Microsoft 365 / Microsoft AI services
+    such as Copilot.
 
     The API does not provide traffic amounts per user; app totals must not be
     attributed to each user. By default, all discovered apps are exported
@@ -220,8 +222,9 @@ $script:ShadowKnownAiDomains = @{
     'openai.com'            = 'ChatGPT'
     'claude.ai'             = 'Claude'
     'anthropic.com'         = 'Claude'
-    'copilot.microsoft.com' = 'Microsoft / GitHub Copilot'
-    'githubcopilot.com'     = 'Microsoft / GitHub Copilot'
+    'copilot.microsoft.com'       = 'Microsoft / GitHub Copilot'
+    'copilot.cloud.microsoft'     = 'Microsoft / GitHub Copilot'
+    'githubcopilot.com'           = 'Microsoft / GitHub Copilot'
     'gemini.google.com'     = 'Google Gemini'
     'aistudio.google.com'   = 'Google Gemini'
     'notebooklm.google.com' = 'NotebookLM'
@@ -946,6 +949,82 @@ function Publish-StagedFile {
     Move-Item -LiteralPath $StagedPath -Destination $DestinationPath -ErrorAction Stop
 }
 
+# Determines whether an AI-classified app row represents first-party Microsoft / M365 AI (such as Copilot).
+function Test-MicrosoftAiApp {
+    param(
+        [AllowNull()][string]$AppName,
+        [AllowNull()][string]$Domains,
+        [AllowNull()][string]$AiConfidence,
+        [AllowNull()][string]$AiProducts
+    )
+
+    if ($AiConfidence -notin @('Known AI-capable product', 'Possible AI product')) {
+        return $false
+    }
+
+    $cleanName = if ([string]::IsNullOrWhiteSpace($AppName)) { '' } else { $AppName.Trim().TrimStart("'").Trim() }
+
+    $msDomains = @(
+        'microsoft.com',
+        'cloud.microsoft',
+        'office.com',
+        'office365.com',
+        'microsoft365.com',
+        'bing.com',
+        'sharepoint.com',
+        'onedrive.com',
+        'live.com',
+        'outlook.com',
+        'clipchamp.com',
+        'visualstudio.com',
+        'githubcopilot.com',
+        'copilot-proxy.githubusercontent.com',
+        'openai.azure.com',
+        'ai.azure.com',
+        'ml.azure.com',
+        'cognitiveservices.azure.com',
+        'azureml.net'
+    )
+
+    $parsedDomains = [System.Collections.Generic.List[string]]::new()
+    if (-not [string]::IsNullOrWhiteSpace($Domains)) {
+        foreach ($part in @($Domains -split '[;,]')) {
+            $norm = $part.Trim().TrimStart("'").Trim().TrimEnd('.').ToLowerInvariant()
+            if (-not [string]::IsNullOrWhiteSpace($norm)) {
+                $parsedDomains.Add($norm)
+            }
+        }
+    }
+
+    $msDomainHits = 0
+    foreach ($dom in $parsedDomains) {
+        foreach ($msDom in $msDomains) {
+            if ($dom -eq $msDom -or $dom.EndsWith(".$msDom")) {
+                $msDomainHits++
+                break
+            }
+        }
+    }
+
+    if ($parsedDomains.Count -gt 0 -and $msDomainHits -eq $parsedDomains.Count) {
+        return $true
+    }
+
+    $explicitMsAppPattern = '(?i)^(?:Microsoft(?:\s*365)?|M365|Office\s*365)\b|^Azure\s+(?:OpenAI|AI|Cognitive|Machine\s+Learning)\b|^GitHub\s+Copilot\b'
+    if ($cleanName -match $explicitMsAppPattern) {
+        return $true
+    }
+
+    $copilotOrM365NamePattern = '(?i)^Copilot$|^(?:Copilot\s+(?:for\s+(?:Microsoft\s*365|M365|Sales|Service|Finance|Security)|Studio|Pro|Chat|in\s+(?:Bing|Windows|Edge|Teams|Word|Excel|PowerPoint|Outlook|Loop)))\b|^(?:Security|Sales|Service|Finance|Windows|Edge|Bing)\s+Copilot\b|^Bing(?:\s+(?:Chat|AI|Image\s+Creator|Copilot))?$|^Clipchamp$|^Power\s+(?:Virtual\s+Agents|Automate|Apps|BI|Pages)\b'
+    if ($cleanName -match $copilotOrM365NamePattern) {
+        if ($parsedDomains.Count -eq 0 -or $msDomainHits -gt 0) {
+            return $true
+        }
+    }
+
+    return $false
+}
+
 # Generates a self-contained offline HTML dashboard for Cloud Discovery & Shadow AI findings.
 function ConvertTo-ShadowReportHtml {
     param(
@@ -998,6 +1077,9 @@ function ConvertTo-ShadowReportHtml {
             ([string]$_.SanctionStatus) -match '\bUnsanctioned\b'
         }
     ).Count
+    $nonMicrosoftAiCount = 0
+    $msAiById = @{}
+    $msAiByName = @{}
 
     $sortedApps = @(
         $AppRows | Sort-Object `
@@ -1020,6 +1102,26 @@ function ConvertTo-ShadowReportHtml {
     )
 
     $appTableRows = foreach ($row in $sortedApps) {
+        $isAiRow = $row.AiConfidence -in @('Known AI-capable product', 'Possible AI product')
+        $isMsAiRow = Test-MicrosoftAiApp `
+            -AppName ([string]$row.AppName) `
+            -Domains ([string]$row.Domains) `
+            -AiConfidence ([string]$row.AiConfidence) `
+            -AiProducts ([string]$row.AiProducts)
+        if ($isAiRow -and -not $isMsAiRow) {
+            $nonMicrosoftAiCount++
+        }
+        $rowStreamId = [string](Get-SafePropertyValue -InputObject $row -Name 'StreamId')
+        $rowAppId = [string](Get-SafePropertyValue -InputObject $row -Name 'AppId')
+        if (-not [string]::IsNullOrWhiteSpace($rowStreamId) -and -not [string]::IsNullOrWhiteSpace($rowAppId)) {
+            $msAiById["$rowStreamId|$rowAppId"] = $isMsAiRow
+        }
+        $msAiByName["$($row.StreamName)|$($row.AppName)"] = $isMsAiRow
+
+        $sanctionText = [string]$row.SanctionStatus
+        $isUnsanctionedRow = [bool]($sanctionText -match '\bUnsanctioned\b')
+        $isSanctionedRow = (-not $isUnsanctionedRow) -and [bool]($sanctionText -match '\bSanctioned\b')
+
         [long]$rawTotal = -1
         $hasTotal = [long]::TryParse([string]$row.TotalBytes, [ref]$rawTotal)
         $totalSort = if ($hasTotal) { $rawTotal } else { -1 }
@@ -1052,7 +1154,11 @@ function ConvertTo-ShadowReportHtml {
         [long]$rawUsers = -1
         $userSort = if ([long]::TryParse([string]$row.UserCount, [ref]$rawUsers)) { $rawUsers } else { -1 }
 
-        '<tr><td><strong>{0}</strong></td><td>{1}</td><td>{2}</td><td>{3}</td><td class="num" data-num="{4}">{5}</td><td class="num" data-num="{6}">{7}</td><td class="num" data-num="{8}"{9}>{10}</td><td class="num" data-num="{11}"{12}>{13}</td><td class="num" data-num="{14}"{15}>{16}</td><td>{17}</td><td class="col-domains">{18}</td><td class="col-evidence">{19}</td><td>{20}</td></tr>' -f `
+        '<tr data-ai="{0}" data-ms-ai="{1}" data-sanctioned="{2}" data-unsanctioned="{3}"><td><strong>{4}</strong></td><td>{5}</td><td>{6}</td><td>{7}</td><td class="num" data-num="{8}">{9}</td><td class="num" data-num="{10}">{11}</td><td class="num" data-num="{12}"{13}>{14}</td><td class="num" data-num="{15}"{16}>{17}</td><td class="num" data-num="{18}"{19}>{20}</td><td>{21}</td><td class="col-domains">{22}</td><td class="col-evidence">{23}</td><td>{24}</td></tr>' -f `
+            $isAiRow.ToString().ToLowerInvariant(),
+            $isMsAiRow.ToString().ToLowerInvariant(),
+            $isSanctionedRow.ToString().ToLowerInvariant(),
+            $isUnsanctionedRow.ToString().ToLowerInvariant(),
             (& $encode $row.AppName),
             (& $formatConfidenceBadge ([string]$row.AiConfidence)),
             (& $encode $row.AiProducts),
@@ -1076,12 +1182,54 @@ function ConvertTo-ShadowReportHtml {
             $AiOnlyFilter -or $_.AiConfidence -in @('Known AI-capable product', 'Possible AI product')
         }
     )
-    $displayedUserRows = if ($aiUserRows.Count -gt 0) { $aiUserRows } else { $UserRows }
+    $candidateUserRows = if ($aiUserRows.Count -gt 0) { $aiUserRows } else { $UserRows }
+    $primaryUserRows = [System.Collections.Generic.List[object]]::new()
+    $microsoftUserRows = [System.Collections.Generic.List[object]]::new()
+    foreach ($candRow in $candidateUserRows) {
+        $uStreamId = [string](Get-SafePropertyValue -InputObject $candRow -Name 'StreamId')
+        $uAppId = [string](Get-SafePropertyValue -InputObject $candRow -Name 'AppId')
+        $uIdKey = "$uStreamId|$uAppId"
+        $uNameKey = "$($candRow.StreamName)|$($candRow.AppName)"
+        $uIsMsAi = if (-not [string]::IsNullOrWhiteSpace($uStreamId) -and -not [string]::IsNullOrWhiteSpace($uAppId) -and $msAiById.ContainsKey($uIdKey)) {
+            [bool]$msAiById[$uIdKey]
+        }
+        elseif ($msAiByName.ContainsKey($uNameKey)) {
+            [bool]$msAiByName[$uNameKey]
+        }
+        else {
+            Test-MicrosoftAiApp `
+                -AppName ([string]$candRow.AppName) `
+                -Domains ([string](Get-SafePropertyValue -InputObject $candRow -Name 'Domains')) `
+                -AiConfidence ([string]$candRow.AiConfidence) `
+                -AiProducts ([string](Get-SafePropertyValue -InputObject $candRow -Name 'AiProducts'))
+        }
+        $wrappedUserRow = [pscustomobject]@{
+            Row    = $candRow
+            IsMsAi = $uIsMsAi
+        }
+        if ($uIsMsAi) {
+            $microsoftUserRows.Add($wrappedUserRow)
+        }
+        else {
+            $primaryUserRows.Add($wrappedUserRow)
+        }
+    }
+    $displayedUserRows = @($primaryUserRows) + @($microsoftUserRows)
     $maxHtmlUsers = 500
     $truncatedUsers = $displayedUserRows.Count -gt $maxHtmlUsers
     $userSlice = @($displayedUserRows | Select-Object -First $maxHtmlUsers)
-    $userTableRows = foreach ($uRow in $userSlice) {
-        '<tr><td><strong>{0}</strong></td><td>{1}</td><td>{2}</td><td>{3}</td><td>{4}</td><td>{5}</td></tr>' -f `
+    $userTableRows = foreach ($uEntry in $userSlice) {
+        $uRow = $uEntry.Row
+        $uIsAi = $uRow.AiConfidence -in @('Known AI-capable product', 'Possible AI product')
+        $uIsMsAi = [bool]$uEntry.IsMsAi
+        $uSanctionText = [string]$uRow.SanctionStatus
+        $uIsUnsanctioned = [bool]($uSanctionText -match '\bUnsanctioned\b')
+        $uIsSanctioned = (-not $uIsUnsanctioned) -and [bool]($uSanctionText -match '\bSanctioned\b')
+        '<tr data-ai="{0}" data-ms-ai="{1}" data-sanctioned="{2}" data-unsanctioned="{3}"><td><strong>{4}</strong></td><td>{5}</td><td>{6}</td><td>{7}</td><td>{8}</td><td>{9}</td></tr>' -f `
+            $uIsAi.ToString().ToLowerInvariant(),
+            $uIsMsAi.ToString().ToLowerInvariant(),
+            $uIsSanctioned.ToString().ToLowerInvariant(),
+            $uIsUnsanctioned.ToString().ToLowerInvariant(),
             (& $encode $uRow.AppName),
             (& $formatConfidenceBadge ([string]$uRow.AiConfidence)),
             (& $formatSanctionBadge ([string]$uRow.SanctionStatus)),
@@ -1249,6 +1397,7 @@ li { margin-bottom: 8px; }
 <div class="card"><span class="number">$($AppRows.Count)</span>Exported app rows</div>
 <div class="card"><span class="number">$knownCount</span>Known AI-capable matches</div>
 <div class="card"><span class="number">$possibleCount</span>Possible AI matches</div>
+<div class="card"><span class="number">$nonMicrosoftAiCount</span>Non-Microsoft AI matches</div>
 <div class="card"><span class="number">$unsanctionedAiCount</span>Unsanctioned AI matches</div>
 <div class="card"><span class="number">$($UserRows.Count)</span>App-user associations</div>
 <div class="card"><span class="number">$($Streams.Count)</span>Discovery streams</div>
@@ -1256,11 +1405,12 @@ li { margin-bottom: 8px; }
 <section class="notice"><h2>How to interpret this report</h2>
 <p>Traffic metrics come from Microsoft Defender for Cloud Apps Cloud Discovery streams via Microsoft Graph beta. Totals are aggregated per application and stream for the $PeriodDays-day window, <strong>not per user</strong>; do not attribute full app bandwidth to individual users.</p>
 <p>Multiple streams (for example Defender for Endpoint and firewall log uploads) can contain overlapping network traffic. Do not sum traffic across streams without verifying data source boundaries. Transfer byte fields may be blank if a log source does not report volume.</p>
-<p>Known AI-capable matches combine the AI product &amp; cloud domain catalog with Defender for Cloud Apps AI categories (<code>generativeAi</code>, <code>aiModelProvider</code>, <code>mcpServer</code>, <code>clientAiApp</code>); possible matches flag AI keywords in app names or domains.</p></section>
+<p>Known AI-capable matches combine the AI product &amp; cloud domain catalog with Defender for Cloud Apps AI categories (<code>generativeAi</code>, <code>aiModelProvider</code>, <code>mcpServer</code>, <code>clientAiApp</code>); possible matches flag AI keywords in app names or domains. Use the <strong>AI scope</strong> filter to focus on <strong>Non-Microsoft AI</strong> and filter out Microsoft 365 / Microsoft AI services such as Copilot.</p></section>
 <section><h2>Discovered applications</h2>
 <div class="filters">
 <label for="search">Search</label><input id="search" type="search" placeholder="App, domain, product, category">
-<label for="confidence">AI match</label><select id="confidence"><option value="">All matches</option><option>Known AI-capable product</option><option>Possible AI product</option><option>No AI match</option></select>
+<label for="ai-scope">AI scope</label><select id="ai-scope"><option value="">All exported apps</option><option value="non-ms-ai">Non-Microsoft AI only (exclude M365 / Copilot)</option><option value="unapproved-ai">Unapproved AI only (exclude M365 &amp; Sanctioned)</option><option value="ms-ai">Microsoft / M365 AI only</option></select>
+<label for="confidence">AI match</label><select id="confidence"><option value="">All matches</option><option value="all-ai">All AI matches</option><option>Known AI-capable product</option><option>Possible AI product</option><option>No AI match</option></select>
 <label for="sanction">Sanction status</label><select id="sanction"><option value="">All statuses</option>$($sanctionOptions -join '')</select>
 <label for="stream">Stream</label><select id="stream"><option value="">All streams</option>$($streamOptions -join '')</select>
 <button type="button" id="csv">Export visible rows to CSV</button>
@@ -1273,6 +1423,7 @@ li { margin-bottom: 8px; }
 <p class="muted">$(& $encode $userHeadingNote)</p>
 <div class="filters">
 <label for="user-search">Filter users</label><input id="user-search" type="search" placeholder="User, app, or stream">
+<label for="user-ai-scope">AI scope</label><select id="user-ai-scope"><option value="">All exported rows</option><option value="non-ms-ai">Non-Microsoft AI only (exclude M365 / Copilot)</option><option value="unapproved-ai">Unapproved AI only (exclude M365 &amp; Sanctioned)</option><option value="ms-ai">Microsoft / M365 AI only</option></select>
 <span id="user-count" class="muted" role="status" aria-live="polite"></span>
 </div>
 <div class="scroll"><table id="users-table"><thead><tr><th data-usort="0" tabindex="0">App name</th><th data-usort="1" tabindex="0">AI match</th><th data-usort="2" tabindex="0">Sanction status</th><th data-usort="3" tabindex="0">User identifier</th><th data-usort="4" tabindex="0">Stream</th><th data-usort="5" tabindex="0">Anonymized</th></tr></thead>
@@ -1285,18 +1436,36 @@ li { margin-bottom: 8px; }
 const tbody = document.querySelector("#findings tbody");
 const rows = [...tbody.querySelectorAll("tr")].filter(row => row.cells.length === 13);
 const search = document.getElementById("search");
+const aiScope = document.getElementById("ai-scope");
 const confidence = document.getElementById("confidence");
 const sanction = document.getElementById("sanction");
 const stream = document.getElementById("stream");
 let sortCol = -1;
 let sortAsc = true;
 
+function matchesAiScope(row, scopeValue) {
+  if (!scopeValue) return true;
+  const isAi = row.dataset.ai === "true";
+  const isMsAi = row.dataset.msAi === "true";
+  const isSanctioned = row.dataset.sanctioned === "true";
+  const isUnsanctioned = row.dataset.unsanctioned === "true";
+  if (scopeValue === "non-ms-ai") return isAi && !isMsAi;
+  if (scopeValue === "unapproved-ai") return isAi && !isSanctioned && (!isMsAi || isUnsanctioned);
+  if (scopeValue === "ms-ai") return isAi && isMsAi;
+  return true;
+}
+
 function filterRows() {
   const query = search.value.toLowerCase().trim();
+  const confVal = confidence.value;
   let visible = 0;
   for (const row of rows) {
+    const rowConf = row.cells[1].textContent.trim();
+    const matchesConfidence = confVal === "" ||
+      (confVal === "all-ai" ? row.dataset.ai === "true" : rowConf === confVal);
     row.hidden = !row.textContent.toLowerCase().includes(query) ||
-      (confidence.value !== "" && row.cells[1].textContent.trim() !== confidence.value) ||
+      !matchesAiScope(row, aiScope.value) ||
+      !matchesConfidence ||
       (sanction.value !== "" && row.cells[3].textContent.trim() !== sanction.value) ||
       (stream.value !== "" && row.cells[12].textContent.trim() !== stream.value);
     if (!row.hidden) visible++;
@@ -1341,6 +1510,7 @@ for (const th of document.querySelectorAll("#findings th[data-sort]")) {
 const userTbody = document.querySelector("#users-table tbody");
 const userRows = [...userTbody.querySelectorAll("tr")].filter(row => row.cells.length === 6);
 const userSearch = document.getElementById("user-search");
+const userAiScope = document.getElementById("user-ai-scope");
 let userSortCol = -1;
 let userSortAsc = true;
 
@@ -1348,7 +1518,8 @@ function filterUsers() {
   const query = userSearch.value.toLowerCase().trim();
   let visible = 0;
   for (const row of userRows) {
-    row.hidden = !row.textContent.toLowerCase().includes(query);
+    row.hidden = !row.textContent.toLowerCase().includes(query) ||
+      !matchesAiScope(row, userAiScope.value);
     if (!row.hidden) visible++;
   }
   document.getElementById("user-count").textContent = userRows.length > 0
@@ -1386,10 +1557,16 @@ document.getElementById("theme-toggle").addEventListener("click", () => {
 });
 
 search.addEventListener("input", filterRows);
+aiScope.addEventListener("change", () => {
+  filterRows();
+  userAiScope.value = aiScope.value;
+  filterUsers();
+});
 confidence.addEventListener("change", filterRows);
 sanction.addEventListener("change", filterRows);
 stream.addEventListener("change", filterRows);
 userSearch.addEventListener("input", filterUsers);
+userAiScope.addEventListener("change", filterUsers);
 document.getElementById("print").addEventListener("click", () => window.print());
 document.getElementById("csv").addEventListener("click", () => {
   const tableRows = [document.querySelector("#findings thead tr"), ...rows.filter(row => !row.hidden)];
@@ -1422,6 +1599,11 @@ document.getElementById("json").addEventListener("click", () => {
   link.click();
   URL.revokeObjectURL(link.href);
 });
+const initialScope = new URLSearchParams(window.location.search).get("aiScope");
+if (initialScope && [...aiScope.options].some(opt => opt.value === initialScope)) {
+  aiScope.value = initialScope;
+  userAiScope.value = initialScope;
+}
 filterRows();
 filterUsers();
 </script></body></html>
