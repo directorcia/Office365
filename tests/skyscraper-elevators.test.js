@@ -163,6 +163,47 @@ test("variable skyscraper heights (6 to 60 floors) and lift counts (1 to 12) pre
   }
 });
 
+test("empty lifts keep approaching their pickup without dispatch oscillation in either passenger direction", () => {
+  const { api } = createSimHarness();
+  for (const algorithm of ["demand-weighted", "look-nearest"]) {
+    for (const destination of [1, 18]) {
+      const sim = new api.ElevatorSimulation(api.PRESETS.office, { arrivals: [], surges: [] }, algorithm);
+      const startFloors = [1, 6, 11, 15];
+      sim.lifts.forEach((lift, index) => { lift.floor = startFloors[index]; });
+      sim.spawnPassenger({ id: 1, arrivalTime: 0, origin: 4, destination });
+      const passenger = sim.waitingByFloor[4][0];
+      const approaching = sim.lifts[1];
+      let distance = 2;
+      for (let i = 0; i < 20 && passenger.boardTime === null; i++) {
+        sim.step();
+        const nextDistance = Math.abs(approaching.floor - 4);
+        assert.ok(nextDistance < distance || passenger.boardTime !== null,
+          `${algorithm}, destination ${destination}: the nearest empty car must progress on every tick`);
+        distance = nextDistance;
+        for (const lift of sim.lifts) {
+          if (lift !== approaching) {
+            assert.equal(lift.floor, startFloors[lift.id - 1],
+              `${algorithm}: idle cars must not repeatedly steal this pickup`);
+          }
+        }
+      }
+      assert.notEqual(passenger.boardTime, null, `${algorithm}: passenger boards within the direct approach time`);
+      assert.equal(approaching.passengers[0], passenger);
+    }
+  }
+});
+
+test("idle surge-aware lifts finish parking at a floor instead of hesitating between floors", () => {
+  const { api } = createSimHarness();
+  const sim = new api.ElevatorSimulation(api.PRESETS.office, { arrivals: [], surges: [] }, "demand-weighted");
+  const lift = sim.lifts[1];
+  lift.floor = 5.6;
+  for (let i = 0; i < 20; i++) sim.step();
+  assert.equal(lift.floor, 6);
+  assert.equal(lift.state, "idle");
+  assert.equal(lift.targetFloor, null);
+});
+
 test("forced meeting exit surges spawn crowds on the chosen floor heading to the lobby and can be injected live", () => {
   const { api } = createSimHarness();
   const cfg = {

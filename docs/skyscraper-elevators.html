@@ -221,15 +221,18 @@
     .dashboard {
       display: grid;
       grid-template-columns: minmax(0, 1fr) 290px;
+      grid-template-areas: "simulation telemetry" "comparison telemetry";
+      grid-template-rows: min-content auto;
       gap: 16px;
-      align-items: stretch;
+      align-items: start;
     }
     .card {
       background: var(--cp-surface);
       border: 1px solid var(--cp-border);
       border-radius: 16px;
     }
-    .field-card { overflow: hidden; display: flex; flex-direction: column; }
+    .field-card { grid-area: simulation; overflow: hidden; display: flex; flex-direction: column; }
+    #benchmark-section { grid-area: comparison; min-width: 0; margin-top: 0; }
     .field-top {
       display: flex;
       justify-content: space-between;
@@ -342,6 +345,7 @@
     }
 
     .side-card {
+      grid-area: telemetry;
       padding: 20px;
       display: flex;
       flex-direction: column;
@@ -747,7 +751,11 @@
     }
 
     @media (max-width: 960px) {
-      .dashboard { grid-template-columns: 1fr; }
+      .dashboard {
+        grid-template-columns: 1fr;
+        grid-template-areas: "simulation" "telemetry" "comparison";
+        grid-template-rows: auto auto auto;
+      }
       .chart-grid { grid-template-columns: 1fr; }
       .settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .notes { grid-template-columns: 1fr; }
@@ -880,80 +888,79 @@
           <p class="small" id="scenario-summary"></p>
         </div>
       </aside>
+      <section class="card section-block" id="benchmark-section" aria-label="Algorithm comparison and winner">
+        <div class="section-header-row">
+          <div>
+            <h2 class="section-heading">Best Algorithm Benchmark</h2>
+            <p class="small" id="benchmark-subtitle">Every algorithm runs against the exact same seeded passenger arrivals, meeting exit waves, lift speed, and car capacity.</p>
+          </div>
+          <div class="actions">
+            <button id="watch-winner" class="primary" type="button">Watch Winner Live</button>
+            <button id="rerun-benchmark" type="button">Re-run Comparison</button>
+          </div>
+        </div>
+
+        <div class="verdict-card" id="verdict-card" role="region" aria-live="polite">
+          <div>
+            <p class="verdict-kicker" id="verdict-kicker">Best algorithm for this skyscraper</p>
+            <h3 class="verdict-title" id="verdict-title">Computing benchmark...</h3>
+            <p class="verdict-body" id="verdict-body">Running all six elevator dispatching algorithms on identical traffic.</p>
+          </div>
+          <div class="verdict-kpis">
+            <div class="verdict-metric"><span>Passengers moved</span><strong id="verdict-delivered">—</strong></div>
+            <div class="verdict-metric"><span>Throughput</span><strong id="verdict-rate">—</strong></div>
+            <div class="verdict-metric"><span>Avg wait</span><strong id="verdict-wait">—</strong></div>
+            <div class="verdict-metric"><span>Run avg frustration (lower is better)</span><strong id="verdict-frustration">—</strong></div>
+            <div class="verdict-metric"><span>vs FIFO baseline</span><strong id="verdict-gain">—</strong></div>
+          </div>
+        </div>
+
+        <p class="small" id="benchmark-service-note" role="status">All algorithms use the same lift service history.</p>
+        <div class="table-wrap">
+          <table class="benchmark-table">
+            <thead>
+              <tr>
+                <th>Rank</th>
+                <th>Algorithm</th>
+                <th class="num">Moved</th>
+                <th class="bar-cell">Share of demand</th>
+                <th class="num">Pax / min</th>
+                <th class="num">Avg wait</th>
+                <th class="num">P95 wait</th>
+                <th class="num">Avg trip</th>
+                <th class="num">Run avg frustration / 100</th>
+                <th class="num">Highly frustrated %</th>
+                <th class="num">Meeting wait</th>
+                <th class="num">Floors / pax</th>
+                <th>Live</th>
+              </tr>
+            </thead>
+            <tbody id="benchmark-body"></tbody>
+          </table>
+        </div>
+        <p class="small">Frustration is illustrative, not a validated psychological measure. Each passenger scores min(100, wait + 0.5 × max(0, wait − 30) + 0.5 × extra ride delay), with all times in seconds. Waiting adds 1 point/sec, rising to 1.5 points/sec after 30s; extra riding adds 0.5 points/sec. A direct ride allowance covers floor distance at 1.6 floors/sec, a minimal door/boarding cycle (2.55s), and 0.2s for simulation rounding. Only riding beyond that allowance is penalised. The live headline averages waiting and riding passengers only; benchmark run averages and highly frustrated percentages include all arrived passengers, including unfinished journeys. Scores freeze at the destination. Low: &lt;25, moderate: 25–&lt;50, high: 50–&lt;75, severe: 75–100; highly frustrated means 50+. Algorithm ranking still prioritises passengers moved.</p>
+
+        <div class="chart-grid">
+          <article class="chart-card">
+            <h3>Cumulative passengers moved</h3>
+            <p class="small" id="throughput-chart-summary">Higher line = more passengers delivered over time.</p>
+            <canvas id="throughput-chart" width="320" height="150" role="img" aria-label="Cumulative passengers delivered over time by algorithm"></canvas>
+            <ul class="chart-key" id="throughput-chart-key"></ul>
+          </article>
+          <article class="chart-card">
+            <h3>Waiting queue &amp; meeting spikes</h3>
+            <p class="small" id="queue-chart-summary">Lower line = faster clearance when crowds surge.</p>
+            <canvas id="queue-chart" width="320" height="150" role="img" aria-label="Waiting queue depth over time by algorithm"></canvas>
+            <ul class="chart-key" id="queue-chart-key"></ul>
+          </article>
+          <article class="chart-card">
+            <h3>Wait time comparison (Avg vs P95)</h3>
+            <p class="small" id="wait-chart-summary">Solid bar = average wait; outlined bar = 95th percentile wait.</p>
+            <canvas id="wait-chart" width="320" height="150" role="img" aria-label="Average and 95th percentile wait times across algorithms"></canvas>
+          </article>
+        </div>
+      </section>
     </div>
-
-    <section class="card section-block" id="benchmark-section" aria-label="Algorithm comparison and winner">
-      <div class="section-header-row">
-        <div>
-          <h2 class="section-heading">Best Algorithm Benchmark</h2>
-          <p class="small" id="benchmark-subtitle">Every algorithm runs against the exact same seeded passenger arrivals, meeting exit waves, lift speed, and car capacity.</p>
-        </div>
-        <div class="actions">
-          <button id="watch-winner" class="primary" type="button">Watch Winner Live</button>
-          <button id="rerun-benchmark" type="button">Re-run Comparison</button>
-        </div>
-      </div>
-
-      <div class="verdict-card" id="verdict-card" role="region" aria-live="polite">
-        <div>
-          <p class="verdict-kicker" id="verdict-kicker">Best algorithm for this skyscraper</p>
-          <h3 class="verdict-title" id="verdict-title">Computing benchmark...</h3>
-          <p class="verdict-body" id="verdict-body">Running all six elevator dispatching algorithms on identical traffic.</p>
-        </div>
-        <div class="verdict-kpis">
-          <div class="verdict-metric"><span>Passengers moved</span><strong id="verdict-delivered">—</strong></div>
-          <div class="verdict-metric"><span>Throughput</span><strong id="verdict-rate">—</strong></div>
-          <div class="verdict-metric"><span>Avg wait</span><strong id="verdict-wait">—</strong></div>
-          <div class="verdict-metric"><span>Run avg frustration (lower is better)</span><strong id="verdict-frustration">—</strong></div>
-          <div class="verdict-metric"><span>vs FIFO baseline</span><strong id="verdict-gain">—</strong></div>
-        </div>
-      </div>
-
-      <p class="small" id="benchmark-service-note" role="status">All algorithms use the same lift service history.</p>
-      <div class="table-wrap">
-        <table class="benchmark-table">
-          <thead>
-            <tr>
-              <th>Rank</th>
-              <th>Algorithm</th>
-              <th class="num">Moved</th>
-              <th class="bar-cell">Share of demand</th>
-              <th class="num">Pax / min</th>
-              <th class="num">Avg wait</th>
-              <th class="num">P95 wait</th>
-              <th class="num">Avg trip</th>
-              <th class="num">Run avg frustration / 100</th>
-              <th class="num">Highly frustrated %</th>
-              <th class="num">Meeting wait</th>
-              <th class="num">Floors / pax</th>
-              <th>Live</th>
-            </tr>
-          </thead>
-          <tbody id="benchmark-body"></tbody>
-        </table>
-      </div>
-      <p class="small">Frustration is illustrative, not a validated psychological measure. Each passenger scores min(100, wait + 0.5 × max(0, wait − 30) + 0.5 × extra ride delay), with all times in seconds. Waiting adds 1 point/sec, rising to 1.5 points/sec after 30s; extra riding adds 0.5 points/sec. A direct ride allowance covers floor distance at 1.6 floors/sec, a minimal door/boarding cycle (2.55s), and 0.2s for simulation rounding. Only riding beyond that allowance is penalised. The live headline averages waiting and riding passengers only; benchmark run averages and highly frustrated percentages include all arrived passengers, including unfinished journeys. Scores freeze at the destination. Low: &lt;25, moderate: 25–&lt;50, high: 50–&lt;75, severe: 75–100; highly frustrated means 50+. Algorithm ranking still prioritises passengers moved.</p>
-
-      <div class="chart-grid">
-        <article class="chart-card">
-          <h3>Cumulative passengers moved</h3>
-          <p class="small" id="throughput-chart-summary">Higher line = more passengers delivered over time.</p>
-          <canvas id="throughput-chart" width="320" height="150" role="img" aria-label="Cumulative passengers delivered over time by algorithm"></canvas>
-          <ul class="chart-key" id="throughput-chart-key"></ul>
-        </article>
-        <article class="chart-card">
-          <h3>Waiting queue &amp; meeting spikes</h3>
-          <p class="small" id="queue-chart-summary">Lower line = faster clearance when crowds surge.</p>
-          <canvas id="queue-chart" width="320" height="150" role="img" aria-label="Waiting queue depth over time by algorithm"></canvas>
-          <ul class="chart-key" id="queue-chart-key"></ul>
-        </article>
-        <article class="chart-card">
-          <h3>Wait time comparison (Avg vs P95)</h3>
-          <p class="small" id="wait-chart-summary">Solid bar = average wait; outlined bar = 95th percentile wait.</p>
-          <canvas id="wait-chart" width="320" height="150" role="img" aria-label="Average and 95th percentile wait times across algorithms"></canvas>
-        </article>
-      </div>
-    </section>
 
     <form class="card section-block" id="settings">
       <h2 class="section-heading">Configure the skyscraper &amp; traffic</h2>
@@ -1043,7 +1050,7 @@
       <div>
         <span class="note-number">03 / WHY THE WINNER CHANGES</span>
         <p class="note-title">No single rule fits every tower</p>
-        <p class="note-copy">Destination Dispatch shines in tall, busy towers by clustering riders heading to the same floors to cut intermediate stops. Zoned Express Sectors dominate Lobby-heavy up-peaks. Surge-Aware Demand excels when big meetings erupt unexpectedly across random floors.</p>
+        <p class="note-copy">Destination Dispatch shines in tall, busy towers by clustering riders heading to the same floors to cut intermediate stops. Zoned Express Sectors dominate Lobby-heavy up-peaks. Surge-Aware Demand excels when big meetings erupt unexpectedly across random floors. LOOK and Surge-Aware Demand apply direction penalties only to occupied cars, so empty cars can approach pickups from either direction.</p>
       </div>
     </section>
 
@@ -2008,7 +2015,7 @@
               if (lift.passengers.length >= this.capacity) continue;
               const dist = Math.abs(lift.floor - call.floor);
               let cost = dist;
-              if (lift.direction === 0) {
+              if (lift.passengers.length === 0 || lift.direction === 0) {
                 cost = dist + 0.5;
               } else {
                 const headingToward = (call.floor - lift.floor) * lift.direction >= -0.01;
@@ -2115,7 +2122,7 @@
 
                 const dist = Math.abs(lift.floor - d.floor);
                 let score = dist;
-                if (lift.direction === 0) {
+                if (lift.passengers.length === 0 || lift.direction === 0) {
                   score = dist - 1.5;
                 } else {
                   const ahead = (d.floor - lift.floor) * lift.direction >= -0.01;
@@ -2172,7 +2179,7 @@
               } else {
                 parkFloor = i === 0 ? 1 : Math.max(2, Math.round(1 + (i / totalLifts) * (this.floors - 1)));
               }
-              if (Math.abs(lift.floor - parkFloor) > 0.5) {
+              if (Math.abs(lift.floor - parkFloor) > 1e-6) {
                 lift.direction = parkFloor > lift.floor ? 1 : -1;
                 lift.targetFloor = parkFloor;
               } else {
