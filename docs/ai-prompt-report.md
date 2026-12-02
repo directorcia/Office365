@@ -1,0 +1,516 @@
+# AI Prompt Report (`ai-prompt-report.ps1`)
+
+Version 1.3.0. Read-only report of prompts people typed into Microsoft 365 Copilot and related AI apps.
+
+Script: [`ai-prompt-report.ps1`](https://github.com/directorcia/Office365/blob/master/ai-prompt-report.ps1)
+
+Wiki: [AI Prompt Report](https://github.com/directorcia/Office365/wiki/AI-Prompt-Report)
+
+## Overview
+
+Microsoft Purview DSPM for AI includes an Activity explorer that shows Copilot prompts. That explorer has no public API, so it cannot be queried or exported by a script. This report reads the same prompt and response store those views are built on: the Microsoft Graph AI Interaction History export,
+
+`GET /v1.0/copilot/users/{id}/interactionHistory/getAllEnterpriseInteractions`
+
+([API reference](https://learn.microsoft.com/en-us/graph/api/aiinteractionhistory-getallenterpriseinteractions)).
+
+By default the script:
+
+1. Connects to Microsoft Graph with an app-only session.
+2. Lists users who have a Microsoft 365 Copilot licence (one directory call, not a Purview search).
+3. Pulls each user's interactions in parallel on PowerShell 7, with a server-side `createdDateTime` filter, `$top=100` paging, and Retry-After handling plus jitter when Graph returns HTTP 429.
+4. Writes an HTML dashboard, a JSON file, a prompts-only CSV, and a prompts-only text file.
+
+A normal run is seconds to a couple of minutes. Older versions waited for a Purview audit-log query to finish (often 5 to 45 minutes) before they knew which users to ask. That search is now opt-in (`-IncludePurviewAudit`) and, when you turn it on, runs in the background while prompts are downloaded.
+
+### What you get back
+
+From Graph interaction history (the default):
+
+- The verbatim user prompt.
+- When the prompt was created.
+- The user (id, UPN, display name when the directory lookup succeeds).
+- The Copilot app or host (Teams, Word, Outlook, BizChat, and the other hosts the API returns).
+- The AI response text, only when you pass `-IncludeResponses`.
+
+From Purview unified audit, only when `-IncludePurviewAudit` is used (or implied; see below):
+
+- Compliance metadata that the audit record stores and the interaction API does not: accessed SharePoint and OneDrive files, sensitivity labels, public web search, jailbreak and XPIA flags, and policy-block flags.
+- Activity for AI apps that never write interaction history, including connected and third-party AI apps and Copilot Studio agents. Those rows are metadata. The interaction API does not return Copilot Studio agent conversation text.
+
+Purview audit records do not contain the verbatim prompt string. The script correlates an audit record with an interaction-history prompt for the same user when the times are close, and labels the row `PurviewAndInteractionHistory`, `InteractionHistoryOnly`, or `PurviewAuditOnly`.
+
+## Requirements
+
+### PowerShell
+
+- PowerShell 7 or newer is recommended. Parallel download uses `ForEach-Object -Parallel`.
+- Windows PowerShell 5.1 is accepted by `#requires -Version 5.1` and runs the same queries one user at a time. **5.1 has not been tested** with version 1.3.0. `-ThrottleLimit` is ignored there.
+- Module `Microsoft.Graph.Authentication` (`Connect-MgGraph`, `Invoke-MgGraphRequest`, `Get-MgContext`, `Disconnect-MgGraph`).
+
+```powershell
+Install-Module Microsoft.Graph.Authentication -Scope CurrentUser
+```
+
+The CSV and text export need the Australia/Sydney time zone (`Australia/Sydney` or `AUS Eastern Standard Time`). The script stops if neither id is present on the computer.
+
+### Licensing
+
+Every user you want prompt text for needs a Microsoft 365 Copilot licence that includes the **Microsoft Copilot with Graph-grounded chat** service plan. Users without it are skipped. Graph answers those calls with HTTP 403, 404, or 412 and wording such as "does not have a valid Copilot license" or "no mailbox". That is a licensing result, not a missing app permission.
+
+The API is available in the global cloud and in US Government (L4 and L5 / DoD). It is not available in the China cloud operated by 21Vianet. Pass `-Environment Global`, `USGov`, or `USGovDoD` to match the tenant. The default is `Global`.
+
+### Application permission for prompt text
+
+`AiEnterpriseInteraction.Read.All` is an **application** permission. Delegated (signed-in user) access is **not supported** for `getAllEnterpriseInteractions`. An interactive `Connect-MgGraph` without a certificate or secret cannot read prompt text. Use an app registration and a certificate or client secret.
+
+Reference: [getAllEnterpriseInteractions](https://learn.microsoft.com/en-us/graph/api/aiinteractionhistory-getallenterpriseinteractions).
+
+| Permission | Type | When |
+| --- | --- | --- |
+| `AiEnterpriseInteraction.Read.All` | Application only | Required for verbatim prompts and responses. |
+| `User.Read.All` | Application | List users and resolve display names. Skip this by passing `-UserPrincipalName`. |
+| `LicenseAssignment.Read.All` | Application | Select Copilot-licensed users. If that role is not offered, the script uses `Organization.Read.All`. |
+| `AuditLogsQuery.Read.All` | Delegated or application | Only for Purview audit (`-IncludePurviewAudit`, or a switch that implies it). |
+| `InformationProtectionPolicy.Read.All` | Application | Optional. Resolves sensitivity-label GUIDs when audit results are collected. |
+
+`-CreateApp` asks an admin to sign in with the delegated scopes `Application.ReadWrite.All` and `AppRoleAssignment.ReadWrite.All` so it can create the app and grant the application roles above. The report itself then runs as that app, not as the admin.
+
+### Limitations
+
+- **No Copilot Studio agent conversations.** `getAllEnterpriseInteractions` does not return interactions from agents created in Copilot Studio. Use `-IncludePurviewAudit` for agent metadata (app, user, message ids, files, labels, risk flags). The prompt string for those agent turns is not in the audit record.
+- **Retention.** The script can ask for 1 to 180 days (`-Days`, or `-StartDate` / `-EndDate`). It only receives interactions the interaction history service still holds. A Purview retention policy on Microsoft Copilot experiences can delete prompts before that window ends, and the set of interactions returned also depends on which Copilot experiences in the tenant write to the service. An empty file is not always a script failure. See [Learn about retention for Copilot and AI apps](https://learn.microsoft.com/en-us/purview/retention-policies-copilot).
+- **Throttling.** Microsoft allows 30 requests per second per app per tenant for this API. The script defaults to 8 parallel requests and recommends staying between 8 and 12. The parameter ceiling is 30 (`-ThrottleLimit`). HTTP 429 responses are retried using the `Retry-After` header plus jitter.
+- **Directory cap.** When users are discovered from the directory rather than `-UserPrincipalName`, at most `-MaxUsers` accounts are queried (default 500, maximum 10000).
+- **Existing output files are not overwritten.** If the HTML, JSON, CSV, or TXT path already exists, the script stops before it calls Graph.
+
+## Setup
+
+Prompt text needs an app registration. Two ways to get one:
+
+### Option A: `-CreateApp`
+
+One-off setup. Nothing else runs: no report is written. The script creates or reuses an Entra app and service principal, creates a self-signed certificate, uploads the public key, and grants admin consent for the application permissions.
+
+**This path has not been run against a live tenant.** Only `-WhatIf` has been exercised. Review the preview, then run it in a tenant where you can delete the app if needed.
+
+Preview, with no sign-in and no changes:
+
+```powershell
+.\ai-prompt-report.ps1 -CreateApp -WhatIf
+```
+
+The preview prints the app name (`CIAOPS-AIPromptReport-ReadOnly` unless you pass `-AppName`), the sign-in scopes, the `.pfx` and `.cer` paths, and the Graph application permissions it intends to grant. `-WhatIf` stops there.
+
+A real run:
+
+```powershell
+.\ai-prompt-report.ps1 -CreateApp -AppName 'Contoso-AIPromptReport'
+```
+
+What happens:
+
+1. You sign in as an admin in the browser. On a machine with no browser, add `-UseDeviceCode`. Pass `-TenantId` when the account can reach more than one tenant. The admin needs rights to create applications and to grant Microsoft Graph application permissions, for example Global Administrator, or Privileged Role Administrator together with Application Administrator.
+2. The script looks up an existing app of the same display name, its service principal, any certificate already registered, and any roles already granted. An existing app is reused. If more than one app has that name, it stops and asks you to pass a different `-AppName`.
+3. Before it creates anything, it asks you to type `YES` (case-sensitive). Any other answer cancels and changes nothing. `-Confirm:$false` skips that prompt. Do that only when you already intend to create the app.
+4. It creates the app (`signInAudience` `AzureADMyOrg`) and the service principal if they are missing.
+5. It asks twice, at a masked prompt, for a password for the new `.pfx`. The password is never displayed, logged, or stored by the script. The two entries must match and must be at least 8 characters. The certificate is a 2048-bit RSA key, SHA-256, valid for 2 years. The private key is written to `-CertificateOutputPath` (default `<AppName>.pfx` next to the script) and the public key to the matching `.cer`. Existing files are not overwritten. On Linux and macOS the `.pfx` is set to mode `600`.
+6. It uploads the public certificate and grants consent for `AiEnterpriseInteraction.Read.All`, `User.Read.All`, and `LicenseAssignment.Read.All`. Add `-IncludePurviewAudit` on the same `-CreateApp` command when you also want `AuditLogsQuery.Read.All` and `InformationProtectionPolicy.Read.All`.
+
+When it finishes it prints the application (client) id, tenant id, certificate thumbprint, and a command line you can copy. Permissions can take 1 to 5 minutes to take effect. If the first report run is denied, wait and run it again.
+
+Put the password in an environment variable. Do not put it on the command line:
+
+```powershell
+$env:AIPROMPT_PFX_PASSWORD = '<the certificate password you chose>'
+.\ai-prompt-report.ps1 -TenantId '<tenant id or contoso.onmicrosoft.com>' -ClientId '<application (client) id>' `
+    -CertificatePath '.\Contoso-AIPromptReport.pfx' -CertificatePasswordEnvironmentVariable AIPROMPT_PFX_PASSWORD
+```
+
+Running `-CreateApp` again with the same `-AppName` is safe. It reuses the app, the registered certificate, and roles that are already granted, and adds only what is missing.
+
+### Option B: create the app in the Entra admin center
+
+1. Entra admin center, **App registrations**, **New registration**. Name it, and choose **Accounts in this organizational directory only**.
+2. **Certificates & secrets**, **Certificates**, **Upload certificate**. Use a certificate whose private key you hold (a `.pfx`). You can also use a client secret and pass it through `-ClientSecretEnvironmentVariable`. A certificate is preferable.
+3. **API permissions**, **Add a permission**, **Microsoft Graph**, **Application permissions**. Add:
+   - `AiEnterpriseInteraction.Read.All`
+   - `User.Read.All`
+   - `LicenseAssignment.Read.All`
+4. **Grant admin consent** for the tenant.
+5. For Purview metadata, also add application permissions `AuditLogsQuery.Read.All` and `InformationProtectionPolicy.Read.All`, and grant consent again.
+
+Delegated permissions for `AiEnterpriseInteraction.Read.All` are not offered for this API. Adding a delegated Graph permission does not make prompt export work.
+
+### Connect with an app you already have
+
+Certificate in the Windows certificate store (`CurrentUser\My` or `LocalMachine\My`):
+
+```powershell
+.\ai-prompt-report.ps1 -TenantId 'contoso.onmicrosoft.com' -ClientId '<application (client) id>' `
+    -CertificateThumbprint '<thumbprint>' -Days 7 -NoLaunch
+```
+
+Certificate file:
+
+```powershell
+$env:AIPROMPT_PFX_PASSWORD = '<pfx password>'
+.\ai-prompt-report.ps1 -TenantId 'contoso.onmicrosoft.com' -ClientId '<application (client) id>' `
+    -CertificatePath '.\app.pfx' -CertificatePasswordEnvironmentVariable AIPROMPT_PFX_PASSWORD
+```
+
+Client secret, also via an environment variable rather than the command line:
+
+```powershell
+$env:AIPROMPT_CLIENT_SECRET = '<secret>'
+.\ai-prompt-report.ps1 -TenantId 'contoso.onmicrosoft.com' -ClientId '<application (client) id>' `
+    -ClientSecretEnvironmentVariable AIPROMPT_CLIENT_SECRET
+```
+
+If `Get-MgContext` already shows an app-only session that holds `AiEnterpriseInteraction.Read.All`, you can run the script with no `-ClientId`. It reuses that session.
+
+## Execution
+
+Run from the directory that contains the script, or pass a full path. Reports are written next to the script unless you set `-OutputDirectory`, `-HtmlOutputPath`, or `-JsonOutputPath`. The directory must already exist. The browser opens the HTML report unless you pass `-NoLaunch`.
+
+Last 7 days, app-only, all four output files:
+
+```powershell
+.\ai-prompt-report.ps1 -Days 7 -TenantId 'contoso.onmicrosoft.com' -ClientId '<application (client) id>' `
+    -CertificateThumbprint '<thumbprint>' -NoLaunch
+```
+
+An explicit window. `-Days` is ignored when both dates are supplied. Values may be local or UTC; they are converted to UTC.
+
+```powershell
+.\ai-prompt-report.ps1 -StartDate '2026-11-01' -EndDate '2026-11-08' -TenantId 'contoso.onmicrosoft.com' `
+    -ClientId '<application (client) id>' -CertificateThumbprint '<thumbprint>' -NoLaunch
+```
+
+Specific users, and include the paired AI response in the JSON and HTML:
+
+```powershell
+.\ai-prompt-report.ps1 -UserPrincipalName 'alice@contoso.com','bob@contoso.com' -Days 30 `
+    -IncludeResponses -NoLaunch -PassThru
+```
+
+Every enabled member, not only Copilot-licensed accounts. Unlicensed users are skipped and counted in a warning. This produces more 403 responses.
+
+```powershell
+.\ai-prompt-report.ps1 -AllUsers -Days 7 -TenantId 'contoso.onmicrosoft.com' -ClientId '<application (client) id>' `
+    -CertificateThumbprint '<thumbprint>' -NoLaunch
+```
+
+Also collect Purview audit metadata (files, labels, jailbreak and XPIA, non-Copilot AI apps, Copilot Studio agent metadata). The audit query is submitted first and collected after the prompt download, so the wait overlaps the download instead of sitting in front of it.
+
+```powershell
+.\ai-prompt-report.ps1 -Days 14 -IncludePurviewAudit -IncludeResponses -TenantId 'contoso.onmicrosoft.com' `
+    -ClientId '<application (client) id>' -CertificateThumbprint '<thumbprint>' -NoLaunch
+```
+
+These switches also turn the audit search on, even without `-IncludePurviewAudit`: `-AuditQueryId`, `-KeywordFilter`, `-ForceNewAuditQuery`, and a delegated session (which cannot read prompt text, so audit metadata is the only source). `-SkipPurviewAudit` cannot be combined with `-IncludePurviewAudit`.
+
+Tuning. `-ThrottleLimit` is the number of Graph calls in flight (1 to 30, default 8). `-ChunkDays 0` (the default) slices the date window into parallel pieces only when there are fewer users than workers. A large value such as `180` disables slicing. On PowerShell 5.1 the work is serial and `-ThrottleLimit` has no effect.
+
+```powershell
+.\ai-prompt-report.ps1 -Days 30 -ThrottleLimit 12 -ChunkDays 2 -TenantId 'contoso.onmicrosoft.com' `
+    -ClientId '<application (client) id>' -CertificateThumbprint '<thumbprint>' -NoLaunch
+```
+
+HTML and JSON only:
+
+```powershell
+.\ai-prompt-report.ps1 -Days 7 -NoPromptExport -NoLaunch -TenantId 'contoso.onmicrosoft.com' `
+    -ClientId '<application (client) id>' -CertificateThumbprint '<thumbprint>'
+```
+
+`-PassThru` returns one object with the file paths, counts, and warnings, which you can capture:
+
+```powershell
+$result = .\ai-prompt-report.ps1 -Days 7 -PassThru -NoLaunch -TenantId 'contoso.onmicrosoft.com' `
+    -ClientId '<application (client) id>' -CertificateThumbprint '<thumbprint>'
+$result.PromptsCsvPath
+$result.PromptsWithTextCount
+```
+
+Interactive sign-in, with no certificate, still runs. It prints the ACTION NEEDED notice and falls back to Purview audit metadata, because a delegated token cannot call `getAllEnterpriseInteractions`. You will not get verbatim prompts that way.
+
+### Parameter reference
+
+Values below match the script `param` block. `-WhatIf` and `-Confirm` come from `SupportsShouldProcess`.
+
+| Parameter | Type | Default | Allowed | What it does |
+| --- | --- | --- | --- | --- |
+| `Days` | int | `7` | 1–180 | Lookback in days. Ignored when both `StartDate` and `EndDate` are set. |
+| `StartDate` | datetime | none | | Window start, local or UTC. |
+| `EndDate` | datetime | none | | Window end, local or UTC. Must be later than the start. |
+| `UserPrincipalName` | string[] | none | | Limit the report to these UPNs. Skips directory enumeration. |
+| `KeywordFilter` | string | none | | Keyword passed to the Purview audit query. Implies `-IncludePurviewAudit`. |
+| `IncludeResponses` | switch | off | | Keep AI response text next to each prompt in JSON and HTML. |
+| `TenantId` | string | none | non-empty | Tenant id or primary domain. Required for a new app-only connection. |
+| `ClientId` | string | none | non-empty | Application (client) id. |
+| `CertificateThumbprint` | string | none | non-empty | Certificate in `CurrentUser\My` or `LocalMachine\My`. |
+| `CertificatePath` | string | none | non-empty | `.pfx` or `.cer` file for app-only authentication. |
+| `CertificatePasswordEnvironmentVariable` | string | none | non-empty | Name of the environment variable that holds the `.pfx` password. |
+| `ClientSecretEnvironmentVariable` | string | none | non-empty | Name of the environment variable that holds the client secret. |
+| `Environment` | string | `Global` | `Global`, `USGov`, `USGovDoD` | Microsoft Graph cloud. |
+| `OutputDirectory` | string | script directory | existing directory | Where timestamped files are written. |
+| `HtmlOutputPath` | string | timestamped name | non-empty | Exact HTML path. Refuses to overwrite. |
+| `JsonOutputPath` | string | timestamped name | non-empty | Exact JSON path. The CSV and TXT names are derived from this path. |
+| `NoPromptExport` | switch | off | | Do not write the prompts CSV or TXT. HTML and JSON are still written. |
+| `AuditQueryId` | string | none | non-empty | Read an existing Purview `auditLogQuery` instead of submitting one. Implies audit. |
+| `ForceNewAuditQuery` | switch | off | | Submit a new Purview query instead of reusing a recent matching one. Implies audit. |
+| `CreateApp` | switch | off | | Setup mode only. See Option A. Does not run the report. |
+| `AppName` | string | `CIAOPS-AIPromptReport-ReadOnly` | non-empty | Display name used by `-CreateApp`. |
+| `CertificateOutputPath` | string | `<AppName>.pfx` beside the script | non-empty | Where `-CreateApp` writes the private key. A `.cer` is written beside it. Existing files are kept. |
+| `UseDeviceCode` | switch | off | | Device-code sign-in for `-CreateApp`. |
+| `IncludePurviewAudit` | switch | off | | Also run the Purview audit search. Cannot be combined with `SkipPurviewAudit`. |
+| `AllUsers` | switch | off | | Query every enabled member instead of only Copilot-licensed users. |
+| `ThrottleLimit` | int | `8` | 1–30 | Parallel Graph requests on PowerShell 7. Ignored on Windows PowerShell 5.1. |
+| `ChunkDays` | int | `0` | 0–180 | Size of each parallel date slice. `0` slices only when there are fewer users than workers. A large value disables slicing. |
+| `SkipPurviewAudit` | switch | off | | Do not query Purview. Interaction history only. |
+| `SkipInteractionHistory` | switch | off | | Do not query interaction history. Purview metadata only. |
+| `MaxUsers` | int | `500` | 1–10000 | Cap on directory-enumerated users. |
+| `PollIntervalSeconds` | int | `5` | 1–60 | Delay between Purview audit status checks. |
+| `QueryTimeoutSeconds` | int | `1800` | 0–86400 | How long to wait for the Purview query. `0` waits with no timeout. |
+| `NoLaunch` | switch | off | | Do not open the HTML report. |
+| `PassThru` | switch | off | | Emit a summary object (paths, counts, warnings). |
+
+## Output
+
+Four files, written together, unless `-NoPromptExport` is set. Default names look like:
+
+```text
+ai-prompt-report-20261202-093915-872.html
+ai-prompt-report-20261202-093915-872.json
+ai-prompt-report-20261202-093915-872-prompts.csv
+ai-prompt-report-20261202-093915-872-prompts.txt
+```
+
+The stamp is local time, `yyyyMMdd-HHmmss-fff`. The CSV and TXT use the JSON file's base name plus `-prompts`.
+
+Files are written to a temporary name in the same directory and moved into place only after they are complete. A failed run deletes anything it already published and leaves no partial report.
+
+### HTML
+
+A single self-contained file (no network needed to open it). It includes:
+
+- Summary counts: interactions, verbatim prompts, active users, apps and hosts, labeled-resource accesses, web-grounded prompts, and security or policy flags.
+- Per-user and per-app tables.
+- A prompt table with search, category (Microsoft 365 Copilot, Copilot Studio / agents, connected and third-party AI), app or host, user, and a governance filter (verbatim text, jailbreak / XPIA / blocked, labeled resources, public web search). Column headers sort the visible rows.
+- **Export visible to CSV**, **Export visible to JSON**, and **Print / save PDF**. Those buttons export the rows that pass the filters, not a second copy of the prompts file described below.
+- Light and dark mode.
+
+Prompt text is HTML-encoded. Accessed files, labels, and risk flags are filled in only when a Purview record was correlated.
+
+### JSON
+
+UTF-8, no BOM, depth enough for nested resources. Three properties:
+
+- `metadata`: report version, timestamps, tenant, environment, authentication mode, window, whether responses were included, Purview query id and status, `promptContentAccess`, retrieval method, users queried, parallelism, and warnings.
+- `summary`: `totalInteractions`, `promptsWithTextCount`, `metadataOnlyCount`, `uniqueUsers`, `uniqueApps`, `sensitiveResourceInteractions`, `webSearchInteractions`, `riskFlaggedInteractions`, plus `byUser`, `byAppHost`, and `byWorkload`.
+- `prompts`: one object per interaction. Fields include `timestampUtc`, `userPrincipalName`, `userDisplayName`, `userId`, `promptText`, `promptTextAvailable`, `workload`, `appHost`, `appHostFriendly`, `appClass`, `agentName`, `promptSource`, `messageId`, `sessionId`, `webSearchUsed`, `sensitivityLabels`, `accessedResources`, `jailbreakDetected`, `xpiaDetected`, `policyBlocked`, and `riskFlags`. `responseText` is present only with `-IncludeResponses`.
+
+`promptSource` is `InteractionHistoryOnly`, `PurviewAndInteractionHistory`, or `PurviewAuditOnly`.
+
+### Prompts CSV
+
+One row per user prompt that has text. Copilot responses are not rows. Sorted oldest first. UTF-8 with BOM, CRLF, RFC 4180 quoting so a prompt that contains line breaks or commas stays in one cell. A leading `=`, `+`, `-`, or `@` is prefixed with an apostrophe so Excel does not treat the cell as a formula. The text is not otherwise flattened or trimmed.
+
+| Column | Meaning |
+| --- | --- |
+| `DateTime` | Australia/Sydney local time with a numeric offset, `yyyy-MM-dd HH:mm:ss +11:00`. This is Sydney time even when the computer is in another zone. |
+| `DateTimeUtc` | UTC clock time, `yyyy-MM-dd HH:mm:ss UTC`. |
+| `User` | User principal name. |
+| `DisplayName` | Directory display name, when it was resolved. |
+| `App/Host` | Friendly Copilot host, then the raw host, then the workload. |
+| `Prompt` | Verbatim user prompt. |
+
+```text
+"DateTime","DateTimeUtc","User","DisplayName","App/Host","Prompt"
+"2026-11-25 10:15:04 +11:00","2026-11-24 23:15:04 UTC","user@contoso.com","Example User","Microsoft 365 Copilot Chat","Summarise the Q4 board pack"
+```
+
+### Prompts TXT
+
+Same rows, same order, UTF-8 with BOM. One block per prompt: a header line, the prompt, a blank line, then a line of 72 hyphens.
+
+```text
+2026-11-25 10:15:04 +11:00 | user@contoso.com | Microsoft 365 Copilot Chat
+Summarise the Q4 board pack
+
+------------------------------------------------------------------------
+```
+
+### `-PassThru` object
+
+`HtmlReportPath`, `JsonReportPath`, `PromptsCsvPath`, `PromptsTxtPath`, `PromptsExportedCount`, `TenantId`, `Environment`, `AuthenticationMode`, `FilterStartDateTimeUtc`, `FilterEndDateTimeUtc`, `PurviewAuditQueryId`, `PurviewAuditStatus`, `TotalInteractions`, `PromptsWithTextCount`, `MetadataOnlyCount`, `UniqueUsers`, `UniqueApps`, `SensitiveResourceInteractions`, `WebSearchInteractions`, `RiskFlaggedInteractions`, `Warnings`.
+
+### Annotated console output
+
+The transcript below follows a successful app-only run and a missing-permission run captured on PowerShell 7 on Linux. Tenant ids, application ids, and paths are placeholders. The console does not print prompt text. The captured banner said "fast edition" and "fast mode" because that run was the pre-rename build; the text below is what version 1.3.0 prints. The capture's settings block stopped at the JSON path. Version 1.3.0 also prints the prompts CSV and text paths, and those lines are included here.
+
+```text
+  ==================================================================
+   MICROSOFT 365 COPILOT / AI PROMPT REPORT
+  ==================================================================
+   Read-only. Prompts come from the Microsoft Graph AI Interaction History.
+
+  Settings
+  --------------------
+    Graph environment        : Global
+    Window starts            : 2026-11-25 09:39 +11:00 (2026-11-24 22:39 UTC)
+    Window ends              : 2026-12-02 09:39 +11:00 (2026-12-01 22:39 UTC)
+    Users                    : All Copilot-licensed users
+    Include AI responses     : No
+    Parallel requests        : 8
+    HTML report              : ./ai-prompt-report-20261202-093915-872.html
+    JSON file                : ./ai-prompt-report-20261202-093915-872.json
+    Prompts CSV              : ./ai-prompt-report-20261202-093915-872-prompts.csv
+    Prompts text             : ./ai-prompt-report-20261202-093915-872-prompts.txt
+
+  [1/4] Connect to Microsoft Graph and check permissions
+  --------------------------------------------------------
+    [OK] Connected to Microsoft Graph
+    Tenant ID                : <tenant-id>
+    Signed in as             : AppId:<application-client-id> (app-only)
+    [OK] Permission check: AiEnterpriseInteraction.Read.All is granted
+
+  [2/4] Purview audit search (optional extra metadata)
+  ------------------------------------------------------
+    Purview audit            : Off - not needed to read prompts (default)
+    Add -IncludePurviewAudit for accessed files, sensitivity labels, risk flags and non-Copilot AI apps.
+
+  [3/4] Retrieve prompts (Graph AI Interaction History)
+  -------------------------------------------------------
+    Finding Copilot-licensed users...
+    User selection           : CopilotLicensed (SKU: <copilot-sku>)
+    Users to query           : 3 (up to 8 requests at once)
+    Requests                 : 12 (parallel, 2-day slices)
+    Items retrieved          : 209 (prompts + responses) in 4.1s
+
+  [4/4] Build the report files
+  ------------------------------
+
+  ==================================================================
+   REPORT COMPLETE
+  ==================================================================
+
+  Summary
+  --------------------
+    Tenant                   : <tenant-id>
+    Window starts            : 2026-11-25 09:39 +11:00 (2026-11-24 22:39 UTC)
+    Window ends              : 2026-12-02 09:39 +11:00 (2026-12-01 22:39 UTC)
+    Users queried            : 3
+    Users with activity      : 1
+    Prompts (with text)      : 60
+    AI apps / hosts          : 3
+    Warnings                 : 0
+    Duration                 : 6s
+
+    HTML report              : ./ai-prompt-report-20261202-093915-872.html
+    JSON file                : ./ai-prompt-report-20261202-093915-872.json
+    Prompts CSV              : ./ai-prompt-report-20261202-093915-872-prompts.csv  (60 row(s))
+    Prompts text             : ./ai-prompt-report-20261202-093915-872-prompts.txt
+```
+
+How to read it:
+
+- **Settings** is the window, who will be queried, and the four output paths. The run has not called Graph for prompts yet. If an output path already exists, the script stops before this banner and writes nothing.
+- **[1/4]** is the app-only sign-in. `AiEnterpriseInteraction.Read.All is granted` means the token's application roles include the export permission.
+- **[2/4]** shows Purview is off. That is the default. Prompt text does not need it.
+- **[3/4]** is the directory lookup and the parallel download. `209` items are prompts plus responses. `12` requests are 3 users across 2-day slices of a 7-day window, which is the automatic `-ChunkDays 0` behaviour when there are fewer users than the 8 workers.
+- **[4/4]** and **REPORT COMPLETE** are local file writes. `Prompts (with text)` is 60, which matches the CSV row count. `Users with activity` is users who had at least one interaction, not the number of licensed users queried.
+
+Missing permission. The app signed in, but the role is absent, and Purview was also refused, so there is no source left and the process exits 1. No files are written.
+
+```text
+  [1/4] Connect to Microsoft Graph and check permissions
+  --------------------------------------------------------
+    [OK] Connected to Microsoft Graph
+    Tenant ID                : <tenant-id>
+    Signed in as             : AppId:<application-client-id> (app-only)
+
+  ------------------------------------------------------------------
+  [!] ACTION NEEDED - prompt text cannot be read with this sign-in
+  ------------------------------------------------------------------
+    What is missing          : The app has no AiEnterpriseInteraction.Read.All permission.
+    App (client) ID          : <application-client-id>
+    Tenant ID                : <tenant-id>
+    Why                      : Microsoft only offers AiEnterpriseInteraction.Read.All as an APPLICATION
+                               permission. Signed-in (delegated) access is not supported for
+                               this API, so an app registration with a certificate is needed.
+
+    How to fix (choose one):
+      1. Let this script create the app for you (one-off, needs an admin sign-in):
+           .\ai-prompt-report.ps1 -CreateApp -WhatIf    # preview only
+           .\ai-prompt-report.ps1 -CreateApp            # create it
+      2. Or add the permission to an app you already have (Entra admin center):
+           App registrations > your app > API permissions > Add a permission >
+           Microsoft Graph > Application permissions > AiEnterpriseInteraction.Read.All
+           > Grant admin consent for the tenant
+      3. Then run the report with that app:
+           .\ai-prompt-report.ps1 -TenantId <tenant> -ClientId <app id> `
+               -CertificatePath <file.pfx> -CertificatePasswordEnvironmentVariable <ENVVAR>
+
+  [X] The AI prompt report could not be completed.
+      Reason: There is no usable data source. Prompt text needs the AiEnterpriseInteraction.Read.All
+      application permission (see the notice above), and the Purview audit fallback was refused too
+      (Forbidden) - the app probably also lacks AuditLogsQuery.Read.All.
+      Run again with -Verbose or -Debug for technical detail. No report files were written.
+```
+
+`-CreateApp -WhatIf` prints the plan and a PowerShell `What if:` line, then `No sign-in performed and nothing was created (preview / declined).` It does not prompt for `YES` and does not ask for a certificate password.
+
+## Troubleshooting
+
+### ACTION NEEDED
+
+The yellow notice means this session cannot read prompt text. The reason is one of:
+
+| What is missing | Cause |
+| --- | --- |
+| No app / certificate supplied | The script would sign in as a user. Delegated tokens cannot call this API. |
+| This is a signed-in user (delegated) session | Same limitation. Use `-ClientId` with a certificate or secret. |
+| The app has no `AiEnterpriseInteraction.Read.All` permission | The app exists, and that application role is not on the token. Grant it and wait a few minutes. |
+| Graph refused access (403, not a licence error) | The call was forbidden and the body was not a Copilot-licence or mailbox message. Treat it as a permission problem. |
+
+The notice includes the exact `-CreateApp` and Entra admin-center steps. If Purview audit is also forbidden, the run stops with "There is no usable data source" and writes no files. Grant `AuditLogsQuery.Read.All` as well, or run again after the interaction permission is in place so the audit fallback is unnecessary.
+
+### 403 Copilot licence versus 403 permission
+
+Both are HTTP 403. The script reads the error text.
+
+- **Licence or mailbox.** The message matches "valid Copilot license", "Copilot license", or "no mailbox", or the status is 404 or 412. That user is skipped and listed in a warning. A licence 403 on the **first** user does not abort the run. The script keeps probing until a user returns a real answer.
+- **Permission.** HTTP 401, or HTTP 403 whose text is not a licence or mailbox message. The script stops querying interaction history, prints ACTION NEEDED, and if audit was not requested it tries Purview once as a metadata fallback.
+
+`-AllUsers`, or a tenant with no Copilot SKU, produces many licence 403s. That is expected. Prefer the default Copilot-licensed selection.
+
+### Throttling
+
+HTTP 429 is retried. The wait is the `Retry-After` value when Graph sends one, otherwise a short backoff, plus jitter, capped at 120 seconds. If runs are slow or keep retrying, lower `-ThrottleLimit` (try 4 or 8) rather than raising it toward 30. More workers than Microsoft's 30 requests per second per app per tenant only creates retries.
+
+### Empty results
+
+A completed run with `Prompts (with text): 0` and no error means Graph accepted the calls and returned nothing in the window. Check:
+
+- The user has a Copilot licence and has used Copilot in that window. The console line `Users with activity` is the overlap.
+- The window is long enough. The script suggests `-Days 30` when a successful query returns no prompts.
+- A retention policy has not already deleted the interactions. See the retention limitation above.
+- You did not pass `-SkipInteractionHistory`.
+- You are not expecting Copilot Studio agent transcripts. Those are not in this API.
+
+### PowerShell 5.1
+
+The script loads, then downloads one user at a time. `-ThrottleLimit` is ignored. There is no `ForEach-Object -Parallel`. **Version 1.3.0 has not been tested on Windows PowerShell 5.1.** Use PowerShell 7 for the parallel path. Colour output needs a console host that supports it. Redirected output does not use in-place status lines.
+
+### Other failures
+
+- **Output file already exists.** Move or rename the previous report, or pass a new `-HtmlOutputPath` and `-JsonOutputPath`. The CSV and TXT follow the JSON base name, so they collide too.
+- **Certificate password.** The environment variable named by `-CertificatePasswordEnvironmentVariable` must be set in that session. The script never accepts the password as a parameter.
+- **`-CreateApp` password mismatch or shorter than 8 characters.** Nothing is written. Run `-CreateApp` again. If upload of the public key fails after the `.pfx` is written, the script prints the `.cer` path so you can upload it under **Certificates & secrets**.
+- **More than one app with the same display name.** `-CreateApp` stops. Pass `-AppName` or remove the extra registration.
+- **Permissions just granted.** Wait 1 to 5 minutes and run the report again.
+- **`-CreateApp` has not been run live.** Only `-WhatIf` has been tested. Confirm the preview, use a non-production tenant first if you can, and type `YES` only when the printed plan is what you want.
+
+Run again with `-Verbose` or `-Debug` for the Graph error detail. A failed run sets exit code 1.

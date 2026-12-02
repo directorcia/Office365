@@ -49,6 +49,9 @@
     Add -NoPromptExport to skip the CSV and plain-text files (HTML and JSON are
     still written).
 
+    Setup, parameters, output files, and troubleshooting:
+    https://github.com/directorcia/Office365/blob/master/docs/ai-prompt-report.md
+
     Permissions:
       - AiEnterpriseInteraction.Read.All (Application / app-only only; delegated
         is not supported): Required to export verbatim prompt text. Use -ClientId
@@ -204,6 +207,10 @@
 .EXAMPLE
     .\ai-prompt-report.ps1 -UserPrincipalName 'alice@contoso.com','bob@contoso.com' -Days 30 -NoLaunch -PassThru
     Scopes collection to specific users for 30 days without launching a browser.
+.LINK
+    https://github.com/directorcia/Office365/blob/master/docs/ai-prompt-report.md
+.LINK
+    https://github.com/directorcia/Office365/wiki/AI-Prompt-Report
 .LINK
     https://learn.microsoft.com/en-us/purview/audit-copilot
 .LINK
