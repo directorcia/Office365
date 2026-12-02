@@ -115,6 +115,39 @@ Describe 'End-to-end mocked Purview + Graph AI Prompt Report generation' {
             if ($Method -eq 'GET' -and $Uri -like '*/servicePrincipals(appId=*') {
                 return [pscustomobject]@{ displayName = 'Contoso Prompt Report' }
             }
+            if ($Uri -like '*/v1.0/subscribedSkus*') {
+                return [pscustomobject]@{
+                    value = @(
+                        [pscustomobject]@{
+                            skuId         = '11111111-2222-3333-4444-555555555555'
+                            skuPartNumber = 'Microsoft_365_Copilot'
+                            servicePlans  = @([pscustomobject]@{ servicePlanName = 'M365_COPILOT' })
+                        }
+                    )
+                }
+            }
+            if ($Uri -like '*/v1.0/users[?]*') {
+                return [pscustomobject]@{
+                    value = @(
+                        [pscustomobject]@{
+                            id                = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+                            userPrincipalName = 'alice@contoso.com'
+                            displayName       = 'Alice Contoso'
+                            accountEnabled    = $true
+                            userType          = 'Member'
+                            assignedLicenses  = @([pscustomobject]@{ skuId = '11111111-2222-3333-4444-555555555555' })
+                        },
+                        [pscustomobject]@{
+                            id                = 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff'
+                            userPrincipalName = 'bob@contoso.com'
+                            displayName       = 'Bob Contoso'
+                            accountEnabled    = $true
+                            userType          = 'Member'
+                            assignedLicenses  = @([pscustomobject]@{ skuId = '11111111-2222-3333-4444-555555555555' })
+                        }
+                    )
+                }
+            }
             if ($Method -eq 'GET' -and $Uri -like '*/security/auditLog/queries[?]*') {
                 return [pscustomobject]@{ value = @() }
             }
@@ -261,6 +294,8 @@ Describe 'End-to-end mocked Purview + Graph AI Prompt Report generation' {
         $summary = Invoke-AiPromptReport `
             -ReportDays 7 `
             -WithResponses `
+            -WithPurviewAudit `
+            -WindowChunkDays 180 `
             -GraphEnvironment 'Global' `
             -DestinationDirectory $outDir `
             -EmitResult
@@ -487,6 +522,33 @@ Describe 'End-to-end mocked Purview + Graph AI Prompt Report generation' {
         $script:postCalled = $false
 
         Mock Invoke-MgGraphRequest {
+            if ($Method -eq 'GET' -and $Uri -like '*/servicePrincipals(appId=*') {
+                return [pscustomobject]@{ displayName = 'Contoso Prompt Report' }
+            }
+            if ($Uri -like '*/v1.0/subscribedSkus*') {
+                return [pscustomobject]@{ value = @() }
+            }
+            if ($Uri -like '*/v1.0/users[?]*') {
+                return [pscustomobject]@{
+                    value = @(
+                        [pscustomobject]@{
+                            id                = 'cccccccc-dddd-eeee-ffff-000000000000'
+                            userPrincipalName = 'admin@ciaops365.com'
+                            displayName       = 'Admin Account'
+                            accountEnabled    = $true
+                            userType          = 'Member'
+                            assignedLicenses  = @()
+                        }
+                    )
+                }
+            }
+            if ($Method -eq 'GET' -and $Uri -like '*/security/auditLog/queries/0f797f94-6147-4a5a-9356-7950209b84ac' -and $Uri -notlike '*/records*') {
+                return [pscustomobject]@{
+                    id                         = '0f797f94-6147-4a5a-9356-7950209b84ac'
+                    status                     = 'succeeded'
+                    isRecordCountLimitExceeded = $false
+                }
+            }
             if ($Method -eq 'GET' -and $Uri -like '*/security/auditLog/queries[?]*') {
                 return [pscustomobject]@{
                     value = @(
@@ -547,6 +609,8 @@ Describe 'End-to-end mocked Purview + Graph AI Prompt Report generation' {
 
         $summary = Invoke-AiPromptReport `
             -ReportDays 7 `
+            -WithPurviewAudit `
+            -WindowChunkDays 180 `
             -GraphEnvironment 'Global' `
             -DestinationDirectory $outDir `
             -SkipLaunch `
@@ -555,7 +619,9 @@ Describe 'End-to-end mocked Purview + Graph AI Prompt Report generation' {
         $script:postCalled | Should Be $false
         $summary.PurviewAuditQueryId | Should Be '0f797f94-6147-4a5a-9356-7950209b84ac'
         $summary.TotalInteractions | Should Be 1
-        (@($summary.Warnings) -join ' ') | Should Match 'HTTP 412/404: admin@ciaops365\.com'
+        $warningText = @($summary.Warnings) -join ' '
+        $warningText | Should Match 'admin@ciaops365\.com'
+        $warningText | Should Match 'Copilot licence or mailbox'
     }
 }
 
