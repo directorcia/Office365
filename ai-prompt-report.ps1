@@ -49,6 +49,25 @@
     Add -NoPromptExport to skip the CSV and plain-text files (HTML and JSON are
     still written).
 
+    Finding an app you already have (read-only): prompt text needs an Entra app
+    with a certificate. When you do not pass -ClientId or a certificate, the
+    script offers to scan the tenant first (or run it any time with
+    -DiscoverApp). It signs in read-only (Application.Read.All), lists the
+    app registrations, checks which ones already have the Graph application
+    roles the report needs, and matches each app's registered certificates
+    against certificates on this computer (Windows certificate stores, plus any
+    folder given in -CertificateSearchPath). Outcomes:
+      A - an app with every role and a certificate you hold: use it now.
+      B - apps that use your certificate but lack roles: the best candidate is
+          recommended with the roles to add (-GrantMissingPermissions, or the
+          Entra portal steps).
+      C - apps with every role but no certificate on this computer: bring that
+          certificate here, or add a new one (-AddCertificateToApp).
+      D - nothing usable: -CreateApp.
+    Discovery never changes the tenant. -GrantMissingPermissions and
+    -AddCertificateToApp are separate, explicit modes that show exactly what
+    will change and need you to type YES (or -WhatIf to preview).
+
     Setup, parameters, output files, and troubleshooting:
     https://github.com/directorcia/Office365/blob/master/docs/ai-prompt-report.md
 
@@ -57,7 +76,8 @@
         is not supported): Required to export verbatim prompt text. Use -ClientId
         with -CertificateThumbprint, -CertificatePath, or
         -ClientSecretEnvironmentVariable, or an existing app-only Connect-MgGraph
-        session. -CreateApp can register a read-only app and certificate.
+        session. -CreateApp can register a read-only app and certificate;
+        -DiscoverApp finds an existing one.
       - User.Read.All and LicenseAssignment.Read.All (Application): Used to list
         users and select Copilot-licensed accounts. Organization.Read.All is used
         if LicenseAssignment.Read.All is unavailable. Pass -UserPrincipalName to
@@ -147,6 +167,38 @@
     files are never overwritten.
 .PARAMETER UseDeviceCode
     Use device-code sign-in for -CreateApp (for machines without a browser).
+.PARAMETER DiscoverApp
+    Scan the tenant for an existing Entra app that already has the roles this
+    report needs and a certificate you hold locally, then stop (or, when an app
+    in outcome A is accepted, carry on and run the report as that app).
+    Read-only: needs Application.Read.All (or Directory.Read.All) sign-in, or an
+    existing Graph session with it. Without this switch the same scan is only
+    offered when you run interactively without -ClientId or a certificate.
+.PARAMETER CertificateSearchPath
+    One or more folders (or single .pfx/.cer/.pem files) searched for certificates
+    during discovery, in addition to the Windows CurrentUser\My and
+    LocalMachine\My stores. Use 'Default' for ~/.local/share and the current
+    folder. Password-protected .pfx files are never opened during the scan: they
+    are matched through a .cer/.pem with the same name beside them, or by a
+    thumbprint file name, and the password is requested (masked, once) only
+    after you choose an app.
+.PARAMETER GrantMissingPermissions
+    Mode (nothing else runs). Adds the missing report roles to the existing app
+    given by -AppId: updates its requested permissions and grants admin consent.
+    Existing permissions are never removed and other APIs are preserved;
+    idempotent. Needs an admin sign-in (AppRoleAssignment.ReadWrite.All and
+    Application.ReadWrite.All). -WhatIf previews with no sign-in; a real run
+    shows the plan and needs YES (skip with -Confirm:$false). Add
+    -IncludePurviewAudit to include the audit roles.
+.PARAMETER AddCertificateToApp
+    Mode (nothing else runs). Creates a new self-signed certificate (masked
+    password prompt, never displayed or stored) and appends its public key to the
+    existing app given by -AppId. Existing certificates and secrets are kept; the
+    result is read back to prove none were lost. Existing files are never
+    overwritten. -WhatIf previews with no sign-in; a real run needs YES.
+.PARAMETER AppId
+    Application (client) ID of the existing app that -GrantMissingPermissions or
+    -AddCertificateToApp should modify (required with either).
 .PARAMETER IncludePurviewAudit
     Also run the Purview audit search (accessed files, sensitivity labels,
     jailbreak/XPIA flags, non-Copilot AI apps, Copilot Studio agents). Submitted
@@ -207,6 +259,19 @@
 .EXAMPLE
     .\ai-prompt-report.ps1 -UserPrincipalName 'alice@contoso.com','bob@contoso.com' -Days 30 -NoLaunch -PassThru
     Scopes collection to specific users for 30 days without launching a browser.
+.EXAMPLE
+    .\ai-prompt-report.ps1 -DiscoverApp -CertificateSearchPath ~/.local/share/ciaops
+    Read-only scan of the tenant for an app that already has the report roles and
+    a certificate found in that folder. Recommends one, with the exact commands
+    to use or fix it. Nothing is changed.
+.EXAMPLE
+    .\ai-prompt-report.ps1 -GrantMissingPermissions -AppId 11111111-2222-3333-4444-555555555555 -WhatIf
+    Previews which Graph application roles would be added to that app. No sign-in,
+    nothing changed. Remove -WhatIf to sign in as an admin, review and type YES.
+.EXAMPLE
+    .\ai-prompt-report.ps1 -AddCertificateToApp -AppId 11111111-2222-3333-4444-555555555555 -TenantId contoso.onmicrosoft.com
+    Adds a new certificate to an existing app (existing certificates are kept)
+    and prints the report command that uses it.
 .LINK
     https://github.com/directorcia/Office365/blob/master/docs/ai-prompt-report.md
 .LINK
@@ -322,6 +387,17 @@ param(
 
     [switch]$UseDeviceCode,
 
+    [switch]$DiscoverApp,
+
+    [string[]]$CertificateSearchPath,
+
+    [switch]$GrantMissingPermissions,
+
+    [switch]$AddCertificateToApp,
+
+    [ValidatePattern('^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$')]
+    [string]$AppId,
+
     [switch]$NoLaunch,
 
     [switch]$NoPromptExport,
@@ -329,7 +405,7 @@ param(
     [switch]$PassThru
 )
 
-$script:AiPromptReportVersion = '1.3.0'
+$script:AiPromptReportVersion = '1.4.0'
 $script:PurviewAiOperations = @(
     'CopilotInteraction',
     'ConnectedAIAppInteraction',
@@ -961,6 +1037,16 @@ function Import-GraphCertificate {
         throw "Certificate file '$Path' was not found."
     }
     $resolvedPath = (Resolve-Path -LiteralPath $Path -ErrorAction Stop).ProviderPath
+    $pemExtension = [System.IO.Path]::GetExtension($resolvedPath).ToLowerInvariant()
+    if ($pemExtension -in @('.pem', '.crt')) {
+        $x509Type = [System.Security.Cryptography.X509Certificates.X509Certificate2]
+        if (-not $x509Type.GetMethod('CreateFromPemFile')) { throw "PEM certificate files ('$resolvedPath') need PowerShell 7 or later." }
+        $pemSecret = if (-not [string]::IsNullOrWhiteSpace($PasswordEnvironmentVariable)) { [Environment]::GetEnvironmentVariable($PasswordEnvironmentVariable) } else { $null }
+        $pemCert = if ([string]::IsNullOrEmpty($pemSecret)) { $x509Type::CreateFromPemFile($resolvedPath) } else { $x509Type::CreateFromEncryptedPemFile($resolvedPath, $pemSecret) }
+        # Re-import through PKCS#12 so the private key is persisted and usable for sign-in on every platform.
+        $pemFlags = [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::Exportable
+        return $x509Type::new($pemCert.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Pfx, ''), '', $pemFlags)
+    }
     if (-not [string]::IsNullOrWhiteSpace($PasswordEnvironmentVariable)) {
         $certPassword = [Environment]::GetEnvironmentVariable($PasswordEnvironmentVariable)
         if ([string]::IsNullOrEmpty($certPassword)) {
@@ -987,6 +1073,7 @@ function Connect-PromptReportGraph {
         [string]$CertPasswordEnvVar,
         [string]$SecretEnvVar,
         [string]$GraphEnvironment = 'Global',
+        [System.Security.Cryptography.X509Certificates.X509Certificate2]$CertObject,
         [switch]$OmitPurviewAudit
     )
 
@@ -998,7 +1085,8 @@ function Connect-PromptReportGraph {
         throw "Microsoft.Graph.Authentication is required (missing: $($missingCommands -join ', ')). Install it with: Install-Module Microsoft.Graph.Authentication -Scope CurrentUser"
     }
 
-    $wantsAppOnly = (-not [string]::IsNullOrWhiteSpace($CertThumbprint)) -or
+    $wantsAppOnly = ($null -ne $CertObject) -or
+        (-not [string]::IsNullOrWhiteSpace($CertThumbprint)) -or
         (-not [string]::IsNullOrWhiteSpace($CertPath)) -or
         (-not [string]::IsNullOrWhiteSpace($SecretEnvVar))
 
@@ -1041,7 +1129,10 @@ function Connect-PromptReportGraph {
     if ($wantsAppOnly) {
         $connectParams.ClientId = $AppClientId
         $connectParams.TenantId = $TargetTenantId
-        if (-not [string]::IsNullOrWhiteSpace($CertThumbprint)) {
+        if ($null -ne $CertObject) {
+            $connectParams.Certificate = $CertObject
+        }
+        elseif (-not [string]::IsNullOrWhiteSpace($CertThumbprint)) {
             $connectParams.CertificateThumbprint = $CertThumbprint
         }
         elseif (-not [string]::IsNullOrWhiteSpace($CertPath)) {
@@ -2997,17 +3088,19 @@ function Write-PromptAppPermissionNotice {
     Write-PromptConsole '                               this API, so an app registration with a certificate is needed.' -Color Gray
     Write-PromptConsole ''
     Write-PromptConsole '    How to fix (choose one):' -Color White
-    Write-PromptConsole '      1. Let this script create the app for you (one-off, needs an admin sign-in):' -Color Gray
+    Write-PromptConsole '      1. Look for an app and certificate you already have (read-only, nothing is changed):' -Color Gray
+    Write-PromptConsole '           .\ai-prompt-report.ps1 -DiscoverApp -CertificateSearchPath <folder with .pfx/.cer files>' -Color Cyan
+    Write-PromptConsole '      2. Let this script create the app for you (one-off, needs an admin sign-in):' -Color Gray
     Write-PromptConsole '           .\ai-prompt-report.ps1 -CreateApp -WhatIf    # preview only' -Color Cyan
     Write-PromptConsole '           .\ai-prompt-report.ps1 -CreateApp            # create it' -Color Cyan
-    Write-PromptConsole '      2. Or add the permission to an app you already have (Entra admin center):' -Color Gray
+    Write-PromptConsole '      3. Or add the permission to an app you already have (Entra admin center):' -Color Gray
     Write-PromptConsole '           App registrations > your app > API permissions > Add a permission >' -Color Gray
     Write-PromptConsole '           Microsoft Graph > Application permissions > AiEnterpriseInteraction.Read.All' -Color Gray
     Write-PromptConsole '           > Grant admin consent for the tenant' -Color Gray
     if (-not [string]::IsNullOrWhiteSpace($ClientId)) {
         Write-PromptConsole "           https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationMenuBlade/~/CallAnAPI/appId/$ClientId" -Color Cyan
     }
-    Write-PromptConsole '      3. Then run the report with that app:' -Color Gray
+    Write-PromptConsole '      4. Then run the report with that app:' -Color Gray
     Write-PromptConsole '           .\ai-prompt-report.ps1 -TenantId <tenant> -ClientId <app id> `' -Color Cyan
     Write-PromptConsole '               -CertificatePath <file.pfx> -CertificatePasswordEnvironmentVariable <ENVVAR>' -Color Cyan
     Write-PromptConsole ''
@@ -3345,6 +3438,1348 @@ function Get-AiInteractionEntry {
 }
 
 # ---------------------------------------------------------------------------
+# Existing app / certificate discovery (read-only) and app modification helpers
+# ---------------------------------------------------------------------------
+
+# Describes the Microsoft Graph application roles the report needs. Satisfiers lists roles that already cover the
+# requirement (for example Directory.Read.All can list users), Grant lists the role(s) to add when it is missing.
+function Get-PromptReportRoleRequirement {
+    param([switch]$WithAudit)
+
+    $list = [System.Collections.Generic.List[object]]::new()
+    $list.Add([pscustomobject]@{
+            Name       = 'AiEnterpriseInteraction.Read.All'
+            Why        = 'Read user prompts and AI responses'
+            Satisfiers = @('AiEnterpriseInteraction.Read.All')
+            Grant      = @('AiEnterpriseInteraction.Read.All')
+        })
+    $list.Add([pscustomobject]@{
+            Name       = 'User.Read.All'
+            Why        = 'List users and resolve names'
+            Satisfiers = @('User.Read.All', 'User.ReadWrite.All', 'Directory.Read.All', 'Directory.ReadWrite.All')
+            Grant      = @('User.Read.All')
+        })
+    $list.Add([pscustomobject]@{
+            Name       = 'LicenseAssignment.Read.All'
+            Why        = 'Find Copilot-licensed users'
+            Satisfiers = @('LicenseAssignment.Read.All', 'LicenseAssignment.ReadWrite.All', 'Organization.Read.All', 'Organization.ReadWrite.All', 'Directory.Read.All', 'Directory.ReadWrite.All')
+            Grant      = @('LicenseAssignment.Read.All', 'Organization.Read.All')
+        })
+    if ($WithAudit) {
+        $list.Add([pscustomobject]@{
+                Name       = 'AuditLogsQuery.Read.All'
+                Why        = 'Purview audit search (-IncludePurviewAudit)'
+                Satisfiers = @('AuditLogsQuery.Read.All')
+                Grant      = @('AuditLogsQuery.Read.All')
+            })
+        $list.Add([pscustomobject]@{
+                Name       = 'InformationProtectionPolicy.Read.All'
+                Why        = 'Resolve sensitivity label names'
+                Satisfiers = @('InformationProtectionPolicy.Read.All')
+                Grant      = @('InformationProtectionPolicy.Read.All')
+            })
+    }
+    return , $list.ToArray()
+}
+
+# True when a Graph application role can change data or acts with elevated rights (used to flag risky apps).
+function Test-PromptHighPrivilegeRole {
+    param([AllowNull()][string]$Role)
+    if ([string]::IsNullOrWhiteSpace($Role)) { return $false }
+    return ($Role -match '(ReadWrite|FullControl|\.Send$|\.Manage|PrivilegedAccess|AppRoleAssignment|\.Delete|full_access_as_app)')
+}
+
+# Scores how much an app name looks like a read-only reporting app (higher is better).
+function Get-PromptNameScore {
+    param([AllowNull()][string]$Name)
+    if ([string]::IsNullOrWhiteSpace($Name)) { return 0 }
+    $score = 0
+    if ($Name -match '(?i)read[-_ ]?only') { $score += 3 }
+    if ($Name -match '(?i)report') { $score += 2 }
+    if ($Name -match '(?i)monitor') { $score += 2 }
+    if ($Name -match '(?i)audit|maester|assess|insight') { $score += 1 }
+    return $score
+}
+
+# Converts a Graph customKeyIdentifier (base64 of the SHA-1 thumbprint bytes, or the hex thumbprint itself) to upper-case hex.
+function ConvertFrom-PromptKeyIdentifier {
+    param([AllowNull()][string]$Value)
+    if ([string]::IsNullOrWhiteSpace($Value)) { return '' }
+    # Some tenants return the 40-character hex thumbprint itself instead of base64 of its bytes.
+    if ($Value.Trim() -match '^[0-9A-Fa-f]{40}$') { return $Value.Trim().ToUpperInvariant() }
+    try { $bytes = [Convert]::FromBase64String($Value.Trim()) } catch { return '' }
+    if ($bytes.Length -eq 40) {
+        $ascii = [System.Text.Encoding]::ASCII.GetString($bytes)
+        if ($ascii -match '^[0-9A-Fa-f]{40}$') { return $ascii.ToUpperInvariant() }
+    }
+    return ([System.BitConverter]::ToString($bytes)).Replace('-', '').ToUpperInvariant()
+}
+
+# Converts Graph date values (string, DateTime, DateTimeOffset) to a UTC DateTime; returns $null when empty/unparseable.
+function ConvertTo-PromptUtcDate {
+    param([AllowNull()][object]$Value)
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [DateTimeOffset]) { return $Value.UtcDateTime }
+    if ($Value -is [datetime]) {
+        if ($Value.Kind -eq [System.DateTimeKind]::Unspecified) { return [datetime]::SpecifyKind($Value, [System.DateTimeKind]::Utc) }
+        return $Value.ToUniversalTime()
+    }
+    $text = ([string]$Value).Trim()
+    if ([string]::IsNullOrWhiteSpace($text)) { return $null }
+    [DateTimeOffset]$dto = [DateTimeOffset]::MinValue
+    if ([DateTimeOffset]::TryParse($text, [System.Globalization.CultureInfo]::InvariantCulture, ([System.Globalization.DateTimeStyles]::AssumeUniversal -bor [System.Globalization.DateTimeStyles]::AdjustToUniversal), [ref]$dto)) {
+        return $dto.UtcDateTime
+    }
+    return $null
+}
+
+# Works out which required roles an app already has (directly or through a broader role) and which are missing.
+function Get-PromptAppRoleGap {
+    param(
+        [AllowNull()][AllowEmptyCollection()][string[]]$GrantedRoles,
+        [Parameter(Mandatory)][object[]]$Requirements
+    )
+    $granted = @($GrantedRoles | Where-Object { $_ })
+    $satisfied = [System.Collections.Generic.List[object]]::new()
+    $missing = [System.Collections.Generic.List[object]]::new()
+    foreach ($req in $Requirements) {
+        $via = $null
+        foreach ($s in @($req.Satisfiers)) {
+            if ($granted -contains $s) { $via = $s; break }
+        }
+        if ($null -ne $via) { $satisfied.Add([pscustomobject]@{ Name = $req.Name; Via = $via }) }
+        else { $missing.Add($req) }
+    }
+    return [pscustomobject]@{
+        Satisfied = $satisfied.ToArray()
+        Missing   = $missing.ToArray()
+    }
+}
+
+# Finds certificates this computer can use: Windows certificate stores (with a private key) and certificate files
+# (.pfx/.p12/.cer/.crt/.pem) in the given folders. Never prints or stores passwords: a password-protected .pfx is
+# matched through a public certificate beside it (same name or same folder) or a thumbprint file name, and its
+# password is only requested later, once a match has been chosen.
+function Get-PromptLocalCertificate {
+    [CmdletBinding()]
+    param(
+        [string[]]$SearchPath,
+        [switch]$SkipStores,
+        [int]$MaxFiles = 600
+    )
+
+    $isWindowsHost = ($PSVersionTable.PSVersion.Major -lt 6) -or ($IsWindows -eq $true)
+    $nowUtc = [datetime]::UtcNow
+    $byThumb = @{}
+    $notes = [System.Collections.Generic.List[string]]::new()
+    $publicCerts = [System.Collections.Generic.List[object]]::new()
+    $passwordPfx = [System.Collections.Generic.List[object]]::new()
+    $unidentified = [System.Collections.Generic.List[string]]::new()
+    $storesScanned = [System.Collections.Generic.List[string]]::new()
+    $foldersScanned = [System.Collections.Generic.List[string]]::new()
+    $filesScanned = 0
+
+    $getRecord = {
+        param([string]$Thumb, $Cert)
+        $key = $Thumb.ToUpperInvariant()
+        if (-not $byThumb.ContainsKey($key)) {
+            $byThumb[$key] = [pscustomobject]@{
+                Thumbprint  = $key
+                Subject     = $(if ($null -ne $Cert) { [string]$Cert.Subject } else { '(identified from the file name)' })
+                NotBefore   = $(if ($null -ne $Cert) { $Cert.NotBefore.ToUniversalTime() } else { $null })
+                NotAfter    = $(if ($null -ne $Cert) { $Cert.NotAfter.ToUniversalTime() } else { $null })
+                Holders     = [System.Collections.Generic.List[object]]::new()
+                PublicFiles = [System.Collections.Generic.List[string]]::new()
+            }
+        }
+        elseif ($null -ne $Cert -and $null -eq $byThumb[$key].NotAfter) {
+            $byThumb[$key].Subject = [string]$Cert.Subject
+            $byThumb[$key].NotBefore = $Cert.NotBefore.ToUniversalTime()
+            $byThumb[$key].NotAfter = $Cert.NotAfter.ToUniversalTime()
+        }
+        return $byThumb[$key]
+    }
+
+    if (-not $SkipStores -and $isWindowsHost) {
+        foreach ($storePath in @('Cert:\CurrentUser\My', 'Cert:\LocalMachine\My')) {
+            try {
+                $storeCerts = @(Get-ChildItem -Path $storePath -ErrorAction Stop)
+                $storesScanned.Add($storePath)
+                foreach ($c in $storeCerts) {
+                    if (-not $c.HasPrivateKey) { continue }
+                    $rec = & $getRecord $c.Thumbprint $c
+                    $rec.Holders.Add([pscustomobject]@{ Kind = 'Store'; Path = $storePath; NeedsPassword = $false; Confidence = 'Confirmed'; Rank = 1 })
+                }
+            }
+            catch {
+                $notes.Add("Could not read $storePath ($($_.Exception.Message))")
+            }
+        }
+    }
+
+    $files = [System.Collections.Generic.List[System.IO.FileInfo]]::new()
+    $seenFiles = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($sp in @($SearchPath | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })) {
+        $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($sp)
+        if (Test-Path -LiteralPath $full -PathType Leaf) {
+            $item = Get-Item -LiteralPath $full
+            if ($seenFiles.Add($item.FullName)) { $files.Add($item) }
+        }
+        elseif (Test-Path -LiteralPath $full -PathType Container) {
+            $foldersScanned.Add($full)
+            $found = Get-ChildItem -LiteralPath $full -File -Recurse -Depth 3 -ErrorAction SilentlyContinue |
+                Where-Object { $_.Extension -in @('.pfx', '.p12', '.cer', '.crt', '.pem') -and $_.Length -lt 2MB }
+            foreach ($f in $found) {
+                if ($seenFiles.Add($f.FullName)) { $files.Add($f) }
+            }
+        }
+        else {
+            $notes.Add("Search path '$sp' was not found.")
+        }
+    }
+    if ($files.Count -gt $MaxFiles) {
+        $notes.Add("More than $MaxFiles certificate files were found; only the first $MaxFiles were checked. Narrow -CertificateSearchPath.")
+        $files = $files.GetRange(0, $MaxFiles)
+    }
+
+    foreach ($f in $files) {
+        $ext = $f.Extension.ToLowerInvariant()
+        $filesScanned++
+        try {
+            if ($ext -in @('.cer', '.crt', '.pem')) {
+                $bytes = [System.IO.File]::ReadAllBytes($f.FullName)
+                $asText = [System.Text.Encoding]::ASCII.GetString($bytes)
+                if ($asText -match '-----BEGIN ') {
+                    $hasKey = $asText -match '-----BEGIN (RSA |EC |ENCRYPTED )?PRIVATE KEY-----'
+                    $encKey = $asText -match '-----BEGIN ENCRYPTED PRIVATE KEY-----'
+                    $isLeaf = $true
+                    foreach ($m in [regex]::Matches($asText, '-----BEGIN CERTIFICATE-----\s*([A-Za-z0-9+/=\s]+?)\s*-----END CERTIFICATE-----')) {
+                        $der = [Convert]::FromBase64String(($m.Groups[1].Value -replace '\s', ''))
+                        $c = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($der)
+                        $rec = & $getRecord $c.Thumbprint $c
+                        $rec.PublicFiles.Add($f.FullName)
+                        $publicCerts.Add([pscustomobject]@{ Thumbprint = $rec.Thumbprint; Dir = $f.DirectoryName; Stem = [System.IO.Path]::GetFileNameWithoutExtension($f.Name) })
+                        if ($hasKey -and $isLeaf) {
+                            $rec.Holders.Add([pscustomobject]@{ Kind = 'Pem'; Path = $f.FullName; NeedsPassword = [bool]$encKey; Confidence = 'Likely'; Rank = $(if ($encKey) { 4 } else { 2 }) })
+                        }
+                        $isLeaf = $false
+                        $c.Dispose()
+                    }
+                }
+                else {
+                    $c = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($f.FullName)
+                    $rec = & $getRecord $c.Thumbprint $c
+                    $rec.PublicFiles.Add($f.FullName)
+                    $publicCerts.Add([pscustomobject]@{ Thumbprint = $rec.Thumbprint; Dir = $f.DirectoryName; Stem = [System.IO.Path]::GetFileNameWithoutExtension($f.Name) })
+                    $c.Dispose()
+                }
+            }
+            else {
+                $c = $null
+                try { $c = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($f.FullName) } catch { $c = $null }
+                if ($null -ne $c) {
+                    $rec = & $getRecord $c.Thumbprint $c
+                    if ($c.HasPrivateKey) {
+                        $rec.Holders.Add([pscustomobject]@{ Kind = 'Pfx'; Path = $f.FullName; NeedsPassword = $false; Confidence = 'Confirmed'; Rank = 2 })
+                    }
+                    else {
+                        $rec.PublicFiles.Add($f.FullName)
+                    }
+                    $c.Dispose()
+                }
+                else {
+                    $passwordPfx.Add($f)
+                }
+            }
+        }
+        catch {
+            $notes.Add("Skipped '$($f.Name)': $($_.Exception.Message)")
+        }
+    }
+
+    foreach ($f in $passwordPfx) {
+        $stem = [System.IO.Path]::GetFileNameWithoutExtension($f.Name)
+        $dir = $f.DirectoryName
+        $paired = @($publicCerts | Where-Object { $_.Dir -eq $dir -and $_.Stem -eq $stem })
+        if ($paired.Count -eq 0) {
+            $pfxInDir = @($passwordPfx | Where-Object { $_.DirectoryName -eq $dir })
+            if ($pfxInDir.Count -eq 1) { $paired = @($publicCerts | Where-Object { $_.Dir -eq $dir }) }
+        }
+        if ($paired.Count -gt 0) {
+            foreach ($p in @($paired | Select-Object -ExpandProperty Thumbprint -Unique)) {
+                $rec = & $getRecord $p $null
+                $rec.Holders.Add([pscustomobject]@{ Kind = 'Pfx'; Path = $f.FullName; NeedsPassword = $true; Confidence = 'Likely'; Rank = 3 })
+            }
+        }
+        elseif ($stem -match '^[0-9A-Fa-f]{40}$') {
+            $rec = & $getRecord $stem $null
+            $rec.Holders.Add([pscustomobject]@{ Kind = 'Pfx'; Path = $f.FullName; NeedsPassword = $true; Confidence = 'NameHint'; Rank = 5 })
+        }
+        else {
+            $unidentified.Add($f.FullName)
+        }
+    }
+
+    $records = foreach ($rec in $byThumb.Values) {
+        $holders = @($rec.Holders | Sort-Object Rank)
+        $validNow = if ($null -ne $rec.NotAfter) { ($rec.NotBefore -le $nowUtc) -and ($rec.NotAfter -ge $nowUtc) } else { $null }
+        [pscustomobject]@{
+            Thumbprint  = $rec.Thumbprint
+            Subject     = $rec.Subject
+            NotBefore   = $rec.NotBefore
+            NotAfter    = $rec.NotAfter
+            ValidNow    = $validNow
+            HasKey      = ($holders.Count -gt 0)
+            Holders     = $holders
+            BestHolder  = $(if ($holders.Count -gt 0) { $holders[0] } else { $null })
+            PublicFiles = @($rec.PublicFiles)
+        }
+    }
+
+    return [pscustomobject]@{
+        Certificates   = @($records | Sort-Object @{ Expression = { if ($null -ne $_.NotAfter) { $_.NotAfter.Ticks } else { 0 } }; Descending = $true })
+        Unidentified   = $unidentified.ToArray()
+        Notes          = $notes.ToArray()
+        StoresScanned  = $storesScanned.ToArray()
+        FoldersScanned = $foldersScanned.ToArray()
+        FilesScanned   = $filesScanned
+    }
+}
+
+# Reads every app registration owned by the tenant, plus which Microsoft Graph application roles each one has been
+# granted (read-only). Uses one appRoleAssignedTo call on the Microsoft Graph service principal when possible and
+# falls back to per-app appRoleAssignments when that is refused.
+function Get-PromptTenantAppInventory {
+    param(
+        [Parameter(Mandatory)][string]$GraphRoot,
+        [Parameter(Mandatory)][string]$AllowedHost,
+        [Parameter(Mandatory)][string]$TenantId
+    )
+
+    if ($TenantId -notmatch '^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$') {
+        throw "Tenant ID '$TenantId' is not a GUID."
+    }
+    $graphAppId = '00000003-0000-0000-c000-000000000000'
+    $nowUtc = [datetime]::UtcNow
+
+    $graphSp = Invoke-GraphRequestWithRetry -Uri "$GraphRoot/v1.0/servicePrincipals(appId='$graphAppId')?`$select=id,appRoles" -AllowedHost $AllowedHost
+    $roleById = @{}
+    $roleIdByName = @{}
+    foreach ($r in @($graphSp.appRoles)) {
+        if ($r.value -and (@($r.allowedMemberTypes) -contains 'Application')) {
+            $roleById[[string]$r.id] = [string]$r.value
+            $roleIdByName[[string]$r.value] = [string]$r.id
+        }
+    }
+
+    $apps = @(Get-GraphCollection -Uri "$GraphRoot/v1.0/applications?`$select=id,appId,displayName,createdDateTime,keyCredentials,requiredResourceAccess&`$top=999" -AllowedHost $AllowedHost)
+
+    $sps = @()
+    try {
+        $sps = @(Get-GraphCollection -Uri "$GraphRoot/v1.0/servicePrincipals?`$filter=appOwnerOrganizationId eq $TenantId&`$select=id,appId,displayName,accountEnabled,servicePrincipalType&`$top=999" -AllowedHost $AllowedHost)
+    }
+    catch {
+        Write-Debug "Filtered service principal query failed ($($_.Exception.Message)); retrying unfiltered."
+        $allSps = @(Get-GraphCollection -Uri "$GraphRoot/v1.0/servicePrincipals?`$select=id,appId,displayName,accountEnabled,servicePrincipalType,appOwnerOrganizationId&`$top=999" -AllowedHost $AllowedHost)
+        $sps = @($allSps | Where-Object { [string]$_.appOwnerOrganizationId -eq $TenantId })
+    }
+    $spByAppId = @{}
+    foreach ($sp in $sps) { if ($sp.appId) { $spByAppId[([string]$sp.appId).ToLowerInvariant()] = $sp } }
+
+    $assignedBy = @{}
+    $source = 'appRoleAssignedTo (one call)'
+    try {
+        foreach ($a in (Get-GraphCollection -Uri "$GraphRoot/v1.0/servicePrincipals/$($graphSp.id)/appRoleAssignedTo" -AllowedHost $AllowedHost)) {
+            if ([string]$a.principalType -ne 'ServicePrincipal') { continue }
+            $pid2 = [string]$a.principalId
+            if (-not $assignedBy.ContainsKey($pid2)) { $assignedBy[$pid2] = [System.Collections.Generic.List[string]]::new() }
+            $assignedBy[$pid2].Add([string]$a.appRoleId)
+        }
+    }
+    catch {
+        Write-Debug "appRoleAssignedTo failed ($($_.Exception.Message)); falling back to per-app appRoleAssignments."
+        $assignedBy = @{}
+        $source = 'appRoleAssignments (per app)'
+        $withKeys = @($apps | Where-Object { @($_.keyCredentials).Count -gt 0 } | Select-Object -First 300)
+        foreach ($app in $withKeys) {
+            $sp = $spByAppId[([string]$app.appId).ToLowerInvariant()]
+            if ($null -eq $sp) { continue }
+            foreach ($a in (Get-GraphCollection -Uri "$GraphRoot/v1.0/servicePrincipals/$($sp.id)/appRoleAssignments" -AllowedHost $AllowedHost)) {
+                if ([string]$a.resourceId -ne [string]$graphSp.id) { continue }
+                if (-not $assignedBy.ContainsKey([string]$sp.id)) { $assignedBy[[string]$sp.id] = [System.Collections.Generic.List[string]]::new() }
+                $assignedBy[[string]$sp.id].Add([string]$a.appRoleId)
+            }
+        }
+    }
+
+    $result = [System.Collections.Generic.List[object]]::new()
+    foreach ($app in $apps) {
+        $sp = $spByAppId[([string]$app.appId).ToLowerInvariant()]
+        $granted = [System.Collections.Generic.List[string]]::new()
+        if ($null -ne $sp -and $assignedBy.ContainsKey([string]$sp.id)) {
+            foreach ($rid in $assignedBy[[string]$sp.id]) {
+                if ($roleById.ContainsKey($rid)) { $granted.Add($roleById[$rid]) }
+            }
+        }
+        $declared = [System.Collections.Generic.List[string]]::new()
+        foreach ($rra in @($app.requiredResourceAccess)) {
+            if ([string]$rra.resourceAppId -ne $graphAppId) { continue }
+            foreach ($ra in @($rra.resourceAccess)) {
+                if ([string]$ra.type -eq 'Role' -and $roleById.ContainsKey([string]$ra.id)) { $declared.Add($roleById[[string]$ra.id]) }
+            }
+        }
+        $keys = [System.Collections.Generic.List[object]]::new()
+        foreach ($k in @($app.keyCredentials)) {
+            if ($null -eq $k) { continue }
+            $end = ConvertTo-PromptUtcDate $k.endDateTime
+            $start = ConvertTo-PromptUtcDate $k.startDateTime
+            $keyType = [string]$k.type
+            $isCert = [string]::IsNullOrWhiteSpace($keyType) -or $keyType -eq 'AsymmetricX509Cert'
+            $keys.Add([pscustomobject]@{
+                    Thumbprint = ConvertFrom-PromptKeyIdentifier ([string]$k.customKeyIdentifier)
+                    DisplayName = [string]$k.displayName
+                    Start      = $start
+                    End        = $end
+                    Valid      = ($isCert -and $null -ne $end -and $end -gt $nowUtc)
+                })
+        }
+        $result.Add([pscustomobject]@{
+                DisplayName   = [string]$app.displayName
+                AppId         = [string]$app.appId
+                ObjectId      = [string]$app.id
+                SpId          = $(if ($null -ne $sp) { [string]$sp.id } else { '' })
+                SpExists      = ($null -ne $sp)
+                SpEnabled     = $(if ($null -ne $sp -and $null -ne $sp.accountEnabled) { [bool]$sp.accountEnabled } else { $true })
+                GrantedRoles  = @($granted | Select-Object -Unique)
+                DeclaredRoles = @($declared | Select-Object -Unique)
+                Keys          = $keys.ToArray()
+            })
+    }
+
+    return [pscustomobject]@{
+        Apps             = $result.ToArray()
+        GraphSpId        = [string]$graphSp.id
+        RoleIdByName     = $roleIdByName
+        ServicePrincipals = $sps.Count
+        AssignmentSource = $source
+    }
+}
+
+# Pure ranking logic: combines tenant apps with local certificates and decides the outcome (A, B, C or D).
+function Get-PromptDiscoveryAssessment {
+    param(
+        [AllowEmptyCollection()][AllowNull()][object[]]$Apps,
+        [AllowEmptyCollection()][AllowNull()][object[]]$LocalCerts,
+        [Parameter(Mandatory)][object[]]$Requirements,
+        [datetime]$NowUtc = [datetime]::UtcNow
+    )
+
+    $usableCerts = @($LocalCerts | Where-Object { $null -ne $_ -and $_.HasKey -and $_.ValidNow -ne $false })
+    $certByThumb = @{}
+    foreach ($c in $usableCerts) { $certByThumb[[string]$c.Thumbprint] = $c }
+
+    $cands = [System.Collections.Generic.List[object]]::new()
+    foreach ($app in @($Apps)) {
+        if ($null -eq $app) { continue }
+        $gap = Get-PromptAppRoleGap -GrantedRoles @($app.GrantedRoles) -Requirements $Requirements
+        $hits = [System.Collections.Generic.List[object]]::new()
+        foreach ($k in @($app.Keys)) {
+            if ($k.Valid -and $k.Thumbprint -and $certByThumb.ContainsKey([string]$k.Thumbprint)) {
+                $hits.Add([pscustomobject]@{ Cert = $certByThumb[[string]$k.Thumbprint]; KeyEnd = $k.End })
+            }
+        }
+        if ($gap.Satisfied.Count -eq 0 -and $hits.Count -eq 0) { continue }
+        $highPriv = @(@($app.GrantedRoles) | Where-Object { Test-PromptHighPrivilegeRole $_ } | Select-Object -Unique)
+        $bestHit = $hits | Sort-Object @{ Expression = { $_.KeyEnd.Ticks }; Descending = $true } | Select-Object -First 1
+        $usable = $app.SpExists -and $app.SpEnabled
+        $cands.Add([pscustomobject]@{
+                Name          = [string]$app.DisplayName
+                AppId         = [string]$app.AppId
+                ObjectId      = [string]$app.ObjectId
+                SpExists      = [bool]$app.SpExists
+                SpEnabled     = [bool]$app.SpEnabled
+                Usable        = [bool]$usable
+                RequiredCount = @($Requirements).Count
+                Satisfied     = $gap.Satisfied
+                Missing       = @($gap.Missing | ForEach-Object { $_.Name })
+                MissingDetail = $gap.Missing
+                DeclaredOnly  = @(@($gap.Missing | ForEach-Object { $_.Name }) | Where-Object { @($app.DeclaredRoles) -contains $_ })
+                HighPrivRoles = $highPriv
+                IsHighPriv    = ($highPriv.Count -gt 0)
+                NameScore     = Get-PromptNameScore $app.DisplayName
+                CertHits      = $hits.ToArray()
+                BestHit       = $bestHit
+                GrantedRoles  = @($app.GrantedRoles)
+            })
+    }
+
+    $full = @($cands | Where-Object { $_.Missing.Count -eq 0 -and $_.CertHits.Count -gt 0 -and $_.Usable } |
+            Sort-Object @{ Expression = { $_.BestHit.KeyEnd.Ticks }; Descending = $true }, @{ Expression = { $_.HighPrivRoles.Count } }, @{ Expression = { $_.NameScore }; Descending = $true }, @{ Expression = { $_.Name } })
+    $partial = @($cands | Where-Object { $_.Missing.Count -gt 0 -and $_.CertHits.Count -gt 0 } |
+            Sort-Object @{ Expression = { if ($_.SpEnabled) { 0 } else { 1 } } }, @{ Expression = { if ($_.IsHighPriv) { 1 } else { 0 } } }, @{ Expression = { $_.Missing.Count } }, @{ Expression = { $_.NameScore }; Descending = $true }, @{ Expression = { $_.BestHit.KeyEnd.Ticks }; Descending = $true }, @{ Expression = { $_.Name } })
+    $rolesNoCert = @($cands | Where-Object { $_.Missing.Count -eq 0 -and $_.CertHits.Count -eq 0 } |
+            Sort-Object @{ Expression = { if ($_.IsHighPriv) { 1 } else { 0 } } }, @{ Expression = { $_.NameScore }; Descending = $true }, @{ Expression = { $_.Name } })
+    $closest = @($cands | Where-Object { $_.Missing.Count -gt 0 -and $_.CertHits.Count -eq 0 -and $_.Satisfied.Count -gt 0 } |
+            Sort-Object @{ Expression = { if ($_.IsHighPriv) { 1 } else { 0 } } }, @{ Expression = { $_.Missing.Count } }, @{ Expression = { $_.NameScore }; Descending = $true }, @{ Expression = { $_.Name } })
+
+    $outcome = 'D'
+    $recommended = $null
+    if ($full.Count -gt 0) { $outcome = 'A'; $recommended = $full[0] }
+    elseif ($partial.Count -gt 0) { $outcome = 'B'; $recommended = $partial[0] }
+    elseif ($rolesNoCert.Count -gt 0) { $outcome = 'C'; $recommended = $rolesNoCert[0] }
+
+    return [pscustomobject]@{
+        Outcome         = $outcome
+        Recommended     = $recommended
+        Full            = $full
+        Partial         = $partial
+        RolesNoCert     = $rolesNoCert
+        Closest         = $closest
+        AppsScanned     = @($Apps).Count
+        AppsWithRoles   = @($cands | Where-Object { $_.Satisfied.Count -gt 0 }).Count
+        UsableCertCount = $usableCerts.Count
+        CertMatchedApps = @($cands | Where-Object { $_.CertHits.Count -gt 0 }).Count
+    }
+}
+
+
+# Expands -CertificateSearchPath. The word 'Default' means ~/.local/share and the current folder on Linux/macOS
+# (Windows searches its certificate stores automatically, so 'Default' adds nothing there).
+function Resolve-PromptCertificateSearchPath {
+    param([AllowNull()][string[]]$Path)
+    $isWindowsHost = ($PSVersionTable.PSVersion.Major -lt 6) -or ($IsWindows -eq $true)
+    $out = [System.Collections.Generic.List[string]]::new()
+    foreach ($p in @($Path | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })) {
+        if ($p.Trim() -ieq 'Default') {
+            if (-not $isWindowsHost) {
+                $out.Add((Join-Path ([Environment]::GetFolderPath('UserProfile')) '.local/share'))
+                $out.Add((Get-Location).ProviderPath)
+            }
+        }
+        else { $out.Add($p) }
+    }
+    return , $out.ToArray()
+}
+
+# Returns the Entra admin center link for an app registration page (apiPermissions or credentials).
+function Get-PromptEntraAppLink {
+    param([Parameter(Mandatory)][string]$AppId, [ValidateSet('CallAnAPI', 'Credentials')][string]$Page = 'CallAnAPI')
+    return "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationMenuBlade/~/$Page/appId/$AppId"
+}
+
+# Asks a yes/no question. Returns $false when input has ended (for example redirected stdin at end of file).
+function Read-PromptYesNo {
+    param([Parameter(Mandatory)][string]$Question, [bool]$DefaultYes = $true)
+    $suffix = if ($DefaultYes) { '[Y/n]' } else { '[y/N]' }
+    $answer = Read-Host "    $Question $suffix"
+    if ($null -eq $answer) { return $false }
+    if ([string]::IsNullOrWhiteSpace($answer)) { return $DefaultYes }
+    return ($answer.Trim() -match '^(y|yes)$')
+}
+
+# True when it is reasonable to ask the user a question (real console, input not redirected, -Confirm:$false not used).
+function Test-PromptCanAsk {
+    param([bool]$NoConfirm = $false)
+    if ($NoConfirm) { return $false }
+    try {
+        return (Test-InteractiveConsole) -and -not [Console]::IsInputRedirected
+    }
+    catch {
+        return $false
+    }
+}
+
+# Short human text describing where a local certificate's private key lives.
+function Get-PromptCertificateLocationText {
+    param([Parameter(Mandatory)]$CertRecord)
+    $h = $CertRecord.BestHolder
+    if ($null -eq $h) { return 'public certificate only (no private key found)' }
+    switch ($h.Kind) {
+        'Store' { return "Windows certificate store $($h.Path)" }
+        default {
+            $text = [string]$h.Path
+            if ($h.NeedsPassword) { $text += '  (password needed)' }
+            return $text
+        }
+    }
+}
+
+# Prints the command line that runs the report with a given app and local certificate.
+function Write-PromptRunCommand {
+    param(
+        [Parameter(Mandatory)][string]$TenantId,
+        [Parameter(Mandatory)][string]$AppId,
+        [Parameter(Mandatory)]$CertRecord,
+        [switch]$WithAudit
+    )
+    $audit = if ($WithAudit) { ' -IncludePurviewAudit' } else { '' }
+    $h = $CertRecord.BestHolder
+    Write-PromptConsole '    Run the report with:' -Color White
+    if ($h.Kind -eq 'Store') {
+        Write-PromptConsole "      .\ai-prompt-report.ps1 -TenantId $TenantId -ClientId $AppId ``" -Color Cyan
+        Write-PromptConsole "          -CertificateThumbprint $($CertRecord.Thumbprint)$audit" -Color Cyan
+    }
+    else {
+        if ($h.NeedsPassword) {
+            Write-PromptConsole "      `$env:AIPROMPT_PFX_PASSWORD = '<your certificate password>'" -Color Cyan
+        }
+        Write-PromptConsole "      .\ai-prompt-report.ps1 -TenantId $TenantId -ClientId $AppId ``" -Color Cyan
+        $pwArg = if ($h.NeedsPassword) { ' -CertificatePasswordEnvironmentVariable AIPROMPT_PFX_PASSWORD' } else { '' }
+        Write-PromptConsole "          -CertificatePath '$($h.Path)'$pwArg$audit" -Color Cyan
+    }
+}
+
+# Prints a compact, aligned table of candidate apps.
+function Write-PromptCandidateTable {
+    param([AllowEmptyCollection()][object[]]$Candidates, [int]$Max = 8)
+    $rows = @($Candidates)
+    if ($rows.Count -eq 0) { return }
+    Write-PromptConsole ('    {0,-3} {1,-34} {2,-6} {3,-27} {4}' -f '#', 'Application', 'Roles', 'Local certificate', 'Notes') -Color White
+    $i = 0
+    foreach ($c in ($rows | Select-Object -First $Max)) {
+        $i++
+        $name = if ($c.Name.Length -gt 33) { $c.Name.Substring(0, 30) + '...' } else { $c.Name }
+        $roles = '{0}/{1}' -f $c.Satisfied.Count, $c.RequiredCount
+        $cert = if ($c.CertHits.Count -gt 0) { '{0}  exp {1}' -f $c.BestHit.Cert.Thumbprint.Substring(0, 8), $c.BestHit.KeyEnd.ToString('yyyy-MM-dd') } else { '-' }
+        $notes = [System.Collections.Generic.List[string]]::new()
+        if ($c.IsHighPriv) { $notes.Add('HIGH-PRIVILEGE') }
+        if (-not $c.SpExists) { $notes.Add('no service principal') }
+        elseif (-not $c.SpEnabled) { $notes.Add('disabled') }
+        if ($c.DeclaredOnly.Count -gt 0) { $notes.Add('consent pending') }
+        $color = if ($c.Missing.Count -eq 0 -and $c.CertHits.Count -gt 0 -and -not $c.IsHighPriv) { [System.ConsoleColor]::Green } elseif ($c.IsHighPriv -or -not $c.Usable) { [System.ConsoleColor]::Yellow } else { [System.ConsoleColor]::Gray }
+        Write-PromptConsole ('    {0,-3} {1,-34} {2,-6} {3,-27} {4}' -f $i, $name, $roles, $cert, ($notes -join ', ')) -Color $color
+    }
+    if ($rows.Count -gt $Max) { Write-PromptNote "(+ $($rows.Count - $Max) more not shown)" }
+}
+
+# Prints the outcome block (A, B, C or D) with next steps.
+function Write-PromptDiscoveryResult {
+    param(
+        [Parameter(Mandatory)]$Assessment,
+        [Parameter(Mandatory)][string]$TenantId,
+        [Parameter(Mandatory)][object[]]$Requirements,
+        [string]$CurrentAppId,
+        [int]$UnidentifiedPfx = 0,
+        [bool]$HadSearchPath = $true
+    )
+
+    $withAudit = (@($Requirements | Where-Object { $_.Name -eq 'AuditLogsQuery.Read.All' }).Count -gt 0)
+    $auditArg = if ($withAudit) { ' -IncludePurviewAudit' } else { '' }
+    $rule = '  ' + ('-' * 66)
+    $rec = $Assessment.Recommended
+
+    switch ($Assessment.Outcome) {
+        'A' {
+            Write-PromptConsole ''
+            Write-PromptConsole $rule -Color Green
+            Write-PromptConsole '  [OK] RESULT A - an existing app and a local certificate are ready to use' -Color Green
+            Write-PromptConsole $rule -Color Green
+            Write-PromptCandidateTable -Candidates $Assessment.Full
+            Write-PromptConsole ''
+            Write-PromptField -Label 'Recommended app' -Value $rec.Name -Color Green
+            Write-PromptField -Label 'Application (client) ID' -Value $rec.AppId -Color Green
+            Write-PromptField -Label 'Tenant ID' -Value $TenantId
+            Write-PromptField -Label 'Roles' -Value ("{0} of {1} required roles granted" -f $rec.Satisfied.Count, $rec.RequiredCount)
+            foreach ($s in $rec.Satisfied) {
+                $via = if ($s.Via -ne $s.Name) { "  (covered by $($s.Via))" } else { '' }
+                Write-PromptConsole ('      - {0}{1}' -f $s.Name, $via) -Color Gray
+            }
+            Write-PromptField -Label 'Certificate' -Value ("{0}  (registered until {1})" -f $rec.BestHit.Cert.Thumbprint, $rec.BestHit.KeyEnd.ToString('yyyy-MM-dd'))
+            Write-PromptField -Label 'Certificate location' -Value (Get-PromptCertificateLocationText $rec.BestHit.Cert)
+            if ($rec.IsHighPriv) {
+                Write-PromptWarning -Message "This app also holds powerful permissions: $($rec.HighPrivRoles -join ', '). Prefer a dedicated read-only app if you can."
+            }
+            Write-PromptConsole ''
+            Write-PromptRunCommand -TenantId $TenantId -AppId $rec.AppId -CertRecord $rec.BestHit.Cert -WithAudit:$withAudit
+        }
+        'B' {
+            Write-PromptConsole ''
+            Write-PromptConsole $rule -Color Yellow
+            Write-PromptConsole '  [!] RESULT B - no app is ready, but one app that uses your certificate can be updated' -Color Yellow
+            Write-PromptConsole $rule -Color Yellow
+            Write-PromptCandidateTable -Candidates $Assessment.Partial
+            Write-PromptConsole ''
+            Write-PromptField -Label 'Recommended app' -Value $rec.Name -Color Yellow
+            Write-PromptField -Label 'Application (client) ID' -Value $rec.AppId
+            Write-PromptField -Label 'Tenant ID' -Value $TenantId
+            Write-PromptField -Label 'Roles it already has' -Value ("{0} of {1}" -f $rec.Satisfied.Count, $rec.RequiredCount)
+            Write-PromptField -Label 'Roles to add' -Value ($rec.Missing -join ', ') -Color Yellow
+            if ($rec.DeclaredOnly.Count -gt 0) {
+                Write-PromptNote ("Already requested but not yet consented: {0} (admin consent is all that is missing)." -f ($rec.DeclaredOnly -join ', '))
+            }
+            Write-PromptField -Label 'Certificate' -Value ("{0}  (registered until {1})" -f $rec.BestHit.Cert.Thumbprint, $rec.BestHit.KeyEnd.ToString('yyyy-MM-dd'))
+            Write-PromptField -Label 'Certificate location' -Value (Get-PromptCertificateLocationText $rec.BestHit.Cert)
+            if ($rec.IsHighPriv) {
+                Write-PromptWarning -Message "'$($rec.Name)' already has write / high-privilege roles ($($rec.HighPrivRoles -join ', '))."
+                Write-PromptConsole '      Adding a read permission to a privileged app widens the blast radius of its certificate:' -Color Yellow
+                Write-PromptConsole '      anyone holding the certificate could also read every user''s Copilot prompts.' -Color Yellow
+                Write-PromptConsole '      A dedicated read-only app is safer: .\ai-prompt-report.ps1 -CreateApp' -Color Yellow
+            }
+            elseif ($Assessment.Partial.Count -gt 1) {
+                Write-PromptNote 'Ranked by: fewest missing roles, then names containing ReadOnly / Report / Monitor, then certificate expiry. Apps with write roles are ranked last.'
+            }
+            Write-PromptConsole ''
+            Write-PromptConsole '    How to fix (choose one):' -Color White
+            Write-PromptConsole '      1. Automated (needs an admin sign-in; shows exactly what changes and asks you to type YES):' -Color Gray
+            Write-PromptConsole "           .\ai-prompt-report.ps1 -GrantMissingPermissions -AppId $($rec.AppId) -TenantId $TenantId$auditArg -WhatIf   # preview, no sign-in" -Color Cyan
+            Write-PromptConsole "           .\ai-prompt-report.ps1 -GrantMissingPermissions -AppId $($rec.AppId) -TenantId $TenantId$auditArg" -Color Cyan
+            Write-PromptConsole '      2. Manual (Entra admin center):' -Color Gray
+            Write-PromptConsole "           $(Get-PromptEntraAppLink -AppId $rec.AppId)" -Color Cyan
+            Write-PromptConsole '           Add a permission > Microsoft Graph > Application permissions, tick:' -Color Gray
+            Write-PromptConsole "             $($rec.Missing -join ', ')" -Color Gray
+            Write-PromptConsole '           then Add permissions > Grant admin consent for the tenant.' -Color Gray
+            Write-PromptConsole '      3. Then run the report (changes can take 1-5 minutes to apply):' -Color Gray
+            $h = $rec.BestHit.Cert.BestHolder
+            if ($h.Kind -eq 'Store') {
+                Write-PromptConsole "           .\ai-prompt-report.ps1 -TenantId $TenantId -ClientId $($rec.AppId) -CertificateThumbprint $($rec.BestHit.Cert.Thumbprint)$auditArg" -Color Cyan
+            }
+            else {
+                $pwArg = if ($h.NeedsPassword) { ' -CertificatePasswordEnvironmentVariable AIPROMPT_PFX_PASSWORD' } else { '' }
+                Write-PromptConsole "           .\ai-prompt-report.ps1 -TenantId $TenantId -ClientId $($rec.AppId) -CertificatePath '$($h.Path)'$pwArg$auditArg" -Color Cyan
+            }
+            if ($Assessment.RolesNoCert.Count -gt 0) {
+                Write-PromptConsole ''
+                Write-PromptNote ("Also found {0} app(s) that already have every role but no local certificate (see below)." -f $Assessment.RolesNoCert.Count)
+            }
+        }
+    }
+
+    if ($Assessment.Outcome -in @('B', 'C') -and $Assessment.RolesNoCert.Count -gt 0) {
+        $first = $Assessment.RolesNoCert[0]
+        Write-PromptConsole ''
+        Write-PromptConsole $rule -Color Yellow
+        Write-PromptConsole $(if ($Assessment.Outcome -eq 'C') { '  [!] RESULT C - apps with every role exist, but no certificate for them is on this computer' } else { '  [!] ALSO (C) - apps with every role exist, but no certificate for them is on this computer' }) -Color Yellow
+        Write-PromptConsole $rule -Color Yellow
+        $rowsC = @($Assessment.RolesNoCert)
+        Write-PromptCandidateTable -Candidates $rowsC
+        Write-PromptConsole ''
+        Write-PromptField -Label 'Suggested app' -Value $first.Name -Color Yellow
+        Write-PromptField -Label 'Application (client) ID' -Value $first.AppId
+        Write-PromptConsole '    Options:' -Color White
+        Write-PromptConsole '      1. Bring the existing certificate to this computer: copy its .pfx (or export it from the' -Color Gray
+        Write-PromptConsole '         computer that created it), then re-run with -CertificateSearchPath <folder>, or on Windows:' -Color Gray
+        Write-PromptConsole '           Import-PfxCertificate -FilePath <file.pfx> -CertStoreLocation Cert:\CurrentUser\My' -Color Cyan
+        Write-PromptConsole '      2. Add a NEW certificate to the app (existing certificates are kept; shows changes, asks YES):' -Color Gray
+        Write-PromptConsole "           .\ai-prompt-report.ps1 -AddCertificateToApp -AppId $($first.AppId) -TenantId $TenantId -WhatIf   # preview, no sign-in" -Color Cyan
+        Write-PromptConsole "           .\ai-prompt-report.ps1 -AddCertificateToApp -AppId $($first.AppId) -TenantId $TenantId" -Color Cyan
+        Write-PromptConsole '         or in the portal, upload a certificate here:' -Color Gray
+        Write-PromptConsole "           $(Get-PromptEntraAppLink -AppId $first.AppId -Page Credentials)" -Color Cyan
+        if ($first.IsHighPriv) {
+            Write-PromptWarning -Message "'$($first.Name)' also holds write / high-privilege roles ($($first.HighPrivRoles -join ', ')); a new certificate on it widens its blast radius."
+        }
+    }
+
+    if ($Assessment.Outcome -eq 'D') {
+        Write-PromptConsole ''
+        Write-PromptConsole $rule -Color Yellow
+        Write-PromptConsole '  [!] RESULT D - no existing app and certificate can be used' -Color Yellow
+        Write-PromptConsole $rule -Color Yellow
+        Write-PromptField -Label 'Usable local certificates' -Value $Assessment.UsableCertCount
+        if ($Assessment.UsableCertCount -eq 0) {
+            if (-not $HadSearchPath) {
+                Write-PromptNote 'No certificate folder was searched. Add -CertificateSearchPath <folder> (for example ~/.local/share or .) to look for .pfx/.cer/.pem files.'
+            }
+            else {
+                Write-PromptNote 'No usable certificate (with a private key, valid today) was found in the places searched.'
+            }
+        }
+        elseif ($Assessment.UsableCertCount -gt 0) {
+            Write-PromptNote 'None of your local certificates is registered on an app in this tenant.'
+        }
+        if ($UnidentifiedPfx -gt 0) {
+            Write-PromptNote "$UnidentifiedPfx password-protected .pfx file(s) could not be identified without their password. Put the matching .cer beside them, or rename them <thumbprint>.pfx."
+        }
+        if (@($Assessment.Closest).Count -gt 0) {
+            Write-PromptConsole ''
+            Write-PromptConsole '    Closest existing apps (no local certificate for them):' -Color White
+            Write-PromptCandidateTable -Candidates $Assessment.Closest -Max 3
+        }
+        Write-PromptConsole ''
+        Write-PromptConsole '    Recommended: let this script create a dedicated read-only app and certificate:' -Color White
+        Write-PromptConsole '           .\ai-prompt-report.ps1 -CreateApp -WhatIf    # preview only' -Color Cyan
+        Write-PromptConsole '           .\ai-prompt-report.ps1 -CreateApp            # create it' -Color Cyan
+        Write-PromptConsole '    Or modify an existing app: -AddCertificateToApp -AppId <id> and -GrantMissingPermissions -AppId <id>.' -Color Gray
+    }
+}
+
+# Loads the private key for a chosen local certificate (asking for a password once, masked, only when needed).
+function Get-PromptCertificateForUse {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingConvertToSecureStringWithPlainText', '')]
+    param([Parameter(Mandatory)]$CertRecord)
+
+    $h = $CertRecord.BestHolder
+    if ($null -eq $h) { throw 'No private key was found for this certificate.' }
+    $x509 = [System.Security.Cryptography.X509Certificates.X509Certificate2]
+    $flags = [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::Exportable
+
+    if ($h.Kind -eq 'Store') {
+        return [pscustomobject]@{ Certificate = $null; Thumbprint = $CertRecord.Thumbprint; Path = $h.Path; Kind = 'Store' }
+    }
+
+    $getSecret = {
+        $envPw = [Environment]::GetEnvironmentVariable('AIPROMPT_PFX_PASSWORD')
+        if (-not [string]::IsNullOrEmpty($envPw)) {
+            $ss = [System.Security.SecureString]::new()
+            foreach ($ch in $envPw.ToCharArray()) { $ss.AppendChar($ch) }
+            $ss.MakeReadOnly()
+            return $ss
+        }
+        return (Read-Host "    Enter the password for '$([System.IO.Path]::GetFileName($h.Path))' (hidden, not stored)" -AsSecureString)
+    }
+
+    $cert = $null
+    if ($h.Kind -eq 'Pfx') {
+        if (-not $h.NeedsPassword) {
+            $cert = $x509::new($h.Path, '', $flags)
+        }
+        else {
+            $lastError = ''
+            for ($try = 1; $try -le 3 -and $null -eq $cert; $try++) {
+                $secret = & $getSecret
+                try {
+                    $candidate = $x509::new($h.Path, $secret, $flags)
+                    if ($candidate.Thumbprint -ne $CertRecord.Thumbprint) {
+                        $candidate.Dispose()
+                        throw "That file contains a different certificate than the one registered on the app ($($CertRecord.Thumbprint.Substring(0, 8)))."
+                    }
+                    $cert = $candidate
+                }
+                catch {
+                    $lastError = $_.Exception.Message
+                    if ($lastError -match 'different certificate') { throw }
+                    Write-PromptWarning -Message 'The certificate file could not be opened with that password.'
+                    if (-not [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable('AIPROMPT_PFX_PASSWORD'))) { break }
+                }
+            }
+            if ($null -eq $cert) { throw 'The certificate password was not accepted. Nothing was changed.' }
+        }
+    }
+    elseif ($h.Kind -eq 'Pem') {
+        if (-not ($x509.GetMethod('CreateFromPemFile'))) { throw 'Using a .pem certificate needs PowerShell 7 (.NET 5+).' }
+        if ($h.NeedsPassword) {
+            $secret = & $getSecret
+            $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($secret)
+            try { $plain = [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr); $pem = $x509::CreateFromEncryptedPemFile($h.Path, $plain) }
+            finally { [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr); $plain = $null }
+        }
+        else {
+            $pem = $x509::CreateFromPemFile($h.Path)
+        }
+        # Re-import through PKCS#12 so the key is persisted and usable for sign-in on every platform.
+        $cert = $x509::new($pem.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Pfx, ''), '', $flags)
+        $pem.Dispose()
+        if ($cert.Thumbprint -ne $CertRecord.Thumbprint) { throw 'The PEM file contains a different certificate than the one registered on the app.' }
+    }
+    return [pscustomobject]@{ Certificate = $cert; Thumbprint = $cert.Thumbprint; Path = $h.Path; Kind = $h.Kind }
+}
+
+# Read-only discovery: finds an existing Entra app that already has the report's roles and a matching local certificate,
+# or recommends the best app to modify. Returns the outcome and, when the user accepts, the app to use for this run.
+function Invoke-PromptAppDiscovery {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$GraphRoot,
+        [Parameter(Mandatory)][string]$AllowedHost,
+        [string]$GraphEnvironment = 'Global',
+        [string]$TargetTenantId,
+        [switch]$WithAudit,
+        [string[]]$SearchPath,
+        [switch]$DeviceCode,
+        [switch]$OfferUse,
+        [switch]$NoConfirm,
+        [string]$CurrentAppId,
+        [AllowNull()][System.Collections.Generic.List[string]]$WarningList
+    )
+
+    $requirements = Get-PromptReportRoleRequirement -WithAudit:$WithAudit
+    $readScopes = @('Application.Read.All', 'Application.ReadWrite.All', 'Directory.Read.All', 'Directory.ReadWrite.All')
+    $openedSession = $false
+    $result = [pscustomobject]@{ Outcome = 'Skipped'; Recommended = $null; UseApp = $null; TenantId = ''; Reason = ''; AlreadyCurrent = $false }
+
+    try {
+        Write-PromptHeader -Title 'Find an existing app and certificate (read-only)'
+
+        $ctx = if (Get-Command Get-MgContext -ErrorAction SilentlyContinue) { Get-MgContext } else { $null }
+        $ctxScopes = @(Get-SafePropertyValue -InputObject $ctx -Name 'Scopes' | Where-Object { $_ } | ForEach-Object { [string]$_ })
+        $ctxTenant = [string](Get-SafePropertyValue -InputObject $ctx -Name 'TenantId')
+        $ctxAuth = [string](Get-SafePropertyValue -InputObject $ctx -Name 'AuthType')
+        $tenantOk = [string]::IsNullOrWhiteSpace($TargetTenantId) -or $ctxTenant.Equals($TargetTenantId, [System.StringComparison]::OrdinalIgnoreCase)
+        $canRead = ($null -ne $ctx) -and $tenantOk -and (@($ctxScopes | Where-Object { $_ -in $readScopes }).Count -gt 0)
+
+        if ($canRead) {
+            Write-PromptOk 'Using the existing Microsoft Graph session (needs Application.Read.All or Directory.Read.All)'
+        }
+        elseif ($null -ne $ctx -and $ctxAuth -ieq 'AppOnly' -and $tenantOk) {
+            $result.Reason = 'The connected app cannot read app registrations.'
+            Write-PromptWarning -WarningList $WarningList -Message 'Discovery skipped: the connected app cannot read app registrations (it needs Application.Read.All or Directory.Read.All).'
+            Write-PromptNote 'Run -DiscoverApp without -ClientId / certificate options to sign in as a user, or grant the app Application.Read.All.'
+            return $result
+        }
+        else {
+            Write-PromptNote 'Sign in with an account that can read app registrations (for example Global Reader or Application Administrator).'
+            Write-PromptNote 'Only the read-only permission Application.Read.All is requested; nothing is changed.'
+            $cp = @{ Scopes = @('Application.Read.All'); Environment = $GraphEnvironment; NoWelcome = $true; ErrorAction = 'Stop' }
+            if (-not [string]::IsNullOrWhiteSpace($TargetTenantId)) { $cp.TenantId = $TargetTenantId }
+            if ($DeviceCode) { $cp.UseDeviceCode = $true }
+            Connect-MgGraph @cp | Out-Null
+            $openedSession = $true
+            $ctx = Get-MgContext
+            Write-PromptOk ("Signed in as {0} (read-only)" -f [string](Get-SafePropertyValue -InputObject $ctx -Name 'Account'))
+        }
+        $tenantId = [string](Get-SafePropertyValue -InputObject $ctx -Name 'TenantId')
+        $result.TenantId = $tenantId
+        Write-PromptField -Label 'Tenant ID' -Value $tenantId
+
+        # Local certificates
+        Write-PromptHeader -Title 'Certificates on this computer'
+        $local = Get-PromptLocalCertificate -SearchPath $SearchPath
+        $isWindowsHost = ($PSVersionTable.PSVersion.Major -lt 6) -or ($IsWindows -eq $true)
+        if ($isWindowsHost) {
+            Write-PromptField -Label 'Certificate stores' -Value $(if ($local.StoresScanned.Count -gt 0) { $local.StoresScanned -join ', ' } else { 'none could be read' })
+        }
+        $hadSearchPath = @($SearchPath | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }).Count -gt 0
+        Write-PromptField -Label 'Folders searched' -Value $(if ($local.FoldersScanned.Count -gt 0) { $local.FoldersScanned -join ', ' } elseif ($hadSearchPath) { 'none found' } else { 'none (-CertificateSearchPath not given)' })
+        $withKey = @($local.Certificates | Where-Object { $_.HasKey })
+        $usableNow = @($withKey | Where-Object { $_.ValidNow -ne $false })
+        Write-PromptField -Label 'Certificates found' -Value ("{0} with a private key, {1} valid today ({2} file(s) checked)" -f $withKey.Count, $usableNow.Count, $local.FilesScanned) -Color $(if ($usableNow.Count -gt 0) { [System.ConsoleColor]::Green } else { [System.ConsoleColor]::Yellow })
+        foreach ($c in ($usableNow | Select-Object -First 12)) {
+            $exp = if ($null -ne $c.NotAfter) { $c.NotAfter.ToString('yyyy-MM-dd') } else { 'unknown' }
+            $where = if ($c.BestHolder.Kind -eq 'Store') { 'certificate store' } else { [System.IO.Path]::GetFileName($c.BestHolder.Path) }
+            Write-PromptConsole ('      {0}  expires {1,-10}  {2}' -f $c.Thumbprint.Substring(0, 8), $exp, $where) -Color Gray
+        }
+        if ($usableNow.Count -gt 12) { Write-PromptNote "(+ $($usableNow.Count - 12) more)" -Indent 6 }
+        if (-not $hadSearchPath -and -not $isWindowsHost) {
+            Write-PromptNote 'Tip: on Linux/macOS add -CertificateSearchPath <folder> (for example ~/.local/share or .) to look for .pfx/.cer/.pem files.'
+        }
+        if ($local.Unidentified.Count -gt 0) {
+            Write-PromptNote ("{0} password-protected .pfx file(s) could not be identified without their password (put the matching .cer beside them, or name them <thumbprint>.pfx)." -f $local.Unidentified.Count)
+        }
+        foreach ($n in $local.Notes) { Write-PromptNote $n }
+
+        # Tenant apps
+        Write-PromptHeader -Title 'Apps in this tenant'
+        Write-PromptNote 'Reading app registrations and the Microsoft Graph permissions each one has been granted...'
+        try {
+            $inv = Get-PromptTenantAppInventory -GraphRoot $GraphRoot -AllowedHost $AllowedHost -TenantId $tenantId
+        }
+        catch {
+            $code = Get-GraphErrorStatusCode -ErrorRecord $_
+            if ($code -in @(401, 403)) {
+                Write-PromptError 'Microsoft Graph refused the read (HTTP 403).'
+                Write-PromptConsole '      The signed-in account or app needs Application.Read.All (or Directory.Read.All) with admin consent,' -Color Red
+                Write-PromptConsole '      and a directory role such as Global Reader or Application Administrator.' -Color Red
+                $result.Reason = 'Access denied reading app registrations.'
+                return $result
+            }
+            throw
+        }
+        Write-PromptField -Label 'App registrations' -Value $inv.Apps.Count
+        Write-PromptField -Label 'Permission source' -Value $inv.AssignmentSource
+
+        $assessment = Get-PromptDiscoveryAssessment -Apps $inv.Apps -LocalCerts $local.Certificates -Requirements $requirements
+        if (-not [string]::IsNullOrWhiteSpace($CurrentAppId) -and -not (@($inv.Apps | Where-Object { $_.AppId -eq $CurrentAppId }).Count -gt 0)) {
+            Write-PromptNote "The app you are signed in with ($CurrentAppId) is registered in another tenant, so it is not listed here."
+        }
+        Write-PromptField -Label 'Apps with report roles' -Value $assessment.AppsWithRoles
+        Write-PromptField -Label 'Apps using a local cert' -Value $assessment.CertMatchedApps
+        $result.Outcome = $assessment.Outcome
+        $result.Recommended = $assessment.Recommended
+
+        Write-PromptDiscoveryResult -Assessment $assessment -TenantId $tenantId -Requirements $requirements -CurrentAppId $CurrentAppId -UnidentifiedPfx $local.Unidentified.Count -HadSearchPath $hadSearchPath
+
+        if ($assessment.Outcome -eq 'A') {
+            $rec = $assessment.Recommended
+            if (-not [string]::IsNullOrWhiteSpace($CurrentAppId) -and $rec.AppId -eq $CurrentAppId) {
+                Write-PromptOk 'This run is already using the recommended app.'
+                $result.AlreadyCurrent = $true
+            }
+            elseif ($OfferUse) {
+                Write-PromptConsole ''
+                $useNow = if ($NoConfirm) { $true } else { Read-PromptYesNo -Question "Use '$($rec.Name)' and this certificate for this run now?" }
+                if ($useNow) {
+                    try {
+                        $loaded = Get-PromptCertificateForUse -CertRecord $rec.BestHit.Cert
+                        $result.UseApp = [pscustomobject]@{
+                            AppId       = $rec.AppId
+                            Name        = $rec.Name
+                            TenantId    = $tenantId
+                            Certificate = $loaded.Certificate
+                            Thumbprint  = $loaded.Thumbprint
+                            Source      = $loaded.Path
+                        }
+                        Write-PromptOk "Continuing this run as '$($rec.Name)'."
+                    }
+                    catch {
+                        Write-PromptError "Could not load the certificate: $($_.Exception.Message)"
+                        Write-PromptNote 'Use the command line printed above instead.'
+                    }
+                }
+                else {
+                    Write-PromptNote 'Not using it now. Use the command line printed above whenever you like.'
+                }
+            }
+        }
+        Write-PromptConsole ''
+        Write-PromptConsole ('  ' + ('-' * 66)) -Color DarkGray
+        Write-PromptNote 'Discovery was read-only: nothing in the tenant was changed.'
+    }
+    finally {
+        if ($openedSession) {
+            try { Disconnect-MgGraph -ErrorAction Stop | Out-Null } catch { Write-Debug "Disconnect failed: $($_.Exception.Message)" }
+        }
+    }
+    return $result
+}
+
+
+# Prompts (masked, twice) for a new certificate password and returns it as a SecureString. The password is never echoed.
+function Read-PromptNewPassword {
+    $pw1 = Read-Host '    Choose a password for the certificate (.pfx) file' -AsSecureString
+    $pw2 = Read-Host '    Re-enter the password to confirm' -AsSecureString
+    $b1 = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($pw1)
+    $b2 = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($pw2)
+    try {
+        $plain1 = [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($b1)
+        $plain2 = [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($b2)
+        if ($plain1 -cne $plain2) { throw 'The two passwords did not match. Nothing was written.' }
+        if ($plain1.Length -lt 8) { throw 'Use a password of at least 8 characters. Nothing was written.' }
+    }
+    finally {
+        if ($b1 -ne [IntPtr]::Zero) { [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b1) }
+        if ($b2 -ne [IntPtr]::Zero) { [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b2) }
+        $plain1 = $null; $plain2 = $null
+    }
+    return $pw1
+}
+
+# Creates a 2-year self-signed certificate and writes the private-key .pfx and public .cer files (never overwrites).
+function New-PromptSelfSignedCertificateFile {
+    param(
+        [Parameter(Mandatory)][string]$SubjectName,
+        [Parameter(Mandatory)][string]$PfxPath,
+        [Parameter(Mandatory)][string]$CerPath,
+        [Parameter(Mandatory)][System.Security.SecureString]$Password
+    )
+    foreach ($p in @($PfxPath, $CerPath)) {
+        if (Test-Path -LiteralPath $p) { throw "Refusing to overwrite existing file '$p'. Choose another -CertificateOutputPath." }
+    }
+    $isWindowsHost = ($PSVersionTable.PSVersion.Major -lt 6) -or ($IsWindows -eq $true)
+    $rsa = [System.Security.Cryptography.RSA]::Create(2048)
+    $req = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new("CN=$SubjectName", $rsa, [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+    $req.CertificateExtensions.Add([System.Security.Cryptography.X509Certificates.X509KeyUsageExtension]::new([System.Security.Cryptography.X509Certificates.X509KeyUsageFlags]::DigitalSignature, $false))
+    $cert = $req.CreateSelfSigned([DateTimeOffset]::UtcNow.AddMinutes(-5), [DateTimeOffset]::UtcNow.AddYears(2))
+    [System.IO.File]::WriteAllBytes($PfxPath, $cert.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Pfx, $Password))
+    [System.IO.File]::WriteAllBytes($CerPath, $cert.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))
+    if (-not $isWindowsHost -and (Get-Command chmod -ErrorAction SilentlyContinue)) { & chmod 600 $PfxPath }
+    return $cert
+}
+
+# Adds the report's missing Microsoft Graph application roles to an EXISTING app registration and grants admin consent.
+# Idempotent: roles already granted (directly or through a broader role such as Directory.Read.All) are left alone.
+function Invoke-PromptGrantMissingPermission {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory)][string]$TargetAppId,
+        [string]$TargetTenantId,
+        [switch]$WithAudit,
+        [switch]$DeviceCode,
+        [string]$GraphEnvironment = 'Global'
+    )
+
+    $graphRoots = @{ Global = 'https://graph.microsoft.com'; USGov = 'https://graph.microsoft.us'; USGovDoD = 'https://dod-graph.microsoft.us' }
+    $graphRoot = $graphRoots[$GraphEnvironment]
+    $graphHost = ([uri]$graphRoot).Host
+    $graphAppId = '00000003-0000-0000-c000-000000000000'
+    $requirements = Get-PromptReportRoleRequirement -WithAudit:$WithAudit
+
+    Write-PromptBanner -Title 'GRANT MISSING PERMISSIONS' -Subtitle 'Adds the report''s Microsoft Graph application roles to an existing app registration.'
+    Write-PromptHeader -Title 'What this will do'
+    Write-PromptField -Label 'App (client) ID' -Value $TargetAppId
+    Write-PromptField -Label 'Sign-in' -Value 'Interactive admin sign-in (Application.ReadWrite.All,'
+    Write-PromptConsole '                               AppRoleAssignment.ReadWrite.All)' -Color Gray
+    Write-PromptConsole '    Roles the report needs (only the missing ones are added):' -Color Gray
+    foreach ($r in $requirements) { Write-PromptConsole ('      - {0,-38} {1}' -f $r.Name, $r.Why) -Color Gray }
+    Write-PromptNote 'Needs an admin who can edit app registrations AND grant Graph application permissions'
+    Write-PromptNote '(for example Global Administrator, or Privileged Role Administrator + Application Administrator).'
+
+    if (-not $PSCmdlet.ShouldProcess("Entra app $TargetAppId", 'Sign in as admin, add the missing Microsoft Graph application roles to the app and grant admin consent')) {
+        Write-PromptNote 'No sign-in performed and nothing was changed (preview / declined).'
+        return
+    }
+    if (@('Connect-MgGraph', 'Invoke-MgGraphRequest', 'Get-MgContext', 'Disconnect-MgGraph') | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) }) {
+        throw 'Microsoft.Graph.Authentication is required. Install it with: Install-Module Microsoft.Graph.Authentication -Scope CurrentUser'
+    }
+
+    $connectedHere = $false
+    try {
+        Write-PromptHeader -Title 'Sign in as an administrator' -Step '1/4'
+        $connect = @{
+            Scopes      = @('Application.ReadWrite.All', 'AppRoleAssignment.ReadWrite.All')
+            Environment = $GraphEnvironment
+            NoWelcome   = $true
+            ErrorAction = 'Stop'
+        }
+        if ($TargetTenantId) { $connect.TenantId = $TargetTenantId }
+        if ($DeviceCode) { $connect.UseDeviceCode = $true }
+        Connect-MgGraph @connect | Out-Null
+        $connectedHere = $true
+        $ctx = Get-MgContext
+        $tenantId = [string]$ctx.TenantId
+        Write-PromptOk "Signed in as $($ctx.Account)"
+        Write-PromptField -Label 'Tenant ID' -Value $tenantId
+
+        Write-PromptHeader -Title 'Check the app' -Step '2/4'
+        $appList = @(Get-GraphCollection -Uri "$graphRoot/v1.0/applications?`$filter=appId eq '$TargetAppId'&`$select=id,appId,displayName,requiredResourceAccess" -AllowedHost $graphHost)
+        if ($appList.Count -eq 0) { throw "No app registration with ID $TargetAppId exists in tenant $tenantId. (An app owned by another tenant cannot be changed from here.)" }
+        $app = $appList[0]
+        Write-PromptField -Label 'App registration' -Value "$($app.displayName)"
+        $spList = @(Get-GraphCollection -Uri "$graphRoot/v1.0/servicePrincipals?`$filter=appId eq '$TargetAppId'&`$select=id,appId,accountEnabled" -AllowedHost $graphHost)
+        $sp = if ($spList.Count -gt 0) { $spList[0] } else { $null }
+        Write-PromptField -Label 'Service principal' -Value $(if ($sp) { 'exists' } else { 'missing - will be created' })
+
+        $graphSp = Invoke-GraphRequestWithRetry -Uri "$graphRoot/v1.0/servicePrincipals(appId='$graphAppId')?`$select=id,appRoles" -AllowedHost $graphHost
+        $roleById = @{}
+        $roleByName = @{}
+        foreach ($r in @($graphSp.appRoles)) {
+            if ($r.value -and $r.isEnabled -and (@($r.allowedMemberTypes) -contains 'Application')) { $roleById[[string]$r.id] = [string]$r.value; $roleByName[[string]$r.value] = [string]$r.id }
+        }
+        $assignments = @()
+        if ($sp) { $assignments = @(Get-GraphCollection -Uri "$graphRoot/v1.0/servicePrincipals/$($sp.id)/appRoleAssignments" -AllowedHost $graphHost | Where-Object { [string]$_.resourceId -eq [string]$graphSp.id }) }
+        $grantedNames = @($assignments | ForEach-Object { $roleById[[string]$_.appRoleId] } | Where-Object { $_ })
+        $declared = [System.Collections.Generic.List[object]]::new()
+        foreach ($rra in @($app.requiredResourceAccess)) {
+            if ([string]$rra.resourceAppId -eq $graphAppId) { foreach ($ra in @($rra.resourceAccess)) { $declared.Add(@{ id = [string]$ra.id; type = [string]$ra.type }) } }
+        }
+
+        $gap = Get-PromptAppRoleGap -GrantedRoles $grantedNames -Requirements $requirements
+        $toAdd = [System.Collections.Generic.List[object]]::new()
+        foreach ($req in $gap.Missing) {
+            $pickName = $null
+            foreach ($cand in @($req.Grant)) { if ($roleByName.ContainsKey($cand)) { $pickName = $cand; break } }
+            if (-not $pickName) {
+                if ($req.Name -eq 'AiEnterpriseInteraction.Read.All') { throw 'This tenant does not offer AiEnterpriseInteraction.Read.All as a Graph application role.' }
+                Write-PromptWarning -Message "Graph role '$($req.Name)' is not available in this tenant; skipping."
+                continue
+            }
+            $rid = $roleByName[$pickName]
+            $toAdd.Add([pscustomobject]@{
+                    Role      = $pickName
+                    Id        = $rid
+                    Why       = $req.Why
+                    NeedsDeclare = (-not ($declared | Where-Object { $_.id -eq $rid }))
+                })
+        }
+        $highPriv = @($grantedNames | Where-Object { Test-PromptHighPrivilegeRole $_ } | Select-Object -Unique)
+
+        Write-PromptHeader -Title 'What will change' -Step '3/4'
+        foreach ($s in $gap.Satisfied) {
+            $via = if ($s.Via -ne $s.Name) { " (covered by $($s.Via))" } else { '' }
+            Write-PromptConsole ('    [=] {0,-38} already granted{1}' -f $s.Name, $via) -Color DarkGray
+        }
+        foreach ($a in $toAdd) {
+            $what = if ($a.NeedsDeclare) { 'request permission + grant admin consent' } else { 'grant admin consent (already requested)' }
+            Write-PromptConsole ('    [+] {0,-38} {1}' -f $a.Role, $what) -Color Yellow
+        }
+        if (-not $sp) { Write-PromptConsole '    [+] Service principal (enterprise application)   create' -Color Yellow }
+        if ($highPriv.Count -gt 0) {
+            Write-PromptWarning -Message "This app already holds write / high-privilege roles: $($highPriv -join ', ')."
+            Write-PromptConsole '      Adding a read permission to a privileged app widens the blast radius of its certificate.' -Color Yellow
+        }
+        if ($toAdd.Count -eq 0 -and $sp) {
+            Write-PromptOk 'The app already has every role the report needs. Nothing was changed.'
+            return
+        }
+        if ($ConfirmPreference -ne 'None') {
+            Write-PromptConsole ''
+            $answer = Read-Host '    Type YES to make these changes in the tenant (anything else cancels)'
+            if ($answer -cne 'YES') { Write-PromptNote 'Cancelled. Nothing was changed.'; return }
+        }
+
+        Write-PromptHeader -Title 'Apply the changes' -Step '4/4'
+        $changes = [System.Collections.Generic.List[string]]::new()
+        if (-not $sp) {
+            for ($try = 1; $try -le 6 -and -not $sp; $try++) {
+                try { $sp = Invoke-MgGraphRequest -Method POST -Uri "$graphRoot/v1.0/servicePrincipals" -Body (@{ appId = $TargetAppId } | ConvertTo-Json) -ContentType 'application/json' -OutputType PSObject }
+                catch { if ($try -eq 6) { throw }; Start-Sleep -Seconds 4 }
+            }
+            Write-PromptOk 'Created service principal (enterprise application)'
+            $changes.Add('Created the service principal')
+        }
+        $needDeclare = @($toAdd | Where-Object { $_.NeedsDeclare })
+        if ($needDeclare.Count -gt 0) {
+            foreach ($a in $needDeclare) { $declared.Add(@{ id = $a.Id; type = 'Role' }) }
+            $others = @($app.requiredResourceAccess | Where-Object { [string]$_.resourceAppId -ne $graphAppId } | ForEach-Object { @{ resourceAppId = [string]$_.resourceAppId; resourceAccess = @($_.resourceAccess | ForEach-Object { @{ id = [string]$_.id; type = [string]$_.type } }) } })
+            $rraBody = @($others) + @(@{ resourceAppId = $graphAppId; resourceAccess = $declared.ToArray() })
+            Invoke-MgGraphRequest -Method PATCH -Uri "$graphRoot/v1.0/applications/$($app.id)" -Body (@{ requiredResourceAccess = $rraBody } | ConvertTo-Json -Depth 8) -ContentType 'application/json' | Out-Null
+            foreach ($a in $needDeclare) { Write-PromptOk "$($a.Role) - added to the app's requested permissions"; $changes.Add("Requested permission $($a.Role)") }
+        }
+        foreach ($a in $toAdd) {
+            Invoke-MgGraphRequest -Method POST -Uri "$graphRoot/v1.0/servicePrincipals/$($sp.id)/appRoleAssignments" -Body (@{ principalId = $sp.id; resourceId = $graphSp.id; appRoleId = $a.Id } | ConvertTo-Json) -ContentType 'application/json' | Out-Null
+            Write-PromptOk "$($a.Role) - admin consent granted"
+            $changes.Add("Granted admin consent for $($a.Role)")
+        }
+
+        $after = @(Get-GraphCollection -Uri "$graphRoot/v1.0/servicePrincipals/$($sp.id)/appRoleAssignments" -AllowedHost $graphHost | Where-Object { [string]$_.resourceId -eq [string]$graphSp.id })
+        $afterNames = @($after | ForEach-Object { $roleById[[string]$_.appRoleId] } | Where-Object { $_ })
+        $stillMissing = @($toAdd | Where-Object { $afterNames -notcontains $_.Role })
+
+        Write-PromptBanner -Title 'PERMISSIONS UPDATED' -Color Green
+        Write-PromptField -Label 'App' -Value "$($app.displayName) ($TargetAppId)" -Color Green
+        Write-PromptField -Label 'Tenant ID' -Value $tenantId -Color Green
+        Write-PromptConsole '    What changed:' -Color White
+        foreach ($c in $changes) { Write-PromptConsole "      - $c" -Color Green }
+        if ($stillMissing.Count -gt 0) {
+            Write-PromptWarning -Message "Not visible yet after the change: $(($stillMissing | ForEach-Object { $_.Role }) -join ', '). Entra can take a minute; re-run -DiscoverApp to confirm."
+        }
+        else {
+            Write-PromptOk 'Verified: every added role now shows as granted.'
+        }
+        Write-PromptConsole ''
+        Write-PromptNote 'Permissions can take 1-5 minutes to take effect. If the first run says access is denied, wait and retry.'
+        Write-PromptNote "Next: run the report with this app and its certificate (find them with: .\ai-prompt-report.ps1 -DiscoverApp -CertificateSearchPath <folder> -TenantId $tenantId)."
+    }
+    finally {
+        if ($connectedHere) { try { Disconnect-MgGraph -ErrorAction Stop | Out-Null } catch { Write-Debug "Disconnect failed: $($_.Exception.Message)" } }
+    }
+}
+
+# Creates a new self-signed certificate and appends it to an EXISTING app registration's certificates (nothing is removed).
+function Invoke-PromptAddCertificateToApp {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory)][string]$TargetAppId,
+        [string]$TargetTenantId,
+        [string]$CertificateFile,
+        [switch]$DeviceCode,
+        [string]$GraphEnvironment = 'Global'
+    )
+
+    $graphRoots = @{ Global = 'https://graph.microsoft.com'; USGov = 'https://graph.microsoft.us'; USGovDoD = 'https://dod-graph.microsoft.us' }
+    $graphRoot = $graphRoots[$GraphEnvironment]
+    $graphHost = ([uri]$graphRoot).Host
+    $baseDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).ProviderPath }
+
+    Write-PromptBanner -Title 'ADD CERTIFICATE TO APP' -Subtitle 'Adds a new certificate to an existing app registration. Existing certificates are kept.'
+    Write-PromptHeader -Title 'What this will do'
+    Write-PromptField -Label 'App (client) ID' -Value $TargetAppId
+    Write-PromptField -Label 'Sign-in' -Value 'Interactive admin sign-in (Application.ReadWrite.All)'
+    Write-PromptField -Label 'New certificate files' -Value $(if ($CertificateFile) { $CertificateFile } else { '<app name>.pfx and .cer next to this script' })
+    Write-PromptNote 'The .pfx password is typed at a masked prompt and is never displayed, logged or stored.'
+    Write-PromptNote 'Needs an admin who can edit the app registration (Application Administrator, Cloud Application Administrator or owner).'
+
+    if (-not $PSCmdlet.ShouldProcess("Entra app $TargetAppId", 'Sign in as admin, create a new self-signed certificate and add its public key to the app (existing certificates are kept)')) {
+        Write-PromptNote 'No sign-in performed and nothing was changed (preview / declined).'
+        return
+    }
+    if (@('Connect-MgGraph', 'Invoke-MgGraphRequest', 'Get-MgContext', 'Disconnect-MgGraph') | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) }) {
+        throw 'Microsoft.Graph.Authentication is required. Install it with: Install-Module Microsoft.Graph.Authentication -Scope CurrentUser'
+    }
+
+    $connectedHere = $false
+    try {
+        Write-PromptHeader -Title 'Sign in as an administrator' -Step '1/4'
+        $connect = @{ Scopes = @('Application.ReadWrite.All'); Environment = $GraphEnvironment; NoWelcome = $true; ErrorAction = 'Stop' }
+        if ($TargetTenantId) { $connect.TenantId = $TargetTenantId }
+        if ($DeviceCode) { $connect.UseDeviceCode = $true }
+        Connect-MgGraph @connect | Out-Null
+        $connectedHere = $true
+        $ctx = Get-MgContext
+        $tenantId = [string]$ctx.TenantId
+        Write-PromptOk "Signed in as $($ctx.Account)"
+        Write-PromptField -Label 'Tenant ID' -Value $tenantId
+
+        Write-PromptHeader -Title 'Check the app' -Step '2/4'
+        $appList = @(Get-GraphCollection -Uri "$graphRoot/v1.0/applications?`$filter=appId eq '$TargetAppId'&`$select=id,appId,displayName,keyCredentials" -AllowedHost $graphHost)
+        if ($appList.Count -eq 0) { throw "No app registration with ID $TargetAppId exists in tenant $tenantId. (An app owned by another tenant cannot be changed from here.)" }
+        $app = $appList[0]
+        Write-PromptField -Label 'App registration' -Value "$($app.displayName)"
+        $existingKeys = @($app.keyCredentials | Where-Object { $null -ne $_ })
+        Write-PromptField -Label 'Existing certificates' -Value $existingKeys.Count
+        foreach ($k in $existingKeys) {
+            $end = ConvertTo-PromptUtcDate $k.endDateTime
+            Write-PromptConsole ('      {0}  {1}  expires {2}' -f (ConvertFrom-PromptKeyIdentifier ([string]$k.customKeyIdentifier)).PadRight(8).Substring(0, 8), ([string]$k.displayName).PadRight(30).Substring(0, 30), $(if ($end) { $end.ToString('yyyy-MM-dd') } else { 'unknown' })) -Color Gray
+        }
+
+        $safeName = ([string]$app.displayName -replace '[^A-Za-z0-9._-]', '_')
+        if ([string]::IsNullOrWhiteSpace($safeName)) { $safeName = $TargetAppId }
+        $pfxPath = if ($CertificateFile) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CertificateFile) } else { Join-Path $baseDir "$safeName.pfx" }
+        $cerPath = [System.IO.Path]::ChangeExtension($pfxPath, '.cer')
+        foreach ($p in @($pfxPath, $cerPath)) { if (Test-Path -LiteralPath $p) { throw "Refusing to overwrite existing file '$p'. Choose another -CertificateOutputPath." } }
+
+        Write-PromptHeader -Title 'What will change' -Step '3/4'
+        Write-PromptConsole ('    [=] {0} existing certificate(s) stay exactly as they are' -f $existingKeys.Count) -Color DarkGray
+        Write-PromptConsole '    [+] one new self-signed certificate (valid 2 years) is added to the app' -Color Yellow
+        Write-PromptField -Label 'Private key file' -Value $pfxPath
+        Write-PromptField -Label 'Public certificate file' -Value $cerPath
+        if ($ConfirmPreference -ne 'None') {
+            Write-PromptConsole ''
+            $answer = Read-Host '    Type YES to make these changes in the tenant (anything else cancels)'
+            if ($answer -cne 'YES') { Write-PromptNote 'Cancelled. Nothing was changed.'; return }
+        }
+
+        Write-PromptHeader -Title 'Create and add the certificate' -Step '4/4'
+        $secret = Read-PromptNewPassword
+        $cert = New-PromptSelfSignedCertificateFile -SubjectName $safeName -PfxPath $pfxPath -CerPath $cerPath -Password $secret
+        Write-PromptOk "Created certificate $($cert.Thumbprint)"
+        Write-PromptNote 'Keep the .pfx and its password safe. They are the app''s credentials and are never stored by this script.'
+
+        $keys = [System.Collections.Generic.List[object]]::new()
+        foreach ($k in $existingKeys) {
+            $keys.Add(@{ keyId = $k.keyId; type = $k.type; usage = $k.usage; displayName = $k.displayName; startDateTime = $k.startDateTime; endDateTime = $k.endDateTime })
+        }
+        $keys.Add(@{
+                type          = 'AsymmetricX509Cert'
+                usage         = 'Verify'
+                displayName   = "$safeName $($cert.NotBefore.ToString('yyyy-MM-dd'))"
+                key           = [Convert]::ToBase64String($cert.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))
+                startDateTime = $cert.NotBefore.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+                endDateTime   = $cert.NotAfter.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            })
+        try {
+            Invoke-MgGraphRequest -Method PATCH -Uri "$graphRoot/v1.0/applications/$($app.id)" -Body (@{ keyCredentials = $keys.ToArray() } | ConvertTo-Json -Depth 6) -ContentType 'application/json' | Out-Null
+        }
+        catch {
+            Write-PromptError "Could not add the certificate to the app: $($_.Exception.Message)"
+            Write-PromptNote "The files were created. Upload '$cerPath' manually: $(Get-PromptEntraAppLink -AppId $TargetAppId -Page Credentials)"
+            throw
+        }
+
+        $afterApp = @(Get-GraphCollection -Uri "$graphRoot/v1.0/applications?`$filter=appId eq '$TargetAppId'&`$select=id,keyCredentials" -AllowedHost $graphHost)[0]
+        $afterKeys = @($afterApp.keyCredentials | Where-Object { $null -ne $_ })
+        $afterIds = @($afterKeys | ForEach-Object { [string]$_.keyId })
+        $lost = @($existingKeys | Where-Object { $afterIds -notcontains [string]$_.keyId })
+        $newThumb = $cert.Thumbprint
+        $newVisible = @($afterKeys | Where-Object { (ConvertFrom-PromptKeyIdentifier ([string]$_.customKeyIdentifier)) -eq $newThumb }).Count -gt 0
+
+        Write-PromptBanner -Title 'CERTIFICATE ADDED' -Color Green
+        Write-PromptField -Label 'App' -Value "$($app.displayName) ($TargetAppId)" -Color Green
+        Write-PromptField -Label 'Tenant ID' -Value $tenantId -Color Green
+        Write-PromptField -Label 'New certificate thumbprint' -Value $newThumb -Color Green
+        Write-PromptField -Label 'Private key file' -Value $pfxPath -Color Green
+        Write-PromptField -Label 'Public certificate file' -Value $cerPath -Color Green
+        Write-PromptConsole '    What changed:' -Color White
+        Write-PromptConsole "      - Added certificate $newThumb to the app (now $($afterKeys.Count) certificate(s))" -Color Green
+        if ($lost.Count -gt 0) {
+            Write-PromptError "WARNING: $($lost.Count) previously registered certificate(s) are no longer on the app: $(($lost | ForEach-Object { $_.displayName }) -join ', ')."
+            Write-PromptNote "Re-upload their public .cer files here: $(Get-PromptEntraAppLink -AppId $TargetAppId -Page Credentials)"
+        }
+        else {
+            Write-PromptOk "Verified: all $($existingKeys.Count) existing certificate(s) are still on the app."
+        }
+        if (-not $newVisible) { Write-PromptWarning -Message 'The new certificate is not visible on the app yet. Entra can take a minute; re-run -DiscoverApp to confirm.' }
+        Write-PromptConsole ''
+        Write-PromptConsole '    Run the report with:' -Color White
+        Write-PromptConsole "      `$env:AIPROMPT_PFX_PASSWORD = '<the certificate password you chose>'" -Color Cyan
+        Write-PromptConsole "      .\ai-prompt-report.ps1 -TenantId $tenantId -ClientId $TargetAppId ``" -Color Cyan
+        Write-PromptConsole "          -CertificatePath '$pfxPath' -CertificatePasswordEnvironmentVariable AIPROMPT_PFX_PASSWORD" -Color Cyan
+        Write-PromptNote 'The app still needs the report''s Graph roles: check with -DiscoverApp, add with -GrantMissingPermissions -AppId <id>.'
+    }
+    finally {
+        if ($connectedHere) { try { Disconnect-MgGraph -ErrorAction Stop | Out-Null } catch { Write-Debug "Disconnect failed: $($_.Exception.Message)" } }
+    }
+}
+
+# ---------------------------------------------------------------------------
 # -CreateApp : one-off creation of the app registration this report needs
 # ---------------------------------------------------------------------------
 
@@ -3465,7 +4900,7 @@ function Invoke-AiPromptReportAppSetup {
         if ((Test-Path -LiteralPath $cerFile) -and $app) {
             $local = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($cerFile)
             $registered = @($app.keyCredentials | Where-Object {
-                    $_.customKeyIdentifier -and ([System.BitConverter]::ToString([Convert]::FromBase64String([string]$_.customKeyIdentifier)).Replace('-', '') -eq $local.Thumbprint)
+                    $_.customKeyIdentifier -and ((ConvertFrom-PromptKeyIdentifier ([string]$_.customKeyIdentifier)) -eq $local.Thumbprint)
                 })
             if ($registered.Count -gt 0) { $reuseCert = $true; $cert = $local }
         }
@@ -3639,6 +5074,9 @@ function Invoke-AiPromptReport {
         [int]$TimeoutSeconds = 1800,
         [switch]$SkipLaunch,
         [switch]$OmitPromptExport,
+        [switch]$DoDiscoverApp,
+        [string[]]$CertSearchPath,
+        [switch]$DeviceCode,
         [switch]$EmitResult
     )
 
@@ -3760,10 +5198,52 @@ function Invoke-AiPromptReport {
             Write-PromptField -Label 'Prompts text' -Value $txtFile
         }
 
+        # Optional discovery of an existing app + certificate (read-only). Offered automatically when no app is supplied.
+        $certObject = $null
+        $appSupplied = [bool]($CertThumbprint -or $CertPath -or $SecretEnvVar)
+        $discoveryDone = $false
+        $runDiscovery = [bool]$DoDiscoverApp
+        $noConfirm = ($ConfirmPreference -eq 'None')
+        $resolvedSearchPath = @(Resolve-PromptCertificateSearchPath -Path $CertSearchPath)
+        if (-not $runDiscovery -and -not $appSupplied -and [string]::IsNullOrWhiteSpace($AppClientId) -and -not $OmitInteractionHistory) {
+            $offerCtx = if (Get-Command Get-MgContext -ErrorAction SilentlyContinue) { Get-MgContext } else { $null }
+            if (($null -eq $offerCtx -or [string]$offerCtx.AuthType -ine 'AppOnly') -and (Test-PromptCanAsk -NoConfirm $noConfirm)) {
+                Write-PromptConsole ''
+                Write-PromptNote 'No app or certificate was supplied. Reading prompt text needs an Entra app with a certificate.'
+                $runDiscovery = Read-PromptYesNo -Question 'Look for an existing app and certificate you can use? (read-only)'
+            }
+        }
+        if ($runDiscovery -and -not $appSupplied) {
+            $disc = Invoke-PromptAppDiscovery `
+                -GraphRoot $graphRoot `
+                -AllowedHost $graphHost `
+                -GraphEnvironment $GraphEnvironment `
+                -TargetTenantId $TargetTenantId `
+                -WithAudit:$WithPurviewAudit `
+                -SearchPath $resolvedSearchPath `
+                -DeviceCode:$DeviceCode `
+                -OfferUse `
+                -NoConfirm:$noConfirm `
+                -WarningList $reportWarnings
+            $discoveryDone = $true
+            if ($null -ne $disc.UseApp) {
+                $AppClientId = $disc.UseApp.AppId
+                $TargetTenantId = $disc.UseApp.TenantId
+                if ($null -ne $disc.UseApp.Certificate) { $certObject = $disc.UseApp.Certificate } else { $CertThumbprint = $disc.UseApp.Thumbprint }
+                $appSupplied = $true
+            }
+            elseif ($DoDiscoverApp) {
+                Write-PromptConsole ''
+                Write-PromptNote 'Stopping after discovery (no app was selected for this run). Nothing was changed and no report was written.'
+                if ($EmitResult) { return $disc }
+                return
+            }
+        }
+
         # [1/4] Authenticate to Microsoft Graph
         Write-PromptHeader -Title 'Connect to Microsoft Graph and check permissions' -Step '1/4'
         $noticeShown = $false
-        if (-not ($CertThumbprint -or $CertPath -or $SecretEnvVar)) {
+        if (-not ($CertThumbprint -or $CertPath -or $SecretEnvVar -or $certObject)) {
             $preContext = if (Get-Command Get-MgContext -ErrorAction SilentlyContinue) { Get-MgContext } else { $null }
             if ($null -eq $preContext -or [string]$preContext.AuthType -ine 'AppOnly') {
                 Write-PromptAppPermissionNotice -Reason 'NoApp' -TenantId $TargetTenantId -ClientId $AppClientId -WarningList $reportWarnings
@@ -3778,6 +5258,7 @@ function Invoke-AiPromptReport {
             -CertPasswordEnvVar $CertPasswordEnvVar `
             -SecretEnvVar $SecretEnvVar `
             -GraphEnvironment $GraphEnvironment `
+            -CertObject $certObject `
             -OmitPurviewAudit:$OmitPurviewAudit
 
         $graphConnectedByScript = [bool]$connResult.OpenedNewSession
@@ -3804,6 +5285,22 @@ function Invoke-AiPromptReport {
         Write-PromptOk $(if ($connResult.ReusedSession) { 'Using the existing Microsoft Graph session' } else { 'Connected to Microsoft Graph' })
         Write-PromptField -Label 'Tenant ID' -Value $activeTenantId
         Write-PromptField -Label 'Signed in as' -Value "$identityLabel ($(if ($isAppOnly) { 'app-only' } else { 'delegated user' }))"
+
+        # Discovery with an app already supplied: reuse its (read-only) context when it may read app registrations.
+        if ($runDiscovery -and -not $discoveryDone) {
+            $null = Invoke-PromptAppDiscovery `
+                -GraphRoot $graphRoot `
+                -AllowedHost $graphHost `
+                -GraphEnvironment $GraphEnvironment `
+                -TargetTenantId $TargetTenantId `
+                -WithAudit:$WithPurviewAudit `
+                -SearchPath $resolvedSearchPath `
+                -DeviceCode:$DeviceCode `
+                -CurrentAppId $activeClientId `
+                -NoConfirm:$noConfirm `
+                -WarningList $reportWarnings
+            $discoveryDone = $true
+        }
 
         # Preflight: app-only tokens list their granted application roles in Scopes.
         $rolesKnown = $isAppOnly -and ($activeScopes.Count -gt 0)
@@ -4263,6 +5760,43 @@ if ($MyInvocation.InvocationName -ne '.') {
     if ($DebugPreference -eq 'Inquire' -and -not $PSBoundParameters.ContainsKey('Confirm')) {
         $DebugPreference = 'Continue'
     }
+    $modeSwitches = @($CreateApp, $GrantMissingPermissions, $AddCertificateToApp) | Where-Object { $_ }
+    if (@($modeSwitches).Count -gt 1) {
+        Write-PromptError 'Use only one of -CreateApp, -GrantMissingPermissions and -AddCertificateToApp at a time.' -Indent 2
+        $global:LASTEXITCODE = 1
+        exit 1
+    }
+    if (($GrantMissingPermissions -or $AddCertificateToApp) -and [string]::IsNullOrWhiteSpace($AppId)) {
+        Write-PromptError '-GrantMissingPermissions and -AddCertificateToApp need -AppId <application (client) ID>.' -Indent 2
+        Write-PromptNote 'Find the ID with: .\ai-prompt-report.ps1 -DiscoverApp -CertificateSearchPath <folder>' -Indent 4
+        $global:LASTEXITCODE = 1
+        exit 1
+    }
+    if ($GrantMissingPermissions -or $AddCertificateToApp) {
+        $modParams = @{
+            TargetAppId      = $AppId
+            TargetTenantId   = $TenantId
+            DeviceCode       = [bool]$UseDeviceCode
+            GraphEnvironment = $Environment
+        }
+        if ($GrantMissingPermissions) { $modParams['WithAudit'] = [bool]$IncludePurviewAudit }
+        if ($AddCertificateToApp) { $modParams['CertificateFile'] = $CertificateOutputPath }
+        if ($PSBoundParameters.ContainsKey('WhatIf')) { $modParams['WhatIf'] = $WhatIfPreference }
+        if ($PSBoundParameters.ContainsKey('Confirm')) { $modParams['Confirm'] = $ConfirmPreference }
+        try {
+            if ($GrantMissingPermissions) { Invoke-PromptGrantMissingPermission @modParams }
+            else { Invoke-PromptAddCertificateToApp @modParams }
+        }
+        catch {
+            Write-PromptConsole ''
+            Write-PromptError 'The app change did not complete.' -Indent 2
+            Write-PromptConsole ("      Reason: {0}" -f $_.Exception.Message) -Color Red
+            Write-PromptNote 'Re-running is safe: items that are already in place are left alone.' -Indent 6
+            $global:LASTEXITCODE = 1
+            exit 1
+        }
+        return
+    }
     if ($CreateApp) {
         $setupParams = @{
             Name             = $AppName
@@ -4317,6 +5851,9 @@ if ($MyInvocation.InvocationName -ne '.') {
         TimeoutSeconds        = $QueryTimeoutSeconds
         SkipLaunch            = $NoLaunch
         OmitPromptExport      = $NoPromptExport
+        DoDiscoverApp         = $DiscoverApp
+        CertSearchPath        = $CertificateSearchPath
+        DeviceCode            = $UseDeviceCode
         EmitResult            = $PassThru
     }
     if ($PSBoundParameters.ContainsKey('WhatIf')) {
