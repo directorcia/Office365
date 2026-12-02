@@ -1,6 +1,6 @@
 # AI Prompt Report (`ai-prompt-report.ps1`)
 
-Version 1.5.0. Read-only report of prompts people typed into Microsoft 365 Copilot and related AI apps.
+Version 1.6.0. Read-only report of prompts people typed into Microsoft 365 Copilot and related AI apps.
 
 Script: [`ai-prompt-report.ps1`](https://github.com/directorcia/Office365/blob/master/ai-prompt-report.ps1)
 
@@ -14,12 +14,15 @@ Microsoft Purview DSPM for AI includes an Activity explorer that shows Copilot p
 
 ([API reference](https://learn.microsoft.com/en-us/graph/api/aiinteractionhistory-getallenterpriseinteractions)).
 
-By default the script:
+By default the script tries to obtain verbatim prompt text:
 
-1. Connects to Microsoft Graph with an app-only session.
-2. Lists users who have a Microsoft 365 Copilot licence (one directory call, not a Purview search).
-3. Pulls each user's interactions in parallel on PowerShell 7, with a server-side `createdDateTime` filter, `$top=100` paging, and Retry-After handling plus jitter when Graph returns HTTP 429.
-4. Writes an HTML dashboard, a JSON file, a prompts-only CSV, and a prompts-only text file.
+1. If you did not pass a certificate or client secret, and there is no app-only session that already has `AiEnterpriseInteraction.Read.All`, it searches for an existing app and a local certificate. It does not ask whether to search. The search is read-only.
+2. When one or more apps are ready, it uses the least-privileged one that is not flagged high-privilege, disconnects any delegated session, connects app-only, and continues in the same run. A high-privilege app is used only if you confirm it. The console names the app and why it was chosen.
+3. Lists users who have a Microsoft 365 Copilot licence (one directory call, not a Purview search).
+4. Pulls each user's interactions in parallel on PowerShell 7, with a server-side `createdDateTime` filter, `$top=100` paging, and Retry-After handling plus jitter when Graph returns HTTP 429.
+5. Writes an HTML dashboard, a JSON file, a prompts-only CSV, and a prompts-only text file.
+
+If nothing usable is found, it prints the discovery result and the ACTION NEEDED notice, then asks `Continue without prompt text?` (default No). `-NoAutoDiscover` restores the version 1.5.0 question before the search. `-SkipInteractionHistory` skips the search. A non-interactive host that would need an interactive sign-in for the search stops (exit 1) and does not write a metadata-only report.
 
 A normal run is seconds to a couple of minutes. Older versions waited for a Purview audit-log query to finish (often 5 to 45 minutes) before they knew which users to ask. That search is now opt-in (`-IncludePurviewAudit`) and, when you turn it on, runs in the background while prompts are downloaded.
 
@@ -45,7 +48,7 @@ Purview audit records do not contain the verbatim prompt string. The script corr
 ### PowerShell
 
 - PowerShell 7 or newer is recommended. Parallel download uses `ForEach-Object -Parallel`.
-- Windows PowerShell 5.1 is accepted by `#requires -Version 5.1` and runs the same queries one user at a time. **5.1 has not been tested** with version 1.5.0. `-ThrottleLimit` is ignored there. `-MaskInput` (used in the printed PFX password hint) is PowerShell 7 only; the 5.1 alternative is described with that hint.
+- Windows PowerShell 5.1 is accepted by `#requires -Version 5.1` and runs the same queries one user at a time. **5.1 has not been tested** with version 1.6.0. `-ThrottleLimit` is ignored there. `-MaskInput` (used in the printed PFX password hint) is PowerShell 7 only; the 5.1 alternative is described with that hint.
 - Module `Microsoft.Graph.Authentication` (`Connect-MgGraph`, `Invoke-MgGraphRequest`, `Get-MgContext`, `Disconnect-MgGraph`).
 
 ```powershell
@@ -82,7 +85,7 @@ Reference: [getAllEnterpriseInteractions](https://learn.microsoft.com/en-us/grap
 - **Retention.** The script can ask for 1 to 180 days (`-Days`, or `-StartDate` / `-EndDate`). It only receives interactions the interaction history service still holds. A Purview retention policy on Microsoft Copilot experiences can delete prompts before that window ends, and the set of interactions returned also depends on which Copilot experiences in the tenant write to the service. An empty file is not always a script failure. See [Learn about retention for Copilot and AI apps](https://learn.microsoft.com/en-us/purview/retention-policies-copilot).
 - **Throttling.** Microsoft allows 30 requests per second per app per tenant for this API. The script defaults to 8 parallel requests and recommends staying between 8 and 12. The parameter ceiling is 30 (`-ThrottleLimit`). HTTP 429 responses are retried using the `Retry-After` header plus jitter.
 - **Directory cap.** When users are discovered from the directory rather than `-UserPrincipalName`, at most `-MaxUsers` accounts are queried (default 500, maximum 10000).
-- **Finding an existing app is built in.** If you do not supply an app, the script can scan the tenant for one that already has the right permissions and a certificate on this computer (`-DiscoverApp`). See [Find an app you already have](#find-an-app-you-already-have).
+- **Finding an existing app is the default.** If you do not supply a certificate or secret, the script searches for one that already has the right permissions and a certificate on this computer. See [Find an app you already have](#find-an-app-you-already-have).
 - **Existing output files are not overwritten.** If the HTML, JSON, CSV, or TXT path already exists, the script stops before it calls Graph.
 
 ## Setup
@@ -91,19 +94,25 @@ Prompt text needs an app registration. Before you create one, check whether you 
 
 ### Find an app you already have
 
-Run the scan any time with `-DiscoverApp`. It is also offered automatically, before the ACTION NEEDED notice, when you run interactively without `-ClientId` or a certificate (answer `n` to skip it; it is not offered with `-Confirm:$false` or redirected input).
+A normal report runs this scan automatically when it cannot already read prompt text. It does not ask "run discovery?" first. Run only the scan with `-DiscoverApp` (that form still stops afterwards unless you accept a result-A app).
 
 ```powershell
+.\ai-prompt-report.ps1 -Days 7
 .\ai-prompt-report.ps1 -DiscoverApp -CertificateSearchPath 'Default'
 .\ai-prompt-report.ps1 -DiscoverApp -TenantId 'contoso.onmicrosoft.com' -CertificateSearchPath 'D:\certs','.\secmon'
+.\ai-prompt-report.ps1 -Days 7 -NoAutoDiscover
 ```
 
-**Discovery is read-only. It never changes the tenant.** It does this:
+The automatic search looks in `Cert:\CurrentUser\My`, `Cert:\LocalMachine\My`, and the folder that contains the script. Pass `-CertificateSearchPath` to add other folders. `Default` still means `~/.local/share` and the current folder on Linux and macOS, and the script folder is included unless you name a specific folder.
+
+It signs in read-only only when the current session cannot list app registrations. `-UseDeviceCode` is honoured for that sign-in. A non-interactive host (redirected input, `-Confirm:$false`, or no console) still searches when the current session can read app registrations, or when you pass `-UseDeviceCode`. If the search needs an interactive sign-in that cannot happen, the script stops with exit code 1 and does not write a metadata-only report. `-SkipInteractionHistory` skips the search and allows a Purview metadata report. `-NoAutoDiscover` restores the version 1.5.0 question.
+
+**Discovery is read-only. It never changes the tenant.** `-CreateApp`, `-GrantMissingPermissions`, and `-AddCertificateToApp` are not started by the automatic search. Each of those stays a separate command, with `-WhatIf` and a typed `YES` on a real run. It does this:
 
 1. **Signs in read-only.** It reuses an existing Graph session that holds `Application.Read.All` (or `Directory.Read.All`). Otherwise it signs you in interactively (add `-UseDeviceCode` on a machine with no browser) asking only for `Application.Read.All`. Any account that can read app registrations works, for example Global Reader or Application Administrator. The discovery session is disconnected afterwards.
 2. **Finds certificates on this computer** that are valid today and have a private key:
    - Windows: `Cert:\CurrentUser\My` and `Cert:\LocalMachine\My`.
-   - Any OS: `.pfx`, `.cer` and `.pem` files in each `-CertificateSearchPath` folder (or the single files you name). `Default` means `~/.local/share` and the current folder.
+   - Any OS: `.pfx`, `.cer` and `.pem` files in the script folder (when you do not name a specific folder) and in each `-CertificateSearchPath` folder. `Default` means `~/.local/share` and the current folder.
    - A password-protected `.pfx` is **never opened during the scan** and you are not asked for passwords per file. It is matched through a public `.cer` or `.pem` with the same name beside it, or a file name that is the 40-character thumbprint. The password is asked for once (masked, never displayed) only after you pick an app that needs that file. `AIPROMPT_PFX_PASSWORD` is used if set.
 3. **Reads the tenant's app registrations and service principals** (paged, only the fields needed) and the Microsoft Graph application roles each one has been granted, in one call (`appRoleAssignedTo`), falling back to one call per service principal. Apps registered in another tenant are not listed.
 4. **Checks the roles the report needs**: `AiEnterpriseInteraction.Read.All` (required), `User.Read.All` and `LicenseAssignment.Read.All`; plus `AuditLogsQuery.Read.All` and `InformationProtectionPolicy.Read.All` with `-IncludePurviewAudit`. `Directory.Read.All` (or a broader directory role) counts as covering the user and licence roles, the same as the script's own permission check.
@@ -113,7 +122,7 @@ It then reports one of four results:
 
 | Result | Meaning | What you get |
 | --- | --- | --- |
-| **A** | An app has every prompt role and a certificate you hold. | A table, the best pick (longest certificate validity, then least privileged), an offer to run the report as that app now, and the command for next time. |
+| **A** | An app has every prompt role and a certificate you hold. | A table and the best pick. On a normal run the least-privileged ready app that is not flagged high-privilege is used immediately and the report continues. A high-privilege app is not used unless you confirm it (default No). Explicit `-DiscoverApp` still asks, and stops if you decline. |
 | **C** | An app has every prompt role, but its certificate is not on this computer. Listed first, ahead of B. | The app, labelled ready - certificate not on this machine, with hints to import the PFX into `Cert:\CurrentUser\My`, pass `-CertificatePath`, or run `-AddCertificateToApp -AppId <id>`. |
 | **B** | No app is prompt-ready. An app that uses a certificate you hold is missing roles, or the roles are configured and only admin consent is missing. Secondary when C also exists. | A ranked table, a recommended app, and either the roles to add or the consent-only fix. |
 | **D** | Nothing is usable. | `-CreateApp` guidance (Option A below). |
@@ -126,7 +135,7 @@ C and B can appear together. C is the lead. B is labelled a secondary option.
 
 With `-IncludePurviewAudit`, discovery scores the prompt-text roles first (`AiEnterpriseInteraction.Read.All`, `User.Read.All`, `LicenseAssignment.Read.All`). `Directory.Read.All` already covers the user and licence roles. The audit roles are optional extras, so an app that can already read prompt text is not hidden behind an app that only has the audit roles.
 
-An explicit `-DiscoverApp` stops after discovery unless you accept a result-A app, in which case the report continues as that app.
+An explicit `-DiscoverApp` stops after discovery unless you accept a result-A app, in which case the report continues as that app. A normal run does not stop when a safe result-A app exists: that app is connected and the report continues. The console prints the application name, the client id, and why it was chosen (read-only name, privilege weight, certificate lifetime). High-privilege apps are listed and skipped unless you answer yes. The JSON, HTML, and summary record `appSelection` as `Supplied`, `AutoDiscovered`, `ReusedSession`, or `Delegated`. Certificate passwords and client secrets are never printed.
 
 ### Modify an existing app
 
@@ -310,7 +319,7 @@ $result.PromptsCsvPath
 $result.PromptsWithTextCount
 ```
 
-Interactive sign-in, with no certificate, does not silently write a metadata-only report. The script prints the auth mode, `No app - signed-in user (delegated)`, and that prompt text cannot be collected, then asks `Continue without prompt text?` (default No, which stops). On a non-interactive host it stops unless you pass `-SkipInteractionHistory`. A delegated token cannot call `getAllEnterpriseInteractions`. If a signed-in session is already connected, run `Disconnect-MgGraph` and then `-DiscoverApp`.
+A run with no certificate does not silently write a metadata-only report. The script first tries to find an app and certificate. If it finds a safe one, it disconnects a delegated session, connects app-only, and collects prompt text. If it finds none, it prints the discovery result and asks `Continue without prompt text?` (default No, which stops). On a non-interactive host that cannot sign in for the search, it stops unless you pass `-SkipInteractionHistory` or `-UseDeviceCode`. A delegated token cannot call `getAllEnterpriseInteractions`. Pass `-NoAutoDiscover` to be asked before the search, as in version 1.5.0.
 
 ### Parameter reference
 
@@ -340,9 +349,10 @@ Values below match the script `param` block. `-WhatIf` and `-Confirm` come from 
 | `CreateApp` | switch | off | | Setup mode only. See Option A. Does not run the report. |
 | `AppName` | string | `CIAOPS-AIPromptReport-ReadOnly` | non-empty | Display name used by `-CreateApp`. |
 | `CertificateOutputPath` | string | `<AppName>.pfx` beside the script | non-empty | Where `-CreateApp` writes the private key. A `.cer` is written beside it. Existing files are kept. |
-| `UseDeviceCode` | switch | off | | Device-code sign-in for `-CreateApp`, `-DiscoverApp`, `-GrantMissingPermissions` and `-AddCertificateToApp`. |
-| `DiscoverApp` | switch | off | | Read-only scan for an existing app with the needed roles and a local certificate. See [Find an app you already have](#find-an-app-you-already-have). |
-| `CertificateSearchPath` | string[] | none | folders or files; `Default` | Extra places to look for `.pfx`, `.cer` and `.pem` files during discovery. The Windows certificate stores are always searched. |
+| `UseDeviceCode` | switch | off | | Device-code sign-in for discovery, `-CreateApp`, `-GrantMissingPermissions` and `-AddCertificateToApp`. Discovery uses it when the current session cannot list apps. |
+| `DiscoverApp` | switch | off | | Read-only scan that stops unless you accept a result-A app. A normal report already scans automatically. See [Find an app you already have](#find-an-app-you-already-have). |
+| `NoAutoDiscover` | switch | off | | Do not search automatically. Restores the version 1.5.0 question. `-SkipInteractionHistory` also skips the search. |
+| `CertificateSearchPath` | string[] | script folder | folders or files; `Default` | Extra places to look for `.pfx`, `.cer` and `.pem` files during discovery. Windows certificate stores are always searched. When this is omitted, the script folder is searched too. |
 | `GrantMissingPermissions` | switch | off | | Mode only. Adds the missing report roles to the app in `-AppId` and grants consent. Needs `-AppId`. Supports `-WhatIf`. |
 | `AddCertificateToApp` | switch | off | | Mode only. Appends a new self-signed certificate to the app in `-AppId`, keeping existing keys. Needs `-AppId`. Supports `-WhatIf`. |
 | `AppId` | string | none | GUID | Application (client) id for `-GrantMissingPermissions` or `-AddCertificateToApp`. |
@@ -389,7 +399,7 @@ Prompt text is HTML-encoded. Accessed files, labels, and risk flags are filled i
 
 UTF-8, no BOM, depth enough for nested resources. Three properties:
 
-- `metadata`: report version, timestamps, tenant, environment, authentication mode, `authenticatedAs`, `applicationName` (the app display name, or `No app - signed-in user (delegated)`), `promptTextCollected` (`Yes` or `No`), window, whether responses were included, Purview query id and status, `promptContentAccess`, retrieval method, users queried, parallelism, and warnings.
+- `metadata`: report version, timestamps, tenant, environment, authentication mode, `authenticatedAs`, `applicationName` (the app display name, or `No app - signed-in user (delegated)`), `appSelection` (`Supplied`, `AutoDiscovered`, `ReusedSession`, or `Delegated`), `promptTextCollected` (`Yes` or `No`), window, whether responses were included, Purview query id and status, `promptContentAccess`, retrieval method, users queried, parallelism, and warnings. `Supplied` means `-ClientId` was passed with a certificate or secret. `AutoDiscovered` means discovery selected the app for this run. `ReusedSession` means an existing app-only session that can read prompt text was reused. `Delegated` means the report ran as the signed-in user and did not read prompt text.
 - `summary`: `totalInteractions`, `promptsWithTextCount`, `metadataOnlyCount`, `uniqueUsers`, `uniqueApps`, `sensitiveResourceInteractions`, `webSearchInteractions`, `riskFlaggedInteractions`, plus `byUser`, `byAppHost`, and `byWorkload`.
 - `prompts`: one object per interaction. Fields include `timestampUtc`, `userPrincipalName`, `userDisplayName`, `userId`, `promptText`, `promptTextAvailable`, `workload`, `appHost`, `appHostFriendly`, `appClass`, `agentName`, `promptSource`, `messageId`, `sessionId`, `webSearchUsed`, `sensitivityLabels`, `accessedResources`, `jailbreakDetected`, `xpiaDetected`, `policyBlocked`, and `riskFlags`. `responseText` is present only with `-IncludeResponses`.
 
@@ -426,7 +436,7 @@ Summarise the Q4 board pack
 
 ### `-PassThru` object
 
-`HtmlReportPath`, `JsonReportPath`, `PromptsCsvPath`, `PromptsTxtPath`, `PromptsExportedCount`, `TenantId`, `Environment`, `AuthenticationMode`, `ApplicationName`, `PromptTextCollected`, `FilterStartDateTimeUtc`, `FilterEndDateTimeUtc`, `PurviewAuditQueryId`, `PurviewAuditStatus`, `TotalInteractions`, `PromptsWithTextCount`, `MetadataOnlyCount`, `UniqueUsers`, `UniqueApps`, `SensitiveResourceInteractions`, `WebSearchInteractions`, `RiskFlaggedInteractions`, `Warnings`.
+`HtmlReportPath`, `JsonReportPath`, `PromptsCsvPath`, `PromptsTxtPath`, `PromptsExportedCount`, `TenantId`, `Environment`, `AuthenticationMode`, `ApplicationName`, `AppSelection`, `PromptTextCollected`, `FilterStartDateTimeUtc`, `FilterEndDateTimeUtc`, `PurviewAuditQueryId`, `PurviewAuditStatus`, `TotalInteractions`, `PromptsWithTextCount`, `MetadataOnlyCount`, `UniqueUsers`, `UniqueApps`, `SensitiveResourceInteractions`, `WebSearchInteractions`, `RiskFlaggedInteractions`, `Warnings`. `AppSelection` is the same value as `metadata.appSelection`.
 
 ### Annotated console output
 
@@ -567,16 +577,11 @@ The notice includes the exact `-CreateApp` and Entra admin-center steps. If Purv
 
 ### Interaction history skipped
 
-`Interaction history: Skipped` together with `No app - signed-in user (delegated)` means the script is using a delegated Microsoft Graph session. Delegated tokens cannot call `getAllEnterpriseInteractions`, so prompt text is not collected. Version 1.4.0 reused that session, skipped prompt text, and still wrote a report that looked successful. Version 1.5.0 prints the auth mode, the app line, and the delegated-session explanation in `[1/4]`.
+`Interaction history: Skipped` together with `No app - signed-in user (delegated)` means the script is using a delegated Microsoft Graph session. Delegated tokens cannot call `getAllEnterpriseInteractions`, so prompt text is not collected. Version 1.6.0 searches for an app before it will do that. You see this line when the search found nothing usable, you passed `-NoAutoDiscover` and declined the search, or you passed `-SkipInteractionHistory`.
 
-Fix:
+On an interactive host the script asks `Continue without prompt text?`. The default is No, which stops and writes nothing. On a non-interactive host it stops unless you pass `-SkipInteractionHistory` (Purview metadata only, no prompt text) or the search can run with the current session or `-UseDeviceCode`.
 
-```powershell
-Disconnect-MgGraph
-.\ai-prompt-report.ps1 -DiscoverApp
-```
-
-Then run the command it prints, with that app's certificate. On an interactive host the script also asks `Continue without prompt text?`. The default is No, which stops and writes nothing. On a non-interactive host it stops unless you pass `-SkipInteractionHistory` (Purview metadata only, no prompt text).
+If the search printed result C or B, follow that guidance (`-GrantMissingPermissions`, import the certificate, or `-AddCertificateToApp`). Those commands are not run for you.
 
 ### Configured, consent pending
 
@@ -615,7 +620,7 @@ A completed run with `Prompts (with text): 0` and no error means Graph accepted 
 
 ### PowerShell 5.1
 
-The script loads, then downloads one user at a time. `-ThrottleLimit` is ignored. There is no `ForEach-Object -Parallel`. **Version 1.5.0 has not been tested on Windows PowerShell 5.1.** Use PowerShell 7 for the parallel path. Colour output needs a console host that supports it. Redirected output does not use in-place status lines. The printed PFX line uses `Read-Host -MaskInput`, which is PowerShell 7; the same hint explains the 5.1 alternative.
+The script loads, then downloads one user at a time. `-ThrottleLimit` is ignored. There is no `ForEach-Object -Parallel`. **Version 1.6.0 has not been tested on Windows PowerShell 5.1.** Use PowerShell 7 for the parallel path. Colour output needs a console host that supports it. Redirected output does not use in-place status lines. The printed PFX line uses `Read-Host -MaskInput`, which is PowerShell 7; the same hint explains the 5.1 alternative.
 
 ### Other failures
 
@@ -634,6 +639,6 @@ The script loads, then downloads one user at a time. `-ThrottleLimit` is ignored
 - **A certificate identifier looks different in the Entra portal and in Graph.** Graph may return a certificate's thumbprint as base64 or as hex. The script handles both.
 - **`-CreateApp` has not been run live.** Only `-WhatIf` has been tested. Confirm the preview, use a non-production tenant first if you can, and type `YES` only when the printed plan is what you want.
 
-**Test status for 1.5.0.** Discovery has been run read-only against two live tenants (outcomes A and B) on 1.4.0. Outcomes C and D, the ranking (C ahead of B, and consent-pending ahead of apps that need new roles), `-GrantMissingPermissions` and `-AddCertificateToApp` have been tested only against a simulated Graph, never against a live tenant. Use `-WhatIf` first.
+**Test status for 1.6.0.** The automatic discovery decision (when to search, which app is chosen, high-privilege refusal, `-NoAutoDiscover`, non-interactive stop, device-code sign-in, and `appSelection`) was tested with Pester 4.10.1 on PowerShell 7 against a simulated Graph. It was not run against a live tenant. Discovery outcomes A and B were run read-only against two live tenants on 1.4.0. Outcomes C and D, the ranking, `-GrantMissingPermissions`, `-AddCertificateToApp`, and choosing an app automatically have not been run against a live tenant. `-CreateApp` has only had `-WhatIf` exercised. Use `-WhatIf` before any command that changes the tenant.
 
 Run again with `-Verbose` or `-Debug` for the Graph error detail. A failed run sets exit code 1.
