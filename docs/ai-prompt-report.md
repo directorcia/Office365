@@ -1,6 +1,6 @@
 # AI Prompt Report (`ai-prompt-report.ps1`)
 
-Version 1.4.0. Read-only report of prompts people typed into Microsoft 365 Copilot and related AI apps.
+Version 1.5.0. Read-only report of prompts people typed into Microsoft 365 Copilot and related AI apps.
 
 Script: [`ai-prompt-report.ps1`](https://github.com/directorcia/Office365/blob/master/ai-prompt-report.ps1)
 
@@ -45,7 +45,7 @@ Purview audit records do not contain the verbatim prompt string. The script corr
 ### PowerShell
 
 - PowerShell 7 or newer is recommended. Parallel download uses `ForEach-Object -Parallel`.
-- Windows PowerShell 5.1 is accepted by `#requires -Version 5.1` and runs the same queries one user at a time. **5.1 has not been tested** with version 1.3.0. `-ThrottleLimit` is ignored there.
+- Windows PowerShell 5.1 is accepted by `#requires -Version 5.1` and runs the same queries one user at a time. **5.1 has not been tested** with version 1.5.0. `-ThrottleLimit` is ignored there. `-MaskInput` (used in the printed PFX password hint) is PowerShell 7 only; the 5.1 alternative is described with that hint.
 - Module `Microsoft.Graph.Authentication` (`Connect-MgGraph`, `Invoke-MgGraphRequest`, `Get-MgContext`, `Disconnect-MgGraph`).
 
 ```powershell
@@ -113,14 +113,18 @@ It then reports one of four results:
 
 | Result | Meaning | What you get |
 | --- | --- | --- |
-| **A** | An app has every role and a certificate you hold. | A table, the best pick (longest certificate validity, then least privileged), an offer to run the report as that app now, and the command for next time. |
-| **B** | No app is complete, but apps that use a certificate you hold are missing some roles. | A ranked table, a recommended app, the roles to add, manual Entra steps with a direct link, and the `-GrantMissingPermissions` command. |
-| **C** | Apps have every role, but none of their certificates is on this computer. | The apps, and two ways forward: bring the existing certificate here, or `-AddCertificateToApp`. |
+| **A** | An app has every prompt role and a certificate you hold. | A table, the best pick (longest certificate validity, then least privileged), an offer to run the report as that app now, and the command for next time. |
+| **C** | An app has every prompt role, but its certificate is not on this computer. Listed first, ahead of B. | The app, labelled ready - certificate not on this machine, with hints to import the PFX into `Cert:\CurrentUser\My`, pass `-CertificatePath`, or run `-AddCertificateToApp -AppId <id>`. |
+| **B** | No app is prompt-ready. An app that uses a certificate you hold is missing roles, or the roles are configured and only admin consent is missing. Secondary when C also exists. | A ranked table, a recommended app, and either the roles to add or the consent-only fix. |
 | **D** | Nothing is usable. | `-CreateApp` guidance (Option A below). |
 
-B and C can appear together.
+C and B can appear together. C is the lead. B is labelled a secondary option.
 
-**How apps are ranked in B.** Fewest missing roles first. Apps that look read-only (names containing `ReadOnly`, `Report`, `Monitor`, `Audit`, `Maester`, `Assess` or `Insight`) rank higher. Disabled service principals rank last. **Apps that already hold write or high-privilege roles (`ReadWrite`, `FullControl`, `.Send`, `.Manage`, `PrivilegedAccess`, `AppRoleAssignment`, `.Delete`) are ranked last and flagged**, because adding a read permission to a privileged app widens what anyone holding its certificate can do. A dedicated read-only app (`-CreateApp`) is usually the safer choice.
+**Configured, consent pending.** The Roles column counts granted roles. An app whose `requiredResourceAccess` lists the roles, but which has no admin consent, used to show `0/3` and disappear when this computer had no certificate for it. It now stays in the list, for example `0/3 granted (3 configured, consent pending)`, even with no local certificate. Consent-only apps rank above apps that need new roles. The fix is `-GrantMissingPermissions -AppId <id>`, or Entra portal > App registrations > API permissions > Grant admin consent.
+
+**How apps are ranked in B.** Consent-only apps first, then fewest missing roles. Apps that look read-only (names containing `ReadOnly`, `Report`, `Monitor`, `Audit`, `Maester`, `Assess` or `Insight`) rank higher. Disabled service principals rank last. **Apps that already hold write or high-privilege roles (`ReadWrite`, `FullControl`, `.Send`, `.Manage`, `PrivilegedAccess`, `AppRoleAssignment`, `.Delete`) are ranked last and flagged**, because adding a read permission to a privileged app widens what anyone holding its certificate can do. A dedicated read-only app (`-CreateApp`) is usually the safer choice.
+
+With `-IncludePurviewAudit`, discovery scores the prompt-text roles first (`AiEnterpriseInteraction.Read.All`, `User.Read.All`, `LicenseAssignment.Read.All`). `Directory.Read.All` already covers the user and licence roles. The audit roles are optional extras, so an app that can already read prompt text is not hidden behind an app that only has the audit roles.
 
 An explicit `-DiscoverApp` stops after discovery unless you accept a result-A app, in which case the report continues as that app.
 
@@ -137,7 +141,7 @@ Both modes below change the tenant, so they are explicit, separate runs. Neither
 
 - Sign in as an admin. Scopes requested: `AppRoleAssignment.ReadWrite.All` and `Application.ReadWrite.All`. Rights needed: Global Administrator, or Privileged Role Administrator with Application Administrator.
 - The plan lists each role as `[=]` already granted or `[+]` to add. Only missing roles are added. Nothing is removed. Other APIs' permissions on the app are preserved.
-- It adds the roles to the app's requested permissions and grants admin consent (an app role assignment). A missing service principal is created. The result is read back and verified.
+- It adds the roles to the app's requested permissions and grants admin consent (an app role assignment). A missing service principal is created. The result is read back and verified. When the roles are already configured and only consent is missing, the same command grants consent and does not add duplicate permissions.
 - Idempotent: running it again changes nothing. Add `-IncludePurviewAudit` to include the audit roles.
 - Wait 1 to 5 minutes before running the report.
 
@@ -190,13 +194,15 @@ What happens:
 
 When it finishes it prints the application (client) id, tenant id, certificate thumbprint, and a command line you can copy. Permissions can take 1 to 5 minutes to take effect. If the first report run is denied, wait and run it again.
 
-Put the password in an environment variable. Do not put it on the command line:
+Put the password in an environment variable. Do not put it on the command line or in shell history:
 
 ```powershell
-$env:AIPROMPT_PFX_PASSWORD = '<the certificate password you chose>'
+$env:AIPROMPT_PFX_PASSWORD = Read-Host 'PFX password' -MaskInput
 .\ai-prompt-report.ps1 -TenantId '<tenant id or contoso.onmicrosoft.com>' -ClientId '<application (client) id>' `
     -CertificatePath '.\Contoso-AIPromptReport.pfx' -CertificatePasswordEnvironmentVariable AIPROMPT_PFX_PASSWORD
 ```
+
+`-MaskInput` is PowerShell 7. On Windows PowerShell 5.1, `Read-Host -AsSecureString` reads a masked password; assign the text to `$env:AIPROMPT_PFX_PASSWORD` in the session so it is never typed on the command line.
 
 Running `-CreateApp` again with the same `-AppName` is safe. It reuses the app, the registered certificate, and roles that are already granted, and adds only what is missing.
 
@@ -225,7 +231,7 @@ Certificate in the Windows certificate store (`CurrentUser\My` or `LocalMachine\
 Certificate file:
 
 ```powershell
-$env:AIPROMPT_PFX_PASSWORD = '<pfx password>'
+$env:AIPROMPT_PFX_PASSWORD = Read-Host 'PFX password' -MaskInput
 .\ai-prompt-report.ps1 -TenantId 'contoso.onmicrosoft.com' -ClientId '<application (client) id>' `
     -CertificatePath '.\app.pfx' -CertificatePasswordEnvironmentVariable AIPROMPT_PFX_PASSWORD
 ```
@@ -279,7 +285,7 @@ Also collect Purview audit metadata (files, labels, jailbreak and XPIA, non-Copi
     -ClientId '<application (client) id>' -CertificateThumbprint '<thumbprint>' -NoLaunch
 ```
 
-These switches also turn the audit search on, even without `-IncludePurviewAudit`: `-AuditQueryId`, `-KeywordFilter`, `-ForceNewAuditQuery`, and a delegated session (which cannot read prompt text, so audit metadata is the only source). `-SkipPurviewAudit` cannot be combined with `-IncludePurviewAudit`.
+These switches also turn the audit search on, even without `-IncludePurviewAudit`: `-AuditQueryId`, `-KeywordFilter`, `-ForceNewAuditQuery`, and a delegated session that you explicitly continue (or `-SkipInteractionHistory`). A delegated token cannot read prompt text, so Purview metadata is the only source, and it is labelled as the fallback. The script does not write that report unless you confirm it, or you pass `-SkipInteractionHistory` on a non-interactive host. `-SkipPurviewAudit` cannot be combined with `-IncludePurviewAudit`.
 
 Tuning. `-ThrottleLimit` is the number of Graph calls in flight (1 to 30, default 8). `-ChunkDays 0` (the default) slices the date window into parallel pieces only when there are fewer users than workers. A large value such as `180` disables slicing. On PowerShell 5.1 the work is serial and `-ThrottleLimit` has no effect.
 
@@ -304,7 +310,7 @@ $result.PromptsCsvPath
 $result.PromptsWithTextCount
 ```
 
-Interactive sign-in, with no certificate, still runs. It prints the ACTION NEEDED notice and falls back to Purview audit metadata, because a delegated token cannot call `getAllEnterpriseInteractions`. You will not get verbatim prompts that way.
+Interactive sign-in, with no certificate, does not silently write a metadata-only report. The script prints the auth mode, `No app - signed-in user (delegated)`, and that prompt text cannot be collected, then asks `Continue without prompt text?` (default No, which stops). On a non-interactive host it stops unless you pass `-SkipInteractionHistory`. A delegated token cannot call `getAllEnterpriseInteractions`. If a signed-in session is already connected, run `Disconnect-MgGraph` and then `-DiscoverApp`.
 
 ### Parameter reference
 
@@ -383,7 +389,7 @@ Prompt text is HTML-encoded. Accessed files, labels, and risk flags are filled i
 
 UTF-8, no BOM, depth enough for nested resources. Three properties:
 
-- `metadata`: report version, timestamps, tenant, environment, authentication mode, window, whether responses were included, Purview query id and status, `promptContentAccess`, retrieval method, users queried, parallelism, and warnings.
+- `metadata`: report version, timestamps, tenant, environment, authentication mode, `authenticatedAs`, `applicationName` (the app display name, or `No app - signed-in user (delegated)`), `promptTextCollected` (`Yes` or `No`), window, whether responses were included, Purview query id and status, `promptContentAccess`, retrieval method, users queried, parallelism, and warnings.
 - `summary`: `totalInteractions`, `promptsWithTextCount`, `metadataOnlyCount`, `uniqueUsers`, `uniqueApps`, `sensitiveResourceInteractions`, `webSearchInteractions`, `riskFlaggedInteractions`, plus `byUser`, `byAppHost`, and `byWorkload`.
 - `prompts`: one object per interaction. Fields include `timestampUtc`, `userPrincipalName`, `userDisplayName`, `userId`, `promptText`, `promptTextAvailable`, `workload`, `appHost`, `appHostFriendly`, `appClass`, `agentName`, `promptSource`, `messageId`, `sessionId`, `webSearchUsed`, `sensitivityLabels`, `accessedResources`, `jailbreakDetected`, `xpiaDetected`, `policyBlocked`, and `riskFlags`. `responseText` is present only with `-IncludeResponses`.
 
@@ -420,7 +426,7 @@ Summarise the Q4 board pack
 
 ### `-PassThru` object
 
-`HtmlReportPath`, `JsonReportPath`, `PromptsCsvPath`, `PromptsTxtPath`, `PromptsExportedCount`, `TenantId`, `Environment`, `AuthenticationMode`, `FilterStartDateTimeUtc`, `FilterEndDateTimeUtc`, `PurviewAuditQueryId`, `PurviewAuditStatus`, `TotalInteractions`, `PromptsWithTextCount`, `MetadataOnlyCount`, `UniqueUsers`, `UniqueApps`, `SensitiveResourceInteractions`, `WebSearchInteractions`, `RiskFlaggedInteractions`, `Warnings`.
+`HtmlReportPath`, `JsonReportPath`, `PromptsCsvPath`, `PromptsTxtPath`, `PromptsExportedCount`, `TenantId`, `Environment`, `AuthenticationMode`, `ApplicationName`, `PromptTextCollected`, `FilterStartDateTimeUtc`, `FilterEndDateTimeUtc`, `PurviewAuditQueryId`, `PurviewAuditStatus`, `TotalInteractions`, `PromptsWithTextCount`, `MetadataOnlyCount`, `UniqueUsers`, `UniqueApps`, `SensitiveResourceInteractions`, `WebSearchInteractions`, `RiskFlaggedInteractions`, `Warnings`.
 
 ### Annotated console output
 
@@ -450,6 +456,9 @@ The transcript below follows a successful app-only run and a missing-permission 
     [OK] Connected to Microsoft Graph
     Tenant ID                : <tenant-id>
     Signed in as             : AppId:<application-client-id> (app-only)
+    Authentication           : AppOnly
+    App                      : <app display name>
+    Prompt text              : Yes
     [OK] Permission check: AiEnterpriseInteraction.Read.All is granted
 
   [2/4] Purview audit search (optional extra metadata)
@@ -475,6 +484,9 @@ The transcript below follows a successful app-only run and a missing-permission 
   Summary
   --------------------
     Tenant                   : <tenant-id>
+    Authentication           : AppOnly
+    App                      : <app display name>
+    Prompt text collected    : Yes
     Window starts            : 2026-11-25 09:39 +11:00 (2026-11-24 22:39 UTC)
     Window ends              : 2026-12-02 09:39 +11:00 (2026-12-01 22:39 UTC)
     Users queried            : 3
@@ -493,7 +505,7 @@ The transcript below follows a successful app-only run and a missing-permission 
 How to read it:
 
 - **Settings** is the window, who will be queried, and the four output paths. The run has not called Graph for prompts yet. If an output path already exists, the script stops before this banner and writes nothing.
-- **[1/4]** is the app-only sign-in. `AiEnterpriseInteraction.Read.All is granted` means the token's application roles include the export permission.
+- **[1/4]** is the sign-in. It always prints the auth mode, the app display name (or `No app - signed-in user (delegated)`), and whether prompt text can be collected. `AiEnterpriseInteraction.Read.All is granted` means the token's application roles include the export permission.
 - **[2/4]** shows Purview is off. That is the default. Prompt text does not need it.
 - **[3/4]** is the directory lookup and the parallel download. `209` items are prompts plus responses. `12` requests are 3 users across 2-day slices of a 7-day window, which is the automatic `-ChunkDays 0` behaviour when there are fewer users than the 8 workers.
 - **[4/4]** and **REPORT COMPLETE** are local file writes. `Prompts (with text)` is 60, which matches the CSV row count. `Users with activity` is users who had at least one interaction, not the number of licensed users queried.
@@ -553,6 +565,31 @@ The yellow notice means this session cannot read prompt text. The reason is one 
 
 The notice includes the exact `-CreateApp` and Entra admin-center steps. If Purview audit is also forbidden, the run stops with "There is no usable data source" and writes no files. Grant `AuditLogsQuery.Read.All` as well, or run again after the interaction permission is in place so the audit fallback is unnecessary.
 
+### Interaction history skipped
+
+`Interaction history: Skipped` together with `No app - signed-in user (delegated)` means the script is using a delegated Microsoft Graph session. Delegated tokens cannot call `getAllEnterpriseInteractions`, so prompt text is not collected. Version 1.4.0 reused that session, skipped prompt text, and still wrote a report that looked successful. Version 1.5.0 prints the auth mode, the app line, and the delegated-session explanation in `[1/4]`.
+
+Fix:
+
+```powershell
+Disconnect-MgGraph
+.\ai-prompt-report.ps1 -DiscoverApp
+```
+
+Then run the command it prints, with that app's certificate. On an interactive host the script also asks `Continue without prompt text?`. The default is No, which stops and writes nothing. On a non-interactive host it stops unless you pass `-SkipInteractionHistory` (Purview metadata only, no prompt text).
+
+### Configured, consent pending
+
+Discovery shows `0/3 granted (3 configured, consent pending)` when the app's API permissions list the report roles but an administrator has not granted consent. The app stays in the list even when this computer has no certificate for it, and it ranks above an app that needs new roles added.
+
+Fix:
+
+```powershell
+.\ai-prompt-report.ps1 -GrantMissingPermissions -AppId '<application (client) id>'
+```
+
+Or in the Entra portal: App registrations > the app > API permissions > Grant admin consent. Wait 1 to 5 minutes, then run the report. If the certificate is not on this computer, import the PFX into `Cert:\CurrentUser\My` or pass `-CertificatePath`.
+
 ### 403 Copilot licence versus 403 permission
 
 Both are HTTP 403. The script reads the error text.
@@ -578,7 +615,7 @@ A completed run with `Prompts (with text): 0` and no error means Graph accepted 
 
 ### PowerShell 5.1
 
-The script loads, then downloads one user at a time. `-ThrottleLimit` is ignored. There is no `ForEach-Object -Parallel`. **Version 1.4.0 has not been tested on Windows PowerShell 5.1.** Use PowerShell 7 for the parallel path. Colour output needs a console host that supports it. Redirected output does not use in-place status lines.
+The script loads, then downloads one user at a time. `-ThrottleLimit` is ignored. There is no `ForEach-Object -Parallel`. **Version 1.5.0 has not been tested on Windows PowerShell 5.1.** Use PowerShell 7 for the parallel path. Colour output needs a console host that supports it. Redirected output does not use in-place status lines. The printed PFX line uses `Read-Host -MaskInput`, which is PowerShell 7; the same hint explains the 5.1 alternative.
 
 ### Other failures
 
@@ -597,6 +634,6 @@ The script loads, then downloads one user at a time. `-ThrottleLimit` is ignored
 - **A certificate identifier looks different in the Entra portal and in Graph.** Graph may return a certificate's thumbprint as base64 or as hex. The script handles both.
 - **`-CreateApp` has not been run live.** Only `-WhatIf` has been tested. Confirm the preview, use a non-production tenant first if you can, and type `YES` only when the printed plan is what you want.
 
-**Test status for 1.4.0.** Discovery has been run read-only against two live tenants (outcomes A and B). Outcomes C and D, the ranking, `-GrantMissingPermissions` and `-AddCertificateToApp` have been tested only against a simulated Graph, never against a live tenant. Use `-WhatIf` first.
+**Test status for 1.5.0.** Discovery has been run read-only against two live tenants (outcomes A and B) on 1.4.0. Outcomes C and D, the ranking (C ahead of B, and consent-pending ahead of apps that need new roles), `-GrantMissingPermissions` and `-AddCertificateToApp` have been tested only against a simulated Graph, never against a live tenant. Use `-WhatIf` first.
 
 Run again with `-Verbose` or `-Debug` for the Graph error detail. A failed run sets exit code 1.
