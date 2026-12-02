@@ -2,36 +2,67 @@
 .SYNOPSIS
     Reports prompts entered by users into Microsoft 365 AI and Copilot using Microsoft Purview and Graph APIs.
 .DESCRIPTION
-    Queries Microsoft Purview Unified Audit Logs via Microsoft Graph
-    (/beta/security/auditLog/queries) for AI interactions across Microsoft 365
-    Copilot, Copilot Chat, Copilot Studio agents, Security Copilot, Connected AI
-    apps, and browser/network audited AI apps (CopilotInteraction,
-    ConnectedAIAppInteraction, AIAppInteraction, TeamCopilotMsgInteraction).
+    Lists Copilot-licensed users and exports their prompts from the Microsoft
+    Graph AI Interaction History API
+    (/v1.0/copilot/users/{id}/interactionHistory/getAllEnterpriseInteractions),
+    the same prompt/response store that Purview DSPM for AI Activity explorer
+    style views are built on. Users are enumerated in one call, then each
+    user's prompts are pulled in parallel (ForEach-Object -Parallel,
+    PowerShell 7+) with server-side createdDateTime filtering, `$top=100`
+    paging, and Retry-After aware 429 handling (plus jitter). A typical run
+    takes seconds to a couple of minutes.
 
-    Because Purview Unified Audit records capture compliance metadata (user,
-    AI app/host, message IDs, accessed files, sensitivity labels, public web
-    search usage, and jailbreak/XPIA detections) without storing verbatim prompt
-    strings inside auditData, the script automatically correlates Purview audit
-    records with the Microsoft Graph AI Interaction History export API
-    (/v1.0/copilot/users/{id}/interactionHistory/getAllEnterpriseInteractions)
-    to include verbatim user prompts (and optional AI responses).
+    The Purview audit search is opt-in (-IncludePurviewAudit). When requested
+    it is submitted first and runs in the background while prompts are
+    retrieved, so total time is the longer of the two instead of one after
+    the other. It queries Microsoft Purview Unified Audit Logs via Microsoft
+    Graph (/beta/security/auditLog/queries) for AI interactions across
+    Microsoft 365 Copilot, Copilot Chat, Copilot Studio agents, Security
+    Copilot, Connected AI apps, and browser/network audited AI apps
+    (CopilotInteraction, ConnectedAIAppInteraction, AIAppInteraction,
+    TeamCopilotMsgInteraction).
 
-    Outputs both:
+    Purview Unified Audit records capture compliance metadata (user, AI
+    app/host, message IDs, accessed files, sensitivity labels, public web
+    search usage, and jailbreak/XPIA detections) without storing verbatim
+    prompt strings inside auditData. When audit results are collected, the
+    script correlates them with Graph AI Interaction History so the report
+    includes verbatim user prompts (and optional AI responses).
+
+    Outputs (all written together, unless noted):
       1. A structured JSON report for downstream SIEM, Power BI, or script analysis.
       2. A self-contained interactive HTML summary dashboard (with light/dark mode,
          search, workload/app/user/risk filters, and CSV/JSON/PDF export) that
          opens automatically in the default browser unless -NoLaunch is specified.
+      3. A prompts-only CSV (<base>-prompts.csv) for Excel, written next to the
+         JSON file: DateTime (Australia/Sydney local time with offset),
+         DateTimeUtc, User (UPN), DisplayName, App/Host, and Prompt. One row per
+         user prompt (not Copilot responses), sorted by time (oldest first),
+         UTF-8 with BOM, and properly quoted so line breaks inside a prompt are
+         kept. Leading = + - @ in a cell are prefixed with an apostrophe so
+         Excel does not treat them as formulas; the text is not otherwise
+         flattened.
+      4. A plain-text file (<base>-prompts.txt): one block per prompt with a
+         short header line (Sydney date/time | user | app), the prompt verbatim,
+         a blank line and a separator. Easy to copy and paste.
+
+    Add -NoPromptExport to skip the CSV and plain-text files (HTML and JSON are
+    still written).
 
     Permissions:
-      - AuditLogsQuery.Read.All (Delegated or Application): Required for Purview
-        AI interaction audit queries across the tenant.
-      - AiEnterpriseInteraction.Read.All (Application / app-only): Required by
-        Microsoft Graph to export verbatim prompt text across tenant users. Use
-        -ClientId with -CertificateThumbprint, -CertificatePath, or
-        -ClientSecretEnvironmentVariable (or an existing app-only Connect-MgGraph
-        session) to include verbatim prompts for all users.
-      - InformationProtectionPolicy.Read.All / User.Read.All (Optional): Used when
-        available to resolve sensitivity label GUIDs and user display names.
+      - AiEnterpriseInteraction.Read.All (Application / app-only only; delegated
+        is not supported): Required to export verbatim prompt text. Use -ClientId
+        with -CertificateThumbprint, -CertificatePath, or
+        -ClientSecretEnvironmentVariable, or an existing app-only Connect-MgGraph
+        session. -CreateApp can register a read-only app and certificate.
+      - User.Read.All and LicenseAssignment.Read.All (Application): Used to list
+        users and select Copilot-licensed accounts. Organization.Read.All is used
+        if LicenseAssignment.Read.All is unavailable. Pass -UserPrincipalName to
+        skip directory enumeration.
+      - AuditLogsQuery.Read.All (Delegated or Application): Required only when
+        -IncludePurviewAudit (or a switch that implies it) queries Purview.
+      - InformationProtectionPolicy.Read.All (Optional): Resolves sensitivity
+        label GUIDs when Purview audit results are collected.
 .PARAMETER Days
     Lookback window in days (1 to 180). Defaults to 7. Ignored when both
     -StartDate and -EndDate are supplied.
@@ -64,18 +95,71 @@
 .PARAMETER Environment
     Microsoft Graph cloud environment: Global, USGov, or USGovDoD. Defaults to Global.
 .PARAMETER OutputDirectory
-    Existing directory where timestamped HTML and JSON files are written when
-    explicit file paths are not supplied. Defaults to the script directory.
+    Existing directory where timestamped HTML, JSON, prompts CSV and prompts
+    text files are written when explicit file paths are not supplied. Defaults
+    to the script directory.
 .PARAMETER HtmlOutputPath
     Optional explicit destination path for the HTML summary report.
 .PARAMETER JsonOutputPath
-    Optional explicit destination path for the JSON analysis file.
+    Optional explicit destination path for the JSON analysis file. The prompts
+    CSV and text files are named from this file (or the default JSON path):
+    <json-base>-prompts.csv and <json-base>-prompts.txt.
+.PARAMETER NoPromptExport
+    Skip writing the prompts-only CSV and plain-text files. HTML and JSON are
+    still written. Export of both files is on by default.
 .PARAMETER AuditQueryId
     Optional existing Purview auditLogQuery GUID to read records from instead of
     submitting a new Purview audit query.
 .PARAMETER ForceNewAuditQuery
     Always submits a fresh Purview audit query instead of reusing a matching
     in-progress or recently completed AI Prompt Report query.
+.PARAMETER CreateApp
+    One-off setup mode (nothing else runs). Creates, or reuses, an Entra app
+    registration and service principal; generates a self-signed certificate (the
+    pfx password is typed in at a masked prompt and is never displayed, logged
+    or stored); uploads the public key; and grants admin consent for the Graph
+    application permissions the report uses: AiEnterpriseInteraction.Read.All
+    (prompt text), User.Read.All and LicenseAssignment.Read.All (find Copilot
+    users; Organization.Read.All is used if that role is unavailable), plus
+    AuditLogsQuery.Read.All and InformationProtectionPolicy.Read.All when
+    -IncludePurviewAudit is also given. Idempotent: an existing app of the same
+    name, its registered certificate and already-granted roles are reused and
+    only missing items are added. Signs in interactively as an admin (add
+    -UseDeviceCode on headless machines). Supports -WhatIf, which previews the
+    plan with NO sign-in and NO change; a real run asks you to type YES before
+    anything is created (skip with -Confirm:$false). Why an app is needed:
+    Microsoft offers AiEnterpriseInteraction.Read.All only as an application
+    permission (delegated sign-in is "Not supported" for
+    getAllEnterpriseInteractions), so every tenant that wants prompt text needs
+    an app registration with a certificate or secret. The admin needs rights to
+    create apps and to grant Graph application permissions (for example Global
+    Administrator, or Privileged Role Administrator with Application
+    Administrator).
+.PARAMETER AppName
+    Display name of the app used by -CreateApp. Defaults to
+    'CIAOPS-AIPromptReport-ReadOnly'.
+.PARAMETER CertificateOutputPath
+    Where -CreateApp writes the private-key .pfx (a matching .cer public file is
+    written beside it). Defaults to '<AppName>.pfx' next to this script. Existing
+    files are never overwritten.
+.PARAMETER UseDeviceCode
+    Use device-code sign-in for -CreateApp (for machines without a browser).
+.PARAMETER IncludePurviewAudit
+    Also run the Purview audit search (accessed files, sensitivity labels,
+    jailbreak/XPIA flags, non-Copilot AI apps, Copilot Studio agents). Submitted
+    first and collected last so it overlaps with prompt retrieval. Implied by
+    -AuditQueryId, -KeywordFilter, -ForceNewAuditQuery, and by delegated sessions
+    (which cannot read prompt text). Cannot be combined with -SkipPurviewAudit.
+.PARAMETER AllUsers
+    Query every enabled member user instead of only Copilot-licensed users.
+.PARAMETER ThrottleLimit
+    Maximum parallel Graph requests (1-30, default 8). Microsoft allows 30 rps
+    per app per tenant for getAllEnterpriseInteractions; keep this at 8-12.
+    Ignored (serial) on Windows PowerShell 5.1.
+.PARAMETER ChunkDays
+    Size in days of each parallel date slice. 0 (default) = automatic: only
+    slices the window when there are fewer users than parallel workers. Use a
+    large value (e.g. 180) to disable slicing.
 .PARAMETER SkipPurviewAudit
     Skips the Microsoft Purview audit log query and queries Graph AI Interaction
     History only.
@@ -92,15 +176,29 @@
     Maximum time in seconds to wait for a Purview audit query to complete.
     Defaults to 1800 (30 minutes). Specify 0 to wait without a timeout.
 .PARAMETER NoLaunch
-    Saves the HTML and JSON reports without launching the default browser.
+    Saves the reports without launching the default browser.
 .PARAMETER PassThru
-    Emits a structured summary object with report paths, counts, and warnings.
+    Emits a structured summary object with report paths (including the prompts
+    CSV and text files), counts, and warnings.
+.EXAMPLE
+    .\ai-prompt-report.ps1 -CreateApp -WhatIf
+    Previews what -CreateApp would do. No sign-in, nothing is created.
+.EXAMPLE
+    .\ai-prompt-report.ps1 -CreateApp -AppName 'Contoso-AIPromptReport' -UseDeviceCode
+    Signs in as an admin with a device code, creates the app, certificate and
+    permissions, then prints the exact command line to run the report.
 .EXAMPLE
     .\ai-prompt-report.ps1 -Days 7
-    Connects interactively to Microsoft Graph, queries Purview AI audit logs for
-    the past 7 days, writes JSON and HTML reports, and opens the HTML summary.
+    Connects interactively to Microsoft Graph and queries the past 7 days.
+    Verbatim prompt text needs an app-only session (see -CreateApp); a delegated
+    sign-in falls back to Purview audit metadata. Writes JSON, HTML, a
+    prompts-only CSV and a plain-text prompt file, and opens the HTML summary.
 .EXAMPLE
-    .\ai-prompt-report.ps1 -Days 14 -TenantId contoso.onmicrosoft.com -ClientId 11111111-2222-3333-4444-555555555555 -CertificateThumbprint 0123456789ABCDEF0123456789ABCDEF01234567 -IncludeResponses
+    .\ai-prompt-report.ps1 -Days 7 -NoLaunch -NoPromptExport
+    Writes only the HTML and JSON reports (no prompts CSV or text file) and
+    does not open a browser.
+.EXAMPLE
+    .\ai-prompt-report.ps1 -Days 14 -IncludePurviewAudit -TenantId contoso.onmicrosoft.com -ClientId 11111111-2222-3333-4444-555555555555 -CertificateThumbprint 0123456789ABCDEF0123456789ABCDEF01234567 -IncludeResponses
     Connects using app-only certificate authentication to retrieve both Purview
     AI compliance metadata and verbatim user prompts + AI responses across the tenant.
 .EXAMPLE
@@ -115,7 +213,12 @@
 .NOTES
     CIAOPS - Provided as is, without warranty.
     Source - https://github.com/directorcia/Office365/blob/master/ai-prompt-report.ps1
-    Windows PowerShell 5.1 or PowerShell 7+. Requires Microsoft.Graph.Authentication.
+    PowerShell 7+ recommended (parallel retrieval); Windows PowerShell 5.1 works
+    serially. Requires Microsoft.Graph.Authentication.
+    Prompt text needs the AiEnterpriseInteraction.Read.All APPLICATION permission
+    (delegated is not supported by this API) and a Microsoft 365 Copilot licence
+    on each queried user. Copilot Studio agent conversations are not returned by
+    this API; use -IncludePurviewAudit for their metadata.
 #>
 
 #requires -Version 5.1
@@ -181,7 +284,17 @@ param(
 
     [switch]$SkipPurviewAudit,
 
+    [switch]$IncludePurviewAudit,
+
     [switch]$SkipInteractionHistory,
+
+    [switch]$AllUsers,
+
+    [ValidateRange(1, 30)]
+    [int]$ThrottleLimit = 8,
+
+    [ValidateRange(0, 180)]
+    [int]$ChunkDays = 0,
 
     [ValidateRange(1, 10000)]
     [int]$MaxUsers = 500,
@@ -192,12 +305,24 @@ param(
     [ValidateRange(0, 86400)]
     [int]$QueryTimeoutSeconds = 1800,
 
+    [switch]$CreateApp,
+
+    [ValidatePattern('\S')]
+    [string]$AppName = 'CIAOPS-AIPromptReport-ReadOnly',
+
+    [ValidatePattern('\S')]
+    [string]$CertificateOutputPath,
+
+    [switch]$UseDeviceCode,
+
     [switch]$NoLaunch,
+
+    [switch]$NoPromptExport,
 
     [switch]$PassThru
 )
 
-$script:AiPromptReportVersion = '1.1.0'
+$script:AiPromptReportVersion = '1.3.0'
 $script:PurviewAiOperations = @(
     'CopilotInteraction',
     'ConnectedAIAppInteraction',
@@ -588,8 +713,9 @@ function Invoke-GraphRequestWithRetry {
                 -ErrorText $combinedError `
                 -DefaultSeconds $defaultBackoff
 
-            Write-PromptWarning -Indent 6 -Message "Microsoft Graph throttled or returned a transient error; retrying in $retrySeconds seconds (attempt $attempt of $MaxAttempts)."
-            Invoke-ReportWait -Seconds $retrySeconds
+            Write-PromptNote -Indent 6 -Message "Graph asked us to slow down; waiting $retrySeconds s, then retrying (attempt $attempt of $MaxAttempts)."
+            # Jitter stops parallel workers retrying in lock-step after a shared 429.
+            Invoke-ReportWait -Seconds $retrySeconds -Milliseconds (Get-Random -Minimum 0 -Maximum 750)
         }
     }
 }
@@ -599,7 +725,9 @@ function Get-GraphCollection {
     param(
         [Parameter(Mandatory)][string]$Uri,
         [ValidatePattern('\S')]
-        [string]$AllowedHost = 'graph.microsoft.com'
+        [string]$AllowedHost = 'graph.microsoft.com',
+        [ValidateRange(1, 10)]
+        [int]$MaxAttempts = 4
     )
 
     $visitedUris = [System.Collections.Generic.HashSet[string]]::new(
@@ -613,7 +741,7 @@ function Get-GraphCollection {
 
         Assert-SafeGraphUri -Uri $Uri -AllowedHost $AllowedHost
 
-        $response = Invoke-GraphRequestWithRetry -Uri $Uri -Method 'GET' -AllowedHost $AllowedHost
+        $response = Invoke-GraphRequestWithRetry -Uri $Uri -Method 'GET' -AllowedHost $AllowedHost -MaxAttempts $MaxAttempts
         $hasValue = ($null -ne $response) -and (
             ($response -is [System.Collections.IDictionary] -and $response.Contains('value')) -or
             ($null -ne $response.PSObject.Properties['value'])
@@ -1104,6 +1232,7 @@ function Invoke-PurviewAiAuditQuery {
         [AllowNull()][string]$Keyword,
         [AllowNull()][string]$ExistingQueryId,
         [switch]$CreateNewQuery,
+        [switch]$SubmitOnly,
         [int]$PollSeconds = 5,
         [int]$TimeoutSeconds = 1800,
         [AllowNull()][System.Collections.Generic.List[string]]$WarningList
@@ -1173,6 +1302,13 @@ function Invoke-PurviewAiAuditQuery {
                 throw 'Microsoft Purview audit query submission did not return a query ID.'
             }
             Write-PromptField -Indent 4 -Label 'Purview query ID' -Value $queryId
+        }
+    }
+
+    if ($SubmitOnly) {
+        return [pscustomobject]@{
+            QueryId = $queryId
+            Status  = [string](Get-SafePropertyValue -InputObject $queryObj -Name 'status')
         }
     }
 
@@ -2617,6 +2753,851 @@ filterPrompts();
 }
 
 # Main orchestrator for Purview AI audit + Graph Interaction History collection and HTML/JSON report export.
+# ---------------------------------------------------------------------------
+# Console presentation helpers (consistent headers, status lines and notices)
+# ---------------------------------------------------------------------------
+
+# Prints a section header such as "[2/4] Retrieve prompts" followed by a thin rule.
+function Write-PromptHeader {
+    param(
+        [Parameter(Mandatory)][string]$Title,
+        [string]$Step
+    )
+    Clear-PromptInlineStatus
+    $text = if ($Step) { "[$Step] $Title" } else { $Title }
+    Write-PromptConsole ''
+    Write-PromptConsole "  $text" -Color Cyan
+    Write-PromptConsole ("  " + ('-' * [Math]::Min(66, [Math]::Max(20, $text.Length + 2)))) -Color DarkCyan
+}
+
+# Prints a green success line.
+function Write-PromptOk {
+    param([Parameter(Mandatory)][string]$Message, [int]$Indent = 4)
+    Clear-PromptInlineStatus
+    Write-PromptConsole ("{0}[OK] {1}" -f (' ' * $Indent), $Message) -Color Green
+}
+
+# Prints a red error line.
+function Write-PromptError {
+    param([Parameter(Mandatory)][string]$Message, [int]$Indent = 4)
+    Clear-PromptInlineStatus
+    Write-PromptConsole ("{0}[X] {1}" -f (' ' * $Indent), $Message) -Color Red
+}
+
+# Prints a dim informational line (hints, secondary detail).
+function Write-PromptNote {
+    param([Parameter(Mandatory)][string]$Message, [int]$Indent = 4)
+    Clear-PromptInlineStatus
+    Write-PromptConsole ("{0}{1}" -f (' ' * $Indent), $Message) -Color DarkGray
+}
+
+# Prints a framed banner (title and optional subtitle).
+function Write-PromptBanner {
+    param([Parameter(Mandatory)][string]$Title, [string]$Subtitle, [System.ConsoleColor]$Color = [System.ConsoleColor]::Cyan)
+    $rule = '  ' + ('=' * 66)
+    Write-PromptConsole ''
+    Write-PromptConsole $rule -Color $Color
+    Write-PromptConsole "   $Title" -Color $Color
+    Write-PromptConsole $rule -Color $Color
+    if ($Subtitle) { Write-PromptConsole "   $Subtitle" -Color Gray }
+}
+
+# Formats a UTC timestamp as local time (with offset) plus UTC, e.g. "2026-12-02 09:31 +11:00 (2026-12-01 22:31 UTC)".
+function Format-PromptWindowTime {
+    param([Parameter(Mandatory)][datetime]$Utc)
+    $local = $Utc.ToLocalTime()
+    return '{0} {1} ({2} UTC)' -f $local.ToString('yyyy-MM-dd HH:mm'), $local.ToString('zzz'), $Utc.ToString('yyyy-MM-dd HH:mm')
+}
+
+# Shows a clear, numbered "what is missing / why / how to fix" notice when prompt text cannot be read.
+# Returns the Australia/Sydney time zone (IANA name on Linux / PowerShell 7; Windows Id on Windows PowerShell 5.1).
+function Get-PromptReportSydneyTimeZone {
+    if ($null -ne $script:PromptReportSydneyTimeZone) {
+        return $script:PromptReportSydneyTimeZone
+    }
+    $errors = [System.Collections.Generic.List[string]]::new()
+    foreach ($id in @('Australia/Sydney', 'AUS Eastern Standard Time')) {
+        try {
+            $script:PromptReportSydneyTimeZone = [TimeZoneInfo]::FindSystemTimeZoneById($id)
+            return $script:PromptReportSydneyTimeZone
+        }
+        catch {
+            $errors.Add("${id}: $($_.Exception.Message)")
+        }
+    }
+    throw "Cannot resolve the Australia/Sydney time zone on this computer. Tried: $($errors -join '; ')."
+}
+
+# Converts a UTC ISO timestamp into Sydney-local and UTC display strings used in the prompt exports.
+function ConvertTo-PromptExportTime {
+    param([string]$UtcIso)
+
+    $blank = [pscustomobject]@{
+        Sydney  = ''
+        Utc     = ''
+        SortUtc = [datetime]::MinValue
+    }
+    if ([string]::IsNullOrWhiteSpace($UtcIso)) {
+        return $blank
+    }
+
+    [DateTimeOffset]$dto = [DateTimeOffset]::MinValue
+    $styles = [System.Globalization.DateTimeStyles]::AssumeUniversal -bor [System.Globalization.DateTimeStyles]::AdjustToUniversal
+    if (-not [DateTimeOffset]::TryParse($UtcIso.Trim(), [System.Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$dto)) {
+        return [pscustomobject]@{
+            Sydney  = ''
+            Utc     = $UtcIso.Trim()
+            SortUtc = [datetime]::MinValue
+        }
+    }
+
+    $utc = $dto.ToUniversalTime()
+    $local = [TimeZoneInfo]::ConvertTime($utc, (Get-PromptReportSydneyTimeZone))
+    $sydney = '{0} {1}' -f $local.ToString('yyyy-MM-dd HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture), $local.ToString('zzz')
+    $utcText = $utc.ToString('yyyy-MM-dd HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture) + ' UTC'
+    return [pscustomobject]@{
+        Sydney  = $sydney
+        Utc     = $utcText
+        SortUtc = $utc.UtcDateTime
+    }
+}
+
+# Prefixes a leading Excel formula character so the cell is treated as text. Does not otherwise change the value.
+function Protect-CsvFormulaValue {
+    param([AllowNull()][string]$Value)
+    if ([string]::IsNullOrEmpty($Value)) {
+        return [string]$Value
+    }
+    $first = $Value[0]
+    if ($first -eq '=' -or $first -eq '+' -or $first -eq '-' -or $first -eq '@') {
+        return "'" + $Value
+    }
+    return $Value
+}
+
+# Returns an RFC 4180 quoted CSV field (embedded quotes are doubled). The value is not flattened or trimmed.
+function ConvertTo-QuotedCsvField {
+    param([AllowNull()][string]$Value)
+    $text = if ($null -eq $Value) { '' } else { [string]$Value }
+    return '"' + $text.Replace('"', '""') + '"'
+}
+
+# Writes the prompts-only CSV and plain-text files. Returns the number of user prompts written.
+function Export-AiPromptTextFiles {
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][AllowNull()][object[]]$Prompts,
+        [Parameter(Mandatory)][string]$CsvPath,
+        [Parameter(Mandatory)][string]$TxtPath
+    )
+
+    $rows = [System.Collections.Generic.List[object]]::new()
+    foreach ($p in @($Prompts)) {
+        if ($null -eq $p) { continue }
+        $available = if ($null -ne $p.PSObject.Properties['promptTextAvailable']) {
+            [bool]$p.promptTextAvailable
+        }
+        else {
+            -not [string]::IsNullOrWhiteSpace([string]$p.promptText)
+        }
+        if (-not $available) { continue }
+
+        $when = ConvertTo-PromptExportTime -UtcIso ([string]$p.timestampUtc)
+        $app = [string]$p.appHostFriendly
+        if ([string]::IsNullOrWhiteSpace($app)) { $app = [string]$p.appHost }
+        if ([string]::IsNullOrWhiteSpace($app)) { $app = [string]$p.workload }
+
+        $rows.Add([pscustomobject]@{
+                SortUtc     = $when.SortUtc
+                DateTime    = $when.Sydney
+                DateTimeUtc = $when.Utc
+                User        = [string]$p.userPrincipalName
+                DisplayName = [string]$p.userDisplayName
+                AppHost     = $app
+                Prompt      = [string]$p.promptText
+            })
+    }
+
+    $ordered = @($rows | Sort-Object SortUtc, User)
+    $utf8Bom = [System.Text.UTF8Encoding]::new($true)
+    $crlf = "`r`n"
+
+    $csv = [System.Text.StringBuilder]::new()
+    $headers = @('DateTime', 'DateTimeUtc', 'User', 'DisplayName', 'App/Host', 'Prompt')
+    [void]$csv.Append((($headers | ForEach-Object { ConvertTo-QuotedCsvField $_ }) -join ','))
+    foreach ($r in $ordered) {
+        $fields = @(
+            (ConvertTo-QuotedCsvField -Value $r.DateTime),
+            (ConvertTo-QuotedCsvField -Value $r.DateTimeUtc),
+            (ConvertTo-QuotedCsvField -Value (Protect-CsvFormulaValue -Value $r.User)),
+            (ConvertTo-QuotedCsvField -Value (Protect-CsvFormulaValue -Value $r.DisplayName)),
+            (ConvertTo-QuotedCsvField -Value (Protect-CsvFormulaValue -Value $r.AppHost)),
+            (ConvertTo-QuotedCsvField -Value (Protect-CsvFormulaValue -Value $r.Prompt))
+        )
+        [void]$csv.Append($crlf)
+        [void]$csv.Append(($fields -join ','))
+    }
+    [void]$csv.Append($crlf)
+    [System.IO.File]::WriteAllText($CsvPath, $csv.ToString(), $utf8Bom)
+
+    $txt = [System.Text.StringBuilder]::new()
+    $separator = ('-' * 72)
+    $blockIndex = 0
+    foreach ($r in $ordered) {
+        if ($blockIndex -gt 0) { [void]$txt.Append($crlf) }
+        $blockIndex++
+        [void]$txt.Append(('{0} | {1} | {2}' -f $r.DateTime, $r.User, $r.AppHost))
+        [void]$txt.Append($crlf)
+        [void]$txt.Append([string]$r.Prompt)
+        [void]$txt.Append($crlf)
+        [void]$txt.Append($crlf)
+        [void]$txt.Append($separator)
+        [void]$txt.Append($crlf)
+    }
+    [System.IO.File]::WriteAllText($TxtPath, $txt.ToString(), $utf8Bom)
+
+    return $ordered.Count
+}
+
+function Write-PromptAppPermissionNotice {
+    param(
+        [Parameter(Mandatory)][ValidateSet('NoApp', 'Delegated', 'MissingRole', 'Forbidden')][string]$Reason,
+        [string]$TenantId,
+        [string]$ClientId,
+        [AllowNull()][System.Collections.Generic.List[string]]$WarningList
+    )
+
+    $missing = switch ($Reason) {
+        'NoApp'       { 'No app / certificate supplied - would sign in as a user.' }
+        'Delegated'   { 'This is a signed-in user (delegated) session.' }
+        'MissingRole' { 'The app has no AiEnterpriseInteraction.Read.All permission.' }
+        'Forbidden'   { 'Graph refused access (403, not a licence error).' }
+    }
+    if ($null -ne $WarningList) {
+        $summary = "Prompt text unavailable: $missing"
+        if (-not $WarningList.Contains($summary)) { $WarningList.Add($summary) }
+    }
+
+    $rule = '  ' + ('-' * 66)
+    Write-PromptConsole ''
+    Write-PromptConsole $rule -Color Yellow
+    Write-PromptConsole '  [!] ACTION NEEDED - prompt text cannot be read with this sign-in' -Color Yellow
+    Write-PromptConsole $rule -Color Yellow
+    Write-PromptField -Indent 4 -Label 'What is missing' -Value $missing -Color Yellow
+    if (-not [string]::IsNullOrWhiteSpace($ClientId)) { Write-PromptField -Indent 4 -Label 'App (client) ID' -Value $ClientId }
+    if (-not [string]::IsNullOrWhiteSpace($TenantId)) { Write-PromptField -Indent 4 -Label 'Tenant ID' -Value $TenantId }
+    Write-PromptField -Indent 4 -Label 'Why' -Value 'Microsoft only offers AiEnterpriseInteraction.Read.All as an APPLICATION'
+    Write-PromptConsole '                               permission. Signed-in (delegated) access is not supported for' -Color Gray
+    Write-PromptConsole '                               this API, so an app registration with a certificate is needed.' -Color Gray
+    Write-PromptConsole ''
+    Write-PromptConsole '    How to fix (choose one):' -Color White
+    Write-PromptConsole '      1. Let this script create the app for you (one-off, needs an admin sign-in):' -Color Gray
+    Write-PromptConsole '           .\ai-prompt-report.ps1 -CreateApp -WhatIf    # preview only' -Color Cyan
+    Write-PromptConsole '           .\ai-prompt-report.ps1 -CreateApp            # create it' -Color Cyan
+    Write-PromptConsole '      2. Or add the permission to an app you already have (Entra admin center):' -Color Gray
+    Write-PromptConsole '           App registrations > your app > API permissions > Add a permission >' -Color Gray
+    Write-PromptConsole '           Microsoft Graph > Application permissions > AiEnterpriseInteraction.Read.All' -Color Gray
+    Write-PromptConsole '           > Grant admin consent for the tenant' -Color Gray
+    if (-not [string]::IsNullOrWhiteSpace($ClientId)) {
+        Write-PromptConsole "           https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationMenuBlade/~/CallAnAPI/appId/$ClientId" -Color Cyan
+    }
+    Write-PromptConsole '      3. Then run the report with that app:' -Color Gray
+    Write-PromptConsole '           .\ai-prompt-report.ps1 -TenantId <tenant> -ClientId <app id> `' -Color Cyan
+    Write-PromptConsole '               -CertificatePath <file.pfx> -CertificatePasswordEnvironmentVariable <ENVVAR>' -Color Cyan
+    Write-PromptConsole ''
+    Write-PromptNote 'Also required: a Microsoft 365 Copilot licence on every user you want to report on.'
+    Write-PromptNote 'Continuing without prompt text (Purview audit metadata only, where available).'
+    Write-PromptConsole $rule -Color Yellow
+}
+
+# ---------------------------------------------------------------------------
+# Parallel retrieval helpers (Graph AI Interaction History export)
+# ---------------------------------------------------------------------------
+
+# Fetches every interaction for ONE user and ONE date window. Safe to run inside a ForEach-Object -Parallel runspace.
+function Get-UserInteractionResult {
+    param(
+        [Parameter(Mandatory)][string]$GraphRoot,
+        [Parameter(Mandatory)][string]$AllowedHost,
+        [Parameter(Mandatory)][string]$PathId,
+        [Parameter(Mandatory)][string]$EncodedFilter,
+        [int]$MaxAttempts = 8
+    )
+
+    $uri = "$GraphRoot/v1.0/copilot/users/$([uri]::EscapeDataString($PathId))/interactionHistory/getAllEnterpriseInteractions?`$top=100&`$filter=$EncodedFilter"
+    try {
+        $items = @(Get-GraphCollection -Uri $uri -AllowedHost $AllowedHost -MaxAttempts $MaxAttempts)
+        return [pscustomobject]@{ Items = $items; StatusCode = $null; Error = ''; Unlicensed = $false }
+    }
+    catch {
+        $details = if ($null -ne $_.ErrorDetails) { [string]$_.ErrorDetails.Message } else { '' }
+        $code = Get-GraphErrorStatusCode -ErrorRecord $_
+        # Graph answers HTTP 403 "does not have a valid Copilot license" for unlicensed users, so a 403 alone is NOT a permission problem.
+        $noLicence = ($code -in @(403, 404, 412)) -and (("$($_.Exception.Message) $details") -match 'valid Copilot license|Copilot license|no mailbox|mailbox')
+        return [pscustomobject]@{
+            Items      = @()
+            StatusCode = $code
+            Error      = [string]$_.Exception.Message
+            Unlicensed = [bool]$noLicence
+        }
+    }
+}
+
+# Resolves one UPN / object id to its directory record. Safe inside ForEach-Object -Parallel runspaces.
+function Get-UserDirectoryRecord {
+    param(
+        [Parameter(Mandatory)][string]$GraphRoot,
+        [Parameter(Mandatory)][string]$AllowedHost,
+        [Parameter(Mandatory)][string]$Identity
+    )
+
+    $rid = ''
+    $rupn = $Identity
+    $rdisp = ''
+    if ($Identity -match '^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$') { $rid = $Identity; $rupn = '' }
+    try {
+        $uInfo = Invoke-GraphRequestWithRetry -Uri "$GraphRoot/v1.0/users/$([uri]::EscapeDataString($Identity))?`$select=id,userPrincipalName,displayName" -Method 'GET' -AllowedHost $AllowedHost -MaxAttempts 8
+        $rid = [string](Get-SafePropertyValue -InputObject $uInfo -Name 'id')
+        $rupn = [string](Get-SafePropertyValue -InputObject $uInfo -Name 'userPrincipalName')
+        $rdisp = [string](Get-SafePropertyValue -InputObject $uInfo -Name 'displayName')
+    }
+    catch {
+        Write-Debug "Optional user profile lookup for '$Identity' skipped: $($_.Exception.Message)"
+    }
+    return [pscustomobject]@{ UserId = $rid; UserPrincipalName = $rupn; DisplayName = $rdisp }
+}
+
+# Lists users who hold a Microsoft 365 Copilot licence (one paged /users call) so only users who can have prompts are queried.
+function Get-CopilotLicensedUser {
+    param(
+        [Parameter(Mandatory)][string]$GraphRoot,
+        [Parameter(Mandatory)][string]$AllowedHost,
+        [switch]$AllEnabledUsers,
+        [int]$Cap = 500,
+        [AllowNull()][System.Collections.Generic.List[string]]$WarningList
+    )
+
+    $skuIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $skuNames = [System.Collections.Generic.List[string]]::new()
+    $mode = 'CopilotLicensed'
+
+    if (-not $AllEnabledUsers) {
+        try {
+            foreach ($sku in @(Get-GraphCollection -Uri "$GraphRoot/v1.0/subscribedSkus" -AllowedHost $AllowedHost)) {
+                $part = [string](Get-SafePropertyValue -InputObject $sku -Name 'skuPartNumber')
+                $planHit = $false
+                foreach ($plan in @(Get-SafePropertyValue -InputObject $sku -Name 'servicePlans')) {
+                    if ([string](Get-SafePropertyValue -InputObject $plan -Name 'servicePlanName') -match '^M365_COPILOT|COPILOT_BUSINESS_CHAT') { $planHit = $true; break }
+                }
+                if ($planHit -or $part -match 'COPILOT') {
+                    $id = [string](Get-SafePropertyValue -InputObject $sku -Name 'skuId')
+                    if ($id -and $skuIds.Add($id)) { $skuNames.Add($part) }
+                }
+            }
+        }
+        catch {
+            Write-PromptWarning -Indent 4 -WarningList $WarningList -Message "Could not read tenant licences (/subscribedSkus): $($_.Exception.Message). Querying all enabled member users instead."
+        }
+        if ($skuIds.Count -eq 0) {
+            $mode = 'AllEnabledMembers'
+            if ($null -ne $WarningList) { Write-PromptWarning -Indent 4 -WarningList $WarningList -Message 'No Microsoft 365 Copilot SKU found in the tenant; querying all enabled member users (expect HTTP 403/404/412 for unlicensed users).' }
+        }
+    }
+    else {
+        $mode = 'AllEnabledMembers'
+    }
+
+    $users = [System.Collections.Generic.List[object]]::new()
+    $directoryMap = @{}
+    $usersUri = "$GraphRoot/v1.0/users?`$select=id,userPrincipalName,displayName,accountEnabled,userType,assignedLicenses&`$top=999"
+    foreach ($u in Get-GraphCollection -Uri $usersUri -AllowedHost $AllowedHost) {
+        $include = $false
+        if ($mode -eq 'CopilotLicensed') {
+            foreach ($lic in @(Get-SafePropertyValue -InputObject $u -Name 'assignedLicenses')) {
+                if ($skuIds.Contains([string](Get-SafePropertyValue -InputObject $lic -Name 'skuId'))) { $include = $true; break }
+            }
+        }
+        else {
+            $include = ((Get-SafePropertyValue -InputObject $u -Name 'accountEnabled') -eq $true) -and
+                ([string](Get-SafePropertyValue -InputObject $u -Name 'userType') -ieq 'Member')
+        }
+        if (-not $include) { continue }
+        $rec = [pscustomobject]@{
+            UserId            = [string](Get-SafePropertyValue -InputObject $u -Name 'id')
+            UserPrincipalName = [string](Get-SafePropertyValue -InputObject $u -Name 'userPrincipalName')
+            DisplayName       = [string](Get-SafePropertyValue -InputObject $u -Name 'displayName')
+        }
+        $users.Add($rec)
+        $dir = [pscustomobject]@{ Id = $rec.UserId; UserPrincipalName = $rec.UserPrincipalName; DisplayName = $rec.DisplayName }
+        if ($rec.UserId) { $directoryMap[$rec.UserId.ToLowerInvariant()] = $dir }
+        if ($rec.UserPrincipalName) { $directoryMap[$rec.UserPrincipalName.ToLowerInvariant()] = $dir }
+    }
+
+    $truncated = $false
+    if ($users.Count -gt $Cap) {
+        $truncated = $true
+        Write-PromptWarning -Indent 4 -WarningList $WarningList -Message "Found $($users.Count) eligible users; only the first $Cap are queried (-MaxUsers). Raise -MaxUsers or scope with -UserPrincipalName."
+        $users = [System.Collections.Generic.List[object]]::new(@($users | Select-Object -First $Cap))
+    }
+
+    return [pscustomobject]@{
+        Mode         = $mode
+        SkuNames     = $skuNames.ToArray()
+        Users        = $users
+        DirectoryMap = $directoryMap
+        Truncated    = $truncated
+    }
+}
+
+# Splits the report window into chunks so a few heavy users can still be fetched in parallel.
+function Get-InteractionWindowFilter {
+    param(
+        [Parameter(Mandatory)][datetime]$StartUtc,
+        [Parameter(Mandatory)][datetime]$EndUtc,
+        [Parameter(Mandatory)][int]$UserCount,
+        [int]$Throttle = 8,
+        [int]$ChunkDays = 0
+    )
+
+    $spanDays = ($EndUtc - $StartUtc).TotalDays
+    if ($ChunkDays -le 0) {
+        # Auto: only split when there are fewer users than parallel workers.
+        if ($UserCount -ge $Throttle -or $spanDays -le 2) {
+            $ChunkDays = [int][Math]::Ceiling($spanDays) + 1
+        }
+        else {
+            $targetUnits = [Math]::Max(2, $Throttle * 2)
+            $chunksPerUser = [int][Math]::Ceiling($targetUnits / [Math]::Max(1, $UserCount))
+            $ChunkDays = [Math]::Max(1, [int][Math]::Ceiling($spanDays / $chunksPerUser))
+        }
+    }
+
+    $fmt = 'yyyy-MM-ddTHH:mm:ssZ'
+    $ci = [System.Globalization.CultureInfo]::InvariantCulture
+    $filters = [System.Collections.Generic.List[string]]::new()
+    $cursor = $StartUtc
+    $first = $true
+    while ($cursor -lt $EndUtc) {
+        $to = if ($cursor.AddDays($ChunkDays) -lt $EndUtc) { $cursor.AddDays($ChunkDays) } else { $EndUtc }
+        # Later chunks start 1s early (the API filter is strictly gt/lt); duplicates are removed by id afterwards.
+        $from = if ($first) { $cursor } else { $cursor.AddSeconds(-1) }
+        $clause = "createdDateTime gt $($from.ToString($fmt, $ci)) and createdDateTime lt $($to.ToString($fmt, $ci))"
+        $filters.Add([uri]::EscapeDataString($clause))
+        $cursor = $to
+        $first = $false
+    }
+    return [pscustomobject]@{ ChunkDays = $ChunkDays; EncodedFilters = $filters.ToArray() }
+}
+
+# Builds the source text of every helper a ForEach-Object -Parallel runspace needs (runspaces do not inherit script functions).
+function Get-ParallelWorkerPrelude {
+    $fnNames = 'Get-SafePropertyValue', 'Assert-SafeGraphUri', 'Get-GraphErrorStatusCode', 'Get-GraphRetryDelay',
+        'Invoke-ReportWait', 'Invoke-GraphRequestWithRetry', 'Get-GraphCollection', 'Get-UserInteractionResult', 'Get-UserDirectoryRecord'
+    return (($fnNames | ForEach-Object { "function $_ {`n" + (Get-Command -Name $_ -CommandType Function).Definition + "`n}" }) -join "`n") +
+        "`nfunction Write-PromptWarning { param([string]`$Message,[int]`$Indent,`$WarningList) Write-Verbose `$Message }`nfunction Write-PromptNote { param([string]`$Message,[int]`$Indent) Write-Verbose `$Message }`n"
+}
+
+# Resolves explicit -UserPrincipalName values to directory records (parallel on PowerShell 7+).
+function Resolve-ExplicitUser {
+    param(
+        [Parameter(Mandatory)][string]$GraphRoot,
+        [Parameter(Mandatory)][string]$AllowedHost,
+        [Parameter(Mandatory)][string[]]$Identities,
+        [int]$Throttle = 8
+    )
+
+    if ($PSVersionTable.PSVersion.Major -ge 7 -and $Identities.Count -gt 2 -and $Throttle -gt 1) {
+        $prelude = Get-ParallelWorkerPrelude
+        return @($Identities | ForEach-Object -ThrottleLimit $Throttle -Parallel {
+            . ([scriptblock]::Create($using:prelude))
+            Get-UserDirectoryRecord -GraphRoot $using:GraphRoot -AllowedHost $using:AllowedHost -Identity $_
+        })
+    }
+    return @($Identities | ForEach-Object { Get-UserDirectoryRecord -GraphRoot $GraphRoot -AllowedHost $AllowedHost -Identity $_ })
+}
+
+# Retrieves AI interactions for many users in parallel (PowerShell 7+) or serially (Windows PowerShell 5.1).
+function Get-AiInteractionEntry {
+    param(
+        [Parameter(Mandatory)][string]$GraphRoot,
+        [Parameter(Mandatory)][string]$AllowedHost,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Users,
+        [Parameter(Mandatory)][datetime]$StartUtc,
+        [Parameter(Mandatory)][datetime]$EndUtc,
+        [int]$Throttle = 8,
+        [int]$ChunkDays = 0,
+        [AllowNull()][System.Collections.Generic.List[string]]$WarningList
+    )
+
+    $entries = [System.Collections.Generic.List[object]]::new()
+    $unlicensed = [System.Collections.Generic.List[string]]::new()
+    $failures = 0
+    $succeeded = $false
+    $deniedCode = $null
+
+    $userList = @($Users | Where-Object { $_ })
+    if ($userList.Count -eq 0) {
+        return [pscustomobject]@{ Entries = $entries; Succeeded = $false; DeniedCode = $null; Unlicensed = $unlicensed; Failures = 0; Units = 0; ChunkDays = 0; Parallel = $false }
+    }
+
+    $windows = Get-InteractionWindowFilter -StartUtc $StartUtc -EndUtc $EndUtc -UserCount $userList.Count -Throttle $Throttle -ChunkDays $ChunkDays
+    $units = [System.Collections.Generic.List[object]]::new()
+    foreach ($usr in $userList) {
+        $pathId = if (-not [string]::IsNullOrWhiteSpace([string]$usr.UserId)) { [string]$usr.UserId } else { [string]$usr.UserPrincipalName }
+        if ([string]::IsNullOrWhiteSpace($pathId)) { continue }
+        foreach ($f in $windows.EncodedFilters) {
+            $units.Add([pscustomobject]@{ User = $usr; PathId = $pathId; Filter = $f })
+        }
+    }
+
+    # Canary: probe the first few users serially so a genuinely missing permission fails fast (instead of N times in parallel).
+    # An unlicensed user also returns HTTP 403, so keep probing until a user gives a definitive answer.
+    $results = [System.Collections.Generic.List[object]]::new()
+    $probeCount = [Math]::Min(3, $units.Count)
+    for ($pi = 0; $pi -lt $probeCount; $pi++) {
+        $probeUnit = $units[$pi]
+        $probe = Get-UserInteractionResult -GraphRoot $GraphRoot -AllowedHost $AllowedHost -PathId $probeUnit.PathId -EncodedFilter $probeUnit.Filter
+        if ($probe.StatusCode -in @(401, 403) -and -not $probe.Unlicensed) {
+            return [pscustomobject]@{ Entries = $entries; Succeeded = $false; DeniedCode = [int]$probe.StatusCode; Unlicensed = $unlicensed; Failures = 1; Units = $units.Count; ChunkDays = $windows.ChunkDays; Parallel = $false }
+        }
+        $results.Add([pscustomobject]@{ Unit = $probeUnit; Result = $probe })
+        if ($null -eq $probe.StatusCode -or -not $probe.Unlicensed) { $probeCount = $pi + 1; break }
+    }
+    $probed = $results.Count
+    $remaining = @($units | Select-Object -Skip $probed)
+
+    $useParallel = ($PSVersionTable.PSVersion.Major -ge 7) -and ($Throttle -gt 1) -and ($remaining.Count -gt 1)
+    $total = $units.Count
+    $done = $probed
+    if ($useParallel) {
+        $prelude = Get-ParallelWorkerPrelude
+        $remaining | ForEach-Object -ThrottleLimit $Throttle -Parallel {
+            . ([scriptblock]::Create($using:prelude))
+            $r = Get-UserInteractionResult -GraphRoot $using:GraphRoot -AllowedHost $using:AllowedHost -PathId $_.PathId -EncodedFilter $_.Filter
+            [pscustomobject]@{ Unit = $_; Result = $r }
+        } | ForEach-Object {
+            $results.Add($_)
+            $done++
+            if (($done % 10) -eq 0 -or $done -eq $total) {
+                Write-Progress -Activity 'Retrieving AI interaction history' -Status "$done of $total request unit(s)" -PercentComplete ([int](100 * $done / $total))
+            }
+        }
+        Write-Progress -Activity 'Retrieving AI interaction history' -Completed
+    }
+    else {
+        foreach ($unit in $remaining) {
+            $r = Get-UserInteractionResult -GraphRoot $GraphRoot -AllowedHost $AllowedHost -PathId $unit.PathId -EncodedFilter $unit.Filter
+            $results.Add([pscustomobject]@{ Unit = $unit; Result = $r })
+            $done++
+            if (($done % 10) -eq 0 -or $done -eq $total) {
+                Write-Progress -Activity 'Retrieving AI interaction history' -Status "$done of $total request unit(s)" -PercentComplete ([int](100 * $done / $total))
+            }
+        }
+        Write-Progress -Activity 'Retrieving AI interaction history' -Completed
+    }
+
+    $seen = @{}
+    $unlicensedKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $failedKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($row in $results) {
+        $usr = $row.Unit.User
+        $label = if (-not [string]::IsNullOrWhiteSpace([string]$usr.UserPrincipalName)) { [string]$usr.UserPrincipalName } else { $row.Unit.PathId }
+        $res = $row.Result
+        if ($null -ne $res.StatusCode -or -not [string]::IsNullOrWhiteSpace($res.Error)) {
+            if ($res.StatusCode -in @(401, 403) -and -not $res.Unlicensed) { $deniedCode = [int]$res.StatusCode; continue }
+            if ($res.Unlicensed -or $res.StatusCode -in @(404, 412)) { if ($unlicensedKeys.Add($label)) { $unlicensed.Add($label) }; continue }
+            if ($failedKeys.Add($label)) {
+                $failures++
+                Write-PromptWarning -Indent 6 -WarningList $WarningList -Message "Interaction history lookup incomplete for '$label': $($res.Error)"
+            }
+            continue
+        }
+        $succeeded = $true
+        if (-not $seen.ContainsKey($row.Unit.PathId)) { $seen[$row.Unit.PathId] = [System.Collections.Generic.HashSet[string]]::new() }
+        foreach ($item in $res.Items) {
+            $dedupe = '{0}|{1}|{2}' -f (Get-SafePropertyValue -InputObject $item -Name 'id'), (Get-SafePropertyValue -InputObject $item -Name 'interactionType'), (Get-SafePropertyValue -InputObject $item -Name 'requestId')
+            if (-not $seen[$row.Unit.PathId].Add($dedupe)) { continue }
+            $entries.Add([pscustomobject]@{
+                UserId            = [string]$usr.UserId
+                UserPrincipalName = [string]$usr.UserPrincipalName
+                UserDisplayName   = [string]$usr.DisplayName
+                Interaction       = $item
+            })
+        }
+    }
+
+    return [pscustomobject]@{
+        Entries    = $entries
+        Succeeded  = $succeeded
+        DeniedCode = $deniedCode
+        Unlicensed = $unlicensed
+        Failures   = $failures
+        Units      = $units.Count
+        ChunkDays  = $windows.ChunkDays
+        Parallel   = $useParallel
+    }
+}
+
+# ---------------------------------------------------------------------------
+# -CreateApp : one-off creation of the app registration this report needs
+# ---------------------------------------------------------------------------
+
+# Creates (or reuses) an Entra app registration + service principal, a self-signed certificate, and grants the
+# Microsoft Graph application roles the report uses. Idempotent: existing app/roles/certificate are reused.
+function Invoke-AiPromptReportAppSetup {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingConvertToSecureStringWithPlainText', '')]
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [string]$TargetTenantId,
+        [string]$CertificateFile,
+        [switch]$WithAudit,
+        [switch]$DeviceCode,
+        [string]$GraphEnvironment = 'Global'
+    )
+
+    $graphRoots = @{ Global = 'https://graph.microsoft.com'; USGov = 'https://graph.microsoft.us'; USGovDoD = 'https://dod-graph.microsoft.us' }
+    $graphRoot = $graphRoots[$GraphEnvironment]
+    $graphAppId = '00000003-0000-0000-c000-000000000000'
+    $isWindowsHost = ($PSVersionTable.PSVersion.Major -lt 6) -or ($IsWindows -eq $true)
+    $baseDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).ProviderPath }
+    if ([string]::IsNullOrWhiteSpace($CertificateFile)) { $CertificateFile = Join-Path $baseDir "$Name.pfx" }
+    $CertificateFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CertificateFile)
+    $cerFile = [System.IO.Path]::ChangeExtension($CertificateFile, '.cer')
+
+    # (display name, why it is needed, acceptable alternatives when the first is not offered)
+    $roleSpecs = [System.Collections.Generic.List[object]]::new()
+    $roleSpecs.Add([pscustomobject]@{ Name = 'AiEnterpriseInteraction.Read.All'; Why = 'Read user prompts and AI responses (required)'; Alt = @() })
+    $roleSpecs.Add([pscustomobject]@{ Name = 'User.Read.All'; Why = 'List users and resolve names'; Alt = @() })
+    $roleSpecs.Add([pscustomobject]@{ Name = 'LicenseAssignment.Read.All'; Why = 'Find Copilot-licensed users'; Alt = @('Organization.Read.All') })
+    if ($WithAudit) {
+        $roleSpecs.Add([pscustomobject]@{ Name = 'AuditLogsQuery.Read.All'; Why = 'Purview audit search (-IncludePurviewAudit)'; Alt = @() })
+        $roleSpecs.Add([pscustomobject]@{ Name = 'InformationProtectionPolicy.Read.All'; Why = 'Resolve sensitivity label names (optional)'; Alt = @() })
+    }
+
+    Write-PromptBanner -Title 'CREATE REPORT APP' -Subtitle 'One-off setup of the app registration used by the AI prompt report.'
+    Write-PromptHeader -Title 'What this will do'
+    Write-PromptField -Label 'App name' -Value $Name
+    Write-PromptField -Label 'Sign-in' -Value 'Interactive admin sign-in (Application.ReadWrite.All,'
+    Write-PromptConsole '                               AppRoleAssignment.ReadWrite.All)' -Color Gray
+    Write-PromptField -Label 'Certificate (private)' -Value $CertificateFile
+    Write-PromptField -Label 'Certificate (public)' -Value $cerFile
+    Write-PromptConsole '    Microsoft Graph application permissions to grant:' -Color Gray
+    foreach ($spec in $roleSpecs) {
+        Write-PromptConsole ('      - {0,-38} {1}' -f $spec.Name, $spec.Why) -Color Gray
+    }
+    Write-PromptNote 'Needs an admin who can create apps AND grant Graph application permissions'
+    Write-PromptNote '(for example Global Administrator, or Privileged Role Administrator + Application Administrator).'
+
+    if (-not $PSCmdlet.ShouldProcess("Entra tenant $(if ($TargetTenantId) { $TargetTenantId } else { '(chosen at sign-in)' })", "Sign in as admin, create or reuse app '$Name', create certificate '$CertificateFile', and grant $($roleSpecs.Count) Graph application permission(s)")) {
+        Write-PromptNote 'No sign-in performed and nothing was created (preview / declined).'
+        return
+    }
+
+    if (@('Connect-MgGraph', 'Invoke-MgGraphRequest', 'Get-MgContext', 'Disconnect-MgGraph') | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) }) {
+        throw 'Microsoft.Graph.Authentication is required. Install it with: Install-Module Microsoft.Graph.Authentication -Scope CurrentUser'
+    }
+    if ((Test-Path -LiteralPath $CertificateFile) -and -not (Test-Path -LiteralPath $cerFile)) {
+        throw "Refusing to overwrite existing file '$CertificateFile'. Choose another -CertificateOutputPath."
+    }
+
+    $connectedHere = $false
+    try {
+        Write-PromptHeader -Title 'Sign in as an administrator' -Step '1/5'
+        $connect = @{
+            Scopes      = @('Application.ReadWrite.All', 'AppRoleAssignment.ReadWrite.All')
+            Environment = $GraphEnvironment
+            NoWelcome   = $true
+            ErrorAction = 'Stop'
+        }
+        if ($TargetTenantId) { $connect.TenantId = $TargetTenantId }
+        if ($DeviceCode) { $connect.UseDeviceCode = $true }
+        Connect-MgGraph @connect | Out-Null
+        $connectedHere = $true
+        $ctx = Get-MgContext
+        $tenantId = [string]$ctx.TenantId
+        Write-PromptOk "Signed in as $($ctx.Account)"
+        Write-PromptField -Label 'Tenant ID' -Value $tenantId
+
+        # Discover current state
+        Write-PromptHeader -Title 'Check what already exists' -Step '2/5'
+        $escName = $Name.Replace("'", "''")
+        $found = @((Invoke-MgGraphRequest -Method GET -Uri "$graphRoot/v1.0/applications?`$filter=displayName eq '$escName'&`$select=id,appId,displayName,keyCredentials,requiredResourceAccess" -OutputType PSObject).value)
+        if ($found.Count -gt 1) { throw "More than one app named '$Name' exists in this tenant. Delete or rename the extras, or use -AppName." }
+        $app = if ($found.Count -eq 1) { $found[0] } else { $null }
+
+        $graphSp = Invoke-MgGraphRequest -Method GET -Uri "$graphRoot/v1.0/servicePrincipals(appId='$graphAppId')?`$select=id,appRoles" -OutputType PSObject
+        $resolvedRoles = [System.Collections.Generic.List[object]]::new()
+        foreach ($spec in $roleSpecs) {
+            $candidates = @($spec.Name) + @($spec.Alt)
+            $pick = $null
+            foreach ($cand in $candidates) {
+                $pick = @($graphSp.appRoles | Where-Object { $_.value -eq $cand -and $_.isEnabled -and ($_.allowedMemberTypes -contains 'Application') }) | Select-Object -First 1
+                if ($pick) { break }
+            }
+            if (-not $pick) {
+                if ($spec.Name -eq 'AiEnterpriseInteraction.Read.All') { throw 'This tenant does not offer AiEnterpriseInteraction.Read.All as a Graph application role.' }
+                Write-PromptWarning -Message "Graph role '$($spec.Name)' is not available in this tenant; skipping."
+                continue
+            }
+            $resolvedRoles.Add([pscustomobject]@{ Value = [string]$pick.value; Id = [string]$pick.id; Why = $spec.Why })
+        }
+
+        $sp = $null
+        $existingAssignments = @()
+        if ($app) {
+            $spList = @((Invoke-MgGraphRequest -Method GET -Uri "$graphRoot/v1.0/servicePrincipals?`$filter=appId eq '$($app.appId)'&`$select=id,appId" -OutputType PSObject).value)
+            if ($spList.Count -gt 0) {
+                $sp = $spList[0]
+                $existingAssignments = @((Invoke-MgGraphRequest -Method GET -Uri "$graphRoot/v1.0/servicePrincipals/$($sp.id)/appRoleAssignments?`$top=100" -OutputType PSObject).value)
+            }
+        }
+        $missingRoles = @($resolvedRoles | Where-Object { $rid = $_.Id; -not ($existingAssignments | Where-Object { $_.appRoleId -eq $rid -and $_.resourceId -eq $graphSp.id }) })
+
+        $reuseCert = $false
+        $cert = $null
+        if ((Test-Path -LiteralPath $cerFile) -and $app) {
+            $local = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($cerFile)
+            $registered = @($app.keyCredentials | Where-Object {
+                    $_.customKeyIdentifier -and ([System.BitConverter]::ToString([Convert]::FromBase64String([string]$_.customKeyIdentifier)).Replace('-', '') -eq $local.Thumbprint)
+                })
+            if ($registered.Count -gt 0) { $reuseCert = $true; $cert = $local }
+        }
+
+        Write-PromptField -Label 'App registration' -Value $(if ($app) { "exists ($($app.appId)) - will be reused" } else { 'not found - will be created' })
+        Write-PromptField -Label 'Service principal' -Value $(if ($sp) { 'exists' } else { 'will be created' })
+        Write-PromptField -Label 'Certificate' -Value $(if ($reuseCert) { "already registered ($($cert.Thumbprint)) - will be reused" } else { 'new self-signed certificate (2 years) will be created and uploaded' })
+        Write-PromptField -Label 'Permissions to grant' -Value $(if ($missingRoles.Count -gt 0) { ($missingRoles | ForEach-Object { $_.Value }) -join ', ' } else { 'none - all already granted' })
+        if (-not $app -or -not $sp -or -not $reuseCert -or $missingRoles.Count -gt 0) {
+            if ($ConfirmPreference -ne 'None') {
+                Write-PromptConsole ''
+                $answer = Read-Host '    Type YES to make these changes in the tenant (anything else cancels)'
+                if ($answer -cne 'YES') { Write-PromptNote 'Cancelled. Nothing was changed.'; return }
+            }
+        }
+
+        # Create or reuse the app
+        Write-PromptHeader -Title 'Create the app registration' -Step '3/5'
+        if (-not $app) {
+            $app = Invoke-MgGraphRequest -Method POST -Uri "$graphRoot/v1.0/applications" -Body (@{ displayName = $Name; signInAudience = 'AzureADMyOrg' } | ConvertTo-Json) -ContentType 'application/json' -OutputType PSObject
+            Write-PromptOk "Created app registration '$Name' ($($app.appId))"
+        }
+        else {
+            Write-PromptOk "Reusing app registration '$Name' ($($app.appId))"
+        }
+        if (-not $sp) {
+            for ($try = 1; $try -le 6 -and -not $sp; $try++) {
+                try {
+                    $sp = Invoke-MgGraphRequest -Method POST -Uri "$graphRoot/v1.0/servicePrincipals" -Body (@{ appId = $app.appId } | ConvertTo-Json) -ContentType 'application/json' -OutputType PSObject
+                }
+                catch {
+                    if ($try -eq 6) { throw }
+                    Start-Sleep -Seconds 4   # new app registrations can take a few seconds to replicate
+                }
+            }
+            Write-PromptOk 'Created service principal (enterprise application)'
+        }
+        else {
+            Write-PromptOk 'Service principal already present'
+        }
+
+        # Certificate
+        Write-PromptHeader -Title 'Certificate' -Step '4/5'
+        if (-not $reuseCert) {
+            if (Test-Path -LiteralPath $CertificateFile) { throw "Refusing to overwrite existing file '$CertificateFile'. Choose another -CertificateOutputPath." }
+            $pw1 = Read-Host '    Choose a password for the certificate (.pfx) file' -AsSecureString
+            $pw2 = Read-Host '    Re-enter the password to confirm' -AsSecureString
+            $b1 = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($pw1)
+            $b2 = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($pw2)
+            try {
+                $plain1 = [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($b1)
+                $plain2 = [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($b2)
+                if ($plain1 -cne $plain2) { throw 'The two passwords did not match. Nothing was written; run -CreateApp again to retry.' }
+                if ($plain1.Length -lt 8) { throw 'Use a password of at least 8 characters.' }
+                $rsa = [System.Security.Cryptography.RSA]::Create(2048)
+                $req = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new("CN=$Name", $rsa, [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+                $req.CertificateExtensions.Add([System.Security.Cryptography.X509Certificates.X509KeyUsageExtension]::new([System.Security.Cryptography.X509Certificates.X509KeyUsageFlags]::DigitalSignature, $false))
+                $cert = $req.CreateSelfSigned([DateTimeOffset]::UtcNow.AddMinutes(-5), [DateTimeOffset]::UtcNow.AddYears(2))
+                [System.IO.File]::WriteAllBytes($CertificateFile, $cert.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Pfx, $plain1))
+                [System.IO.File]::WriteAllBytes($cerFile, $cert.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))
+            }
+            finally {
+                if ($b1 -ne [IntPtr]::Zero) { [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b1) }
+                if ($b2 -ne [IntPtr]::Zero) { [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b2) }
+                $plain1 = $null; $plain2 = $null
+            }
+            if (-not $isWindowsHost -and (Get-Command chmod -ErrorAction SilentlyContinue)) { & chmod 600 $CertificateFile }
+            Write-PromptOk "Created certificate $($cert.Thumbprint)"
+            Write-PromptField -Label 'Private key file' -Value $CertificateFile
+            Write-PromptNote 'Keep the .pfx and its password safe. They are the app''s credentials and are never stored by this script.'
+
+            # Upload public key (keep any keys the app already has)
+            $keys = [System.Collections.Generic.List[object]]::new()
+            foreach ($k in @($app.keyCredentials)) {
+                if ($null -eq $k) { continue }
+                $keys.Add(@{ keyId = $k.keyId; type = $k.type; usage = $k.usage; displayName = $k.displayName; startDateTime = $k.startDateTime; endDateTime = $k.endDateTime })
+            }
+            $keys.Add(@{
+                    type          = 'AsymmetricX509Cert'
+                    usage         = 'Verify'
+                    displayName   = "$Name $($cert.NotBefore.ToString('yyyy-MM-dd'))"
+                    key           = [Convert]::ToBase64String($cert.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))
+                    startDateTime = $cert.NotBefore.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+                    endDateTime   = $cert.NotAfter.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+                })
+            try {
+                Invoke-MgGraphRequest -Method PATCH -Uri "$graphRoot/v1.0/applications/$($app.id)" -Body (@{ keyCredentials = $keys.ToArray() } | ConvertTo-Json -Depth 6) -ContentType 'application/json' | Out-Null
+                Write-PromptOk 'Uploaded the public certificate to the app'
+            }
+            catch {
+                Write-PromptWarning -Message "Could not upload the certificate automatically: $($_.Exception.Message)"
+                Write-PromptNote "Upload '$cerFile' manually: Entra admin center > App registrations > $Name > Certificates & secrets > Certificates > Upload certificate."
+            }
+        }
+        else {
+            Write-PromptOk "Certificate $($cert.Thumbprint) is already registered on the app"
+        }
+
+        # Permissions
+        Write-PromptHeader -Title 'Grant permissions (admin consent)' -Step '5/5'
+        $graphAccess = @($app.requiredResourceAccess | Where-Object { $_.resourceAppId -eq $graphAppId } | Select-Object -First 1)
+        $declared = [System.Collections.Generic.List[object]]::new()
+        if ($graphAccess.Count -gt 0 -and $graphAccess[0]) { foreach ($ra in @($graphAccess[0].resourceAccess)) { $declared.Add(@{ id = $ra.id; type = $ra.type }) } }
+        foreach ($r in $resolvedRoles) {
+            if (-not ($declared | Where-Object { $_.id -eq $r.Id })) { $declared.Add(@{ id = $r.Id; type = 'Role' }) }
+        }
+        $others = @($app.requiredResourceAccess | Where-Object { $_.resourceAppId -ne $graphAppId } | ForEach-Object { @{ resourceAppId = $_.resourceAppId; resourceAccess = @($_.resourceAccess | ForEach-Object { @{ id = $_.id; type = $_.type } }) } })
+        $rra = @($others) + @(@{ resourceAppId = $graphAppId; resourceAccess = $declared.ToArray() })
+        Invoke-MgGraphRequest -Method PATCH -Uri "$graphRoot/v1.0/applications/$($app.id)" -Body (@{ requiredResourceAccess = $rra } | ConvertTo-Json -Depth 8) -ContentType 'application/json' | Out-Null
+
+        foreach ($r in $resolvedRoles) {
+            if ($existingAssignments | Where-Object { $_.appRoleId -eq $r.Id -and $_.resourceId -eq $graphSp.id }) {
+                Write-PromptOk "$($r.Value) - already granted"
+                continue
+            }
+            Invoke-MgGraphRequest -Method POST -Uri "$graphRoot/v1.0/servicePrincipals/$($sp.id)/appRoleAssignments" -Body (@{ principalId = $sp.id; resourceId = $graphSp.id; appRoleId = $r.Id } | ConvertTo-Json) -ContentType 'application/json' | Out-Null
+            Write-PromptOk "$($r.Value) - granted"
+        }
+
+        Write-PromptBanner -Title 'APP READY' -Color Green
+        Write-PromptField -Label 'App name' -Value $Name -Color Green
+        Write-PromptField -Label 'Application (client) ID' -Value $app.appId -Color Green
+        Write-PromptField -Label 'Tenant ID' -Value $tenantId -Color Green
+        Write-PromptField -Label 'Certificate thumbprint' -Value $cert.Thumbprint -Color Green
+        Write-PromptField -Label 'Certificate file' -Value $CertificateFile -Color Green
+        Write-PromptConsole ''
+        Write-PromptConsole '    Run the report with:' -Color White
+        Write-PromptConsole "      `$env:AIPROMPT_PFX_PASSWORD = '<the certificate password you chose>'" -Color Cyan
+        Write-PromptConsole "      .\ai-prompt-report.ps1 -TenantId $tenantId -ClientId $($app.appId) ``" -Color Cyan
+        Write-PromptConsole "          -CertificatePath '$CertificateFile' -CertificatePasswordEnvironmentVariable AIPROMPT_PFX_PASSWORD" -Color Cyan
+        Write-PromptConsole ''
+        Write-PromptNote 'Permissions can take 1-5 minutes to take effect. If the first run says access is denied, wait and retry.'
+        Write-PromptNote 'Users still need a Microsoft 365 Copilot licence to have prompts to report.'
+    }
+    finally {
+        if ($connectedHere) { try { Disconnect-MgGraph -ErrorAction Stop | Out-Null } catch { Write-Debug "Disconnect failed: $($_.Exception.Message)" } }
+    }
+}
+
 function Invoke-AiPromptReport {
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingPlainTextForPassword', '')]
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingUsernameAndPasswordParams', '')]
@@ -2641,11 +3622,16 @@ function Invoke-AiPromptReport {
         [string]$ExistingAuditQueryId,
         [switch]$AlwaysCreateAuditQuery,
         [switch]$OmitPurviewAudit,
+        [switch]$WithPurviewAudit,
         [switch]$OmitInteractionHistory,
+        [switch]$AllUsers,
+        [int]$ParallelCount = 8,
+        [int]$WindowChunkDays = 0,
         [int]$UserCap = 500,
         [int]$PollSeconds = 5,
         [int]$TimeoutSeconds = 1800,
         [switch]$SkipLaunch,
+        [switch]$OmitPromptExport,
         [switch]$EmitResult
     )
 
@@ -2653,6 +3639,9 @@ function Invoke-AiPromptReport {
         $DebugPreference = 'Continue'
     }
 
+    if ($OmitPurviewAudit -and $WithPurviewAudit) {
+        throw 'Cannot specify both -SkipPurviewAudit and -IncludePurviewAudit.'
+    }
     if ($OmitPurviewAudit -and $OmitInteractionHistory) {
         throw 'Cannot specify both -SkipPurviewAudit and -SkipInteractionHistory; at least one data source must be enabled.'
     }
@@ -2706,7 +3695,23 @@ function Invoke-AiPromptReport {
             Join-Path $resolvedOutDir "ai-prompt-report-$stamp.json"
         }
 
-        foreach ($targetPath in @($htmlFile, $jsonFile)) {
+        $csvFile = $null
+        $txtFile = $null
+        $outputTargets = [System.Collections.Generic.List[string]]::new()
+        $outputTargets.Add($htmlFile)
+        $outputTargets.Add($jsonFile)
+        if (-not $OmitPromptExport) {
+            $reportBase = [System.IO.Path]::Combine(
+                [System.IO.Path]::GetDirectoryName($jsonFile),
+                [System.IO.Path]::GetFileNameWithoutExtension($jsonFile)
+            )
+            $csvFile = "$reportBase-prompts.csv"
+            $txtFile = "$reportBase-prompts.txt"
+            $outputTargets.Add($csvFile)
+            $outputTargets.Add($txtFile)
+        }
+
+        foreach ($targetPath in $outputTargets) {
             $parentDir = Split-Path -Parent $targetPath
             if (-not [string]::IsNullOrWhiteSpace($parentDir) -and -not (Test-Path -LiteralPath $parentDir -PathType Container)) {
                 throw "Parent directory '$parentDir' for output file '$targetPath' does not exist."
@@ -2716,8 +3721,9 @@ function Invoke-AiPromptReport {
             }
         }
 
-        $actionTarget = "Microsoft 365 Purview AI prompts ($($startUtc.ToString('yyyy-MM-dd HH:mm'))Z to $($endUtc.ToString('yyyy-MM-dd HH:mm'))Z, $GraphEnvironment) -> '$htmlFile' & '$jsonFile'"
-        if (-not $PSCmdlet.ShouldProcess($actionTarget, 'Query Microsoft Purview / Graph AI prompt data and export HTML and JSON reports')) {
+        $exportList = if ($OmitPromptExport) { "'$htmlFile' & '$jsonFile'" } else { "'$htmlFile', '$jsonFile', '$csvFile' & '$txtFile'" }
+        $actionTarget = "Microsoft 365 Purview AI prompts ($($startUtc.ToString('yyyy-MM-dd HH:mm'))Z to $($endUtc.ToString('yyyy-MM-dd HH:mm'))Z, $GraphEnvironment) -> $exportList"
+        if (-not $PSCmdlet.ShouldProcess($actionTarget, 'Query Microsoft Purview / Graph AI prompt data and export reports')) {
             Write-Debug 'Execution skipped because ShouldProcess returned false.'
             return
         }
@@ -2729,20 +3735,34 @@ function Invoke-AiPromptReport {
                 Select-Object -Unique
         )
 
-        Write-PromptConsole ''
-        Write-PromptConsole '  ============================================================' -Color Cyan
-        Write-PromptConsole '  MICROSOFT 365 & PURVIEW AI PROMPT REPORT' -Color Cyan
-        Write-PromptConsole '  ============================================================' -Color Cyan
-        Write-PromptConsole '  Read-only Microsoft Purview Audit & Graph AI Interaction export.' -Color Gray
-        Write-PromptField -Label 'Graph environment' -Value "$GraphEnvironment ($graphRoot)"
-        Write-PromptField -Label 'Query window (UTC)' -Value "$($startUtc.ToString('yyyy-MM-dd HH:mm:ss'))Z -> $($endUtc.ToString('yyyy-MM-dd HH:mm:ss'))Z"
-        Write-PromptField -Label 'User filter' -Value $(if ($cleanTargetUsers.Count -gt 0) { $cleanTargetUsers -join ', ' } else { 'All users' })
-        Write-PromptField -Label 'Include AI responses' -Value $WithResponses.IsPresent
-        Write-PromptField -Label 'HTML destination' -Value $htmlFile
-        Write-PromptField -Label 'JSON destination' -Value $jsonFile
+        Write-PromptBanner -Title 'MICROSOFT 365 COPILOT / AI PROMPT REPORT' -Subtitle 'Read-only. Prompts come from the Microsoft Graph AI Interaction History.'
+        Write-PromptHeader -Title 'Settings'
+        Write-PromptField -Label 'Graph environment' -Value $GraphEnvironment
+        Write-PromptField -Label 'Window starts' -Value (Format-PromptWindowTime -Utc $startUtc)
+        Write-PromptField -Label 'Window ends' -Value (Format-PromptWindowTime -Utc $endUtc)
+        Write-PromptField -Label 'Users' -Value $(if ($cleanTargetUsers.Count -gt 0) { $cleanTargetUsers -join ', ' } else { 'All Copilot-licensed users' })
+        Write-PromptField -Label 'Include AI responses' -Value $(if ($WithResponses) { 'Yes' } else { 'No' })
+        Write-PromptField -Label 'Parallel requests' -Value $ParallelCount
+        Write-PromptField -Label 'HTML report' -Value $htmlFile
+        Write-PromptField -Label 'JSON file' -Value $jsonFile
+        if ($OmitPromptExport) {
+            Write-PromptField -Label 'Prompt CSV / text' -Value 'Skipped (-NoPromptExport)'
+        }
+        else {
+            Write-PromptField -Label 'Prompts CSV' -Value $csvFile
+            Write-PromptField -Label 'Prompts text' -Value $txtFile
+        }
 
         # [1/4] Authenticate to Microsoft Graph
-        Write-PromptConsole "`n  [1/4] Authenticating with Microsoft Graph" -Color Cyan
+        Write-PromptHeader -Title 'Connect to Microsoft Graph and check permissions' -Step '1/4'
+        $noticeShown = $false
+        if (-not ($CertThumbprint -or $CertPath -or $SecretEnvVar)) {
+            $preContext = if (Get-Command Get-MgContext -ErrorAction SilentlyContinue) { Get-MgContext } else { $null }
+            if ($null -eq $preContext -or [string]$preContext.AuthType -ine 'AppOnly') {
+                Write-PromptAppPermissionNotice -Reason 'NoApp' -TenantId $TargetTenantId -ClientId $AppClientId -WarningList $reportWarnings
+                $noticeShown = $true
+            }
+        }
         $connResult = Connect-PromptReportGraph `
             -TargetTenantId $TargetTenantId `
             -AppClientId $AppClientId `
@@ -2774,26 +3794,63 @@ function Invoke-AiPromptReport {
             'Active Graph Session'
         }
 
-        Write-PromptField -Label 'Session status' -Value $(if ($connResult.ReusedSession) { 'Reusing active Microsoft Graph session' } else { 'Connected to Microsoft Graph' }) -Color Green
+        Write-PromptOk $(if ($connResult.ReusedSession) { 'Using the existing Microsoft Graph session' } else { 'Connected to Microsoft Graph' })
         Write-PromptField -Label 'Tenant ID' -Value $activeTenantId
-        Write-PromptField -Label 'Authentication mode' -Value "$authModeLabel ($identityLabel)"
+        Write-PromptField -Label 'Signed in as' -Value "$identityLabel ($(if ($isAppOnly) { 'app-only' } else { 'delegated user' }))"
 
-        $hasAppInteractionScope = $isAppOnly -or ($activeScopes -contains 'AiEnterpriseInteraction.Read.All')
+        # Preflight: app-only tokens list their granted application roles in Scopes.
+        $rolesKnown = $isAppOnly -and ($activeScopes.Count -gt 0)
+        $hasAppInteractionScope = if ($isAppOnly) { (-not $rolesKnown) -or ($activeScopes -contains 'AiEnterpriseInteraction.Read.All') } else { $activeScopes -contains 'AiEnterpriseInteraction.Read.All' }
+        if (-not $OmitInteractionHistory) {
+            if ($hasAppInteractionScope) {
+                if ($rolesKnown) { Write-PromptOk 'Permission check: AiEnterpriseInteraction.Read.All is granted' }
+                if ($rolesKnown -and $cleanTargetUsers.Count -eq 0) {
+                    if (-not ($activeScopes | Where-Object { $_ -in @('User.Read.All', 'Directory.Read.All', 'User.ReadWrite.All', 'Directory.ReadWrite.All') })) {
+                        Write-PromptWarning -WarningList $reportWarnings -Message 'The app cannot list users (needs User.Read.All). Pass -UserPrincipalName, or grant User.Read.All.'
+                    }
+                    if (-not ($activeScopes | Where-Object { $_ -in @('LicenseAssignment.Read.All', 'Organization.Read.All', 'Directory.Read.All') })) {
+                        Write-PromptNote 'Tip: grant LicenseAssignment.Read.All so only Copilot-licensed users are queried (otherwise all enabled members are tried).'
+                    }
+                }
+            }
+            elseif (-not $noticeShown) {
+                Write-PromptAppPermissionNotice -Reason $(if ($isAppOnly) { 'MissingRole' } else { 'Delegated' }) -TenantId $activeTenantId -ClientId $activeClientId -WarningList $reportWarnings
+                $noticeShown = $true
+            }
+        }
+        if ($rolesKnown -and $WithPurviewAudit -and ($activeScopes -notcontains 'AuditLogsQuery.Read.All')) {
+            Write-PromptWarning -WarningList $reportWarnings -Message 'The app lacks AuditLogsQuery.Read.All, so -IncludePurviewAudit will fail. Grant it, or omit -IncludePurviewAudit.'
+        }
 
-        # [2/4] Query Microsoft Purview Unified Audit Logs
-        Write-PromptConsole "`n  [2/4] Querying Microsoft Purview AI Audit Logs" -Color Cyan
+        # Purview audit is no longer on the critical path: it is opt-in (-IncludePurviewAudit) and runs in the background.
+        # Delegated sessions cannot read prompt text at all, so audit metadata is the only source there.
+        $useAudit = (-not $OmitPurviewAudit) -and ($WithPurviewAudit -or $OmitInteractionHistory -or -not $hasAppInteractionScope -or
+            (-not [string]::IsNullOrWhiteSpace($ExistingAuditQueryId)) -or (-not [string]::IsNullOrWhiteSpace($AuditKeyword)) -or $AlwaysCreateAuditQuery)
+
         $purviewAuditStatus = 'Skipped'
         $purviewQueryId = ''
         $purviewLimitExceeded = $false
         $purviewItems = @()
         $purviewSucceeded = $false
+        $auditSubmitted = $null
+        $labelLookup = @{}
+        $interactionEntries = [System.Collections.Generic.List[object]]::new()
+        $userDirectoryMap = @{}
+        $promptContentAccess = 'Skipped'
+        $interactionSucceededForAny = $false
+        $queriedUserCount = 0
+        $retrievalMethod = 'GraphInteractionHistory'
+        $phaseWatch = [System.Diagnostics.Stopwatch]::StartNew()
 
-        if ($OmitPurviewAudit) {
-            Write-PromptField -Label 'Purview audit query' -Value 'Skipped (-SkipPurviewAudit)'
+        # [2/4] Submit the Purview audit search (non-blocking) when requested
+        Write-PromptHeader -Title 'Purview audit search (optional extra metadata)' -Step '2/4'
+        if (-not $useAudit) {
+            Write-PromptField -Label 'Purview audit' -Value $(if ($OmitPurviewAudit) { 'Skipped (-SkipPurviewAudit)' } else { 'Off - not needed to read prompts (default)' })
+            if (-not $OmitPurviewAudit) { Write-PromptNote 'Add -IncludePurviewAudit for accessed files, sensitivity labels, risk flags and non-Copilot AI apps.' }
         }
         else {
             try {
-                $auditResult = Invoke-PurviewAiAuditQuery `
+                $auditSubmitted = Invoke-PurviewAiAuditQuery `
                     -GraphRoot $graphRoot `
                     -AllowedHost $graphHost `
                     -StartUtc $startUtc `
@@ -2804,38 +3861,26 @@ function Invoke-AiPromptReport {
                     -CreateNewQuery:$AlwaysCreateAuditQuery `
                     -PollSeconds $PollSeconds `
                     -TimeoutSeconds $TimeoutSeconds `
-                    -WarningList $reportWarnings
-
-                $purviewQueryId = $auditResult.QueryId
-                $purviewAuditStatus = "Succeeded ($($auditResult.Records.Count) raw audit record(s))"
-                $purviewLimitExceeded = [bool]$auditResult.RecordCountLimitExceeded
-                $purviewSucceeded = $true
-
-                $labelLookup = @{}
-                if ($auditResult.Records.Count -gt 0) {
-                    $labelLookup = Get-SensitivityLabelLookup -GraphRoot $graphRoot -AllowedHost $graphHost
+                    -WarningList $reportWarnings `
+                    -SubmitOnly
+                $purviewQueryId = $auditSubmitted.QueryId
+                $retrievalMethod = 'GraphInteractionHistory+PurviewAudit'
+                if (-not $OmitInteractionHistory -and $hasAppInteractionScope) {
+                    Write-PromptField -Label 'Purview audit query' -Value "Submitted ($purviewQueryId) - running in the background" -Color Green
                 }
-                $purviewItems = @(ConvertFrom-PurviewAuditRecord -Records $auditResult.Records -SensitivityLabelMap $labelLookup)
-                Write-PromptField -Label 'Purview prompt events' -Value "$($purviewItems.Count) AI prompt event(s) parsed" -Color Green
             }
             catch {
-                $errCode = Get-GraphErrorStatusCode -ErrorRecord $_
                 $purviewAuditStatus = "Failed ($($_.Exception.Message))"
-                # Do not continue to an empty report if no app-only Interaction History fallback is available.
-                if ($OmitInteractionHistory -or -not $hasAppInteractionScope) {
-                    throw
+                if (-not $OmitInteractionHistory -and -not $hasAppInteractionScope) {
+                    throw "There is no usable data source. Prompt text needs the AiEnterpriseInteraction.Read.All application permission (see the notice above), and the Purview audit fallback was refused too ($($_.Exception.Message)) - the app probably also lacks AuditLogsQuery.Read.All."
                 }
-                $codeSuffix = if ($null -ne $errCode) { " (HTTP $errCode)" } else { '' }
-                Write-PromptWarning -Indent 4 -WarningList $reportWarnings -Message "Purview AI audit query could not complete${codeSuffix}: $($_.Exception.Message). Continuing with Graph AI Interaction History."
+                if ($OmitInteractionHistory) { throw }
+                Write-PromptWarning -Indent 4 -WarningList $reportWarnings -Message "Purview AI audit query could not be submitted: $($_.Exception.Message). Continuing with Graph AI Interaction History only."
             }
         }
 
-        # [3/4] Query Microsoft Graph AI Interaction History for verbatim prompt text
-        Write-PromptConsole "`n  [3/4] Retrieving Verbatim Prompts via Graph AI Interaction History" -Color Cyan
-        $interactionEntries = [System.Collections.Generic.List[object]]::new()
-        $userDirectoryMap = @{}
-        $promptContentAccess = 'Skipped'
-        $interactionSucceededForAny = $false
+        # [3/4] Retrieve verbatim prompts via Graph AI Interaction History (parallel, per user)
+        Write-PromptHeader -Title 'Retrieve prompts (Graph AI Interaction History)' -Step '3/4'
 
         if ($OmitInteractionHistory) {
             Write-PromptField -Label 'Interaction history' -Value 'Skipped (-SkipInteractionHistory)'
@@ -2844,172 +3889,166 @@ function Invoke-AiPromptReport {
         elseif (-not $hasAppInteractionScope) {
             # Microsoft Graph getAllEnterpriseInteractions only supports Application permission AiEnterpriseInteraction.Read.All
             $delegatedMsg = 'Connected with Delegated permissions: Microsoft Graph getAllEnterpriseInteractions only supports Application permission AiEnterpriseInteraction.Read.All (and a Microsoft 365 Copilot license on queried users). Purview AI audit records were collected; use -ClientId, -TenantId, and -CertificateThumbprint / -CertificatePath to include verbatim prompt text.'
-            Write-PromptField -Label 'Interaction history' -Value 'Skipped (requires App-Only AiEnterpriseInteraction.Read.All)' -Color Yellow
-            Write-PromptWarning -Indent 4 -WarningList $reportWarnings -Message $delegatedMsg
+            Write-PromptField -Label 'Interaction history' -Value 'Skipped - needs app-only AiEnterpriseInteraction.Read.All' -Color Yellow
+            if (-not $noticeShown) {
+                Write-PromptAppPermissionNotice -Reason 'Delegated' -TenantId $activeTenantId -ClientId $activeClientId -WarningList $reportWarnings
+                $noticeShown = $true
+            }
             $promptContentAccess = 'PurviewMetadataOnly (Delegated session; AiEnterpriseInteraction.Read.All requires App-Only auth)'
         }
         else {
-            # Build target user queue from Purview active AI users + explicit -UserPrincipalName
+            # Target users: explicit -UserPrincipalName, otherwise every Copilot-licensed user (no wait for Purview).
             $candidateUsers = [System.Collections.Generic.List[object]]::new()
-            $seenUserKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-
-            foreach ($pItem in $purviewItems) {
-                $uid = [string]$pItem.UserId
-                $upn = [string]$pItem.UserPrincipalName
-                $dedupKey = if (-not [string]::IsNullOrWhiteSpace($uid)) { $uid } else { $upn }
-                if (-not [string]::IsNullOrWhiteSpace($dedupKey) -and $seenUserKeys.Add($dedupKey)) {
-                    $candidateUsers.Add([pscustomobject]@{
-                        UserId            = $uid
-                        UserPrincipalName = $upn
-                        DisplayName       = ''
-                    })
-                }
-            }
-
-            foreach ($explicitUpn in $cleanTargetUsers) {
-                $alreadyQueued = $false
-                foreach ($existingU in $candidateUsers) {
-                    if ($existingU.UserPrincipalName -ieq $explicitUpn -or $existingU.UserId -ieq $explicitUpn) {
-                        $alreadyQueued = $true
-                        break
-                    }
-                }
-                if (-not $alreadyQueued -and $seenUserKeys.Add($explicitUpn)) {
-                    $candidateUsers.Add([pscustomobject]@{
-                        UserId            = ''
-                        UserPrincipalName = $explicitUpn
-                        DisplayName       = ''
-                    })
-                }
-            }
-
-            # If Purview did not provide users (e.g. skipped or failed) and no explicit UPN was passed, enumerate enabled members
-            if ($candidateUsers.Count -eq 0 -and -not $purviewSucceeded) {
-                Write-PromptConsole "    Enumerating enabled tenant users (up to $UserCap)..." -Color Gray
-                try {
-                    $usersUri = "$graphRoot/v1.0/users?`$select=id,userPrincipalName,displayName&`$filter=" + [uri]::EscapeDataString("accountEnabled eq true and userType eq 'Member'") + "&`$top=100"
-                    foreach ($uObj in @(Get-GraphCollection -Uri $usersUri -AllowedHost $graphHost | Select-Object -First $UserCap)) {
-                        $uid = [string](Get-SafePropertyValue -InputObject $uObj -Name 'id')
-                        $upn = [string](Get-SafePropertyValue -InputObject $uObj -Name 'userPrincipalName')
-                        $dName = [string](Get-SafePropertyValue -InputObject $uObj -Name 'displayName')
-                        if (-not [string]::IsNullOrWhiteSpace($uid) -and $seenUserKeys.Add($uid)) {
-                            $candidateUsers.Add([pscustomobject]@{
-                                UserId            = $uid
-                                UserPrincipalName = $upn
-                                DisplayName       = $dName
-                            })
-                            $userDirectoryMap[$uid.ToLowerInvariant()] = $uObj
-                            if (-not [string]::IsNullOrWhiteSpace($upn)) {
-                                $userDirectoryMap[$upn.ToLowerInvariant()] = $uObj
-                            }
-                        }
-                    }
-                }
-                catch {
-                    Write-PromptWarning -Indent 4 -WarningList $reportWarnings -Message "Could not enumerate tenant users from /v1.0/users: $($_.Exception.Message). Supply -UserPrincipalName or enable AuditLogsQuery.Read.All."
-                }
-            }
-
-            if ($candidateUsers.Count -gt 0) {
-                Write-PromptField -Label 'Target AI users' -Value "$($candidateUsers.Count) user(s) to query for prompt history"
-                $filterClause = "createdDateTime gt $($startUtc.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)) and createdDateTime lt $($endUtc.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture))"
-                $escapedFilter = [uri]::EscapeDataString($filterClause)
-                $unlicensedSkippedUsers = [System.Collections.Generic.List[string]]::new()
-
-                $uIndex = 0
-                foreach ($targetUser in $candidateUsers) {
-                    $uIndex++
-                    $resolvedId = [string]$targetUser.UserId
-                    $resolvedUpn = [string]$targetUser.UserPrincipalName
-                    $resolvedDisplay = [string]$targetUser.DisplayName
-
-                    # Resolve Entra object GUID and display name when possible
-                    $lookupIdentifier = if (-not [string]::IsNullOrWhiteSpace($resolvedId)) { $resolvedId } else { $resolvedUpn }
-                    $isGuid = $resolvedId -match '^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$'
-                    if ((-not $isGuid -or [string]::IsNullOrWhiteSpace($resolvedDisplay)) -and -not [string]::IsNullOrWhiteSpace($lookupIdentifier)) {
-                        try {
-                            $escapedLookup = [uri]::EscapeDataString($lookupIdentifier)
-                            $uInfo = Invoke-GraphRequestWithRetry -Uri "${graphRoot}/v1.0/users/${escapedLookup}?`$select=id,userPrincipalName,displayName" -Method 'GET' -AllowedHost $graphHost
-                            $fetchedId = [string](Get-SafePropertyValue -InputObject $uInfo -Name 'id')
-                            $fetchedUpn = [string](Get-SafePropertyValue -InputObject $uInfo -Name 'userPrincipalName')
-                            $fetchedDisplay = [string](Get-SafePropertyValue -InputObject $uInfo -Name 'displayName')
-                            if (-not [string]::IsNullOrWhiteSpace($fetchedId)) { $resolvedId = $fetchedId }
-                            if (-not [string]::IsNullOrWhiteSpace($fetchedUpn)) { $resolvedUpn = $fetchedUpn }
-                            if (-not [string]::IsNullOrWhiteSpace($fetchedDisplay)) { $resolvedDisplay = $fetchedDisplay }
-
-                            $dirRecord = [pscustomobject]@{
-                                Id                = $resolvedId
-                                UserPrincipalName = $resolvedUpn
-                                DisplayName       = $resolvedDisplay
-                            }
-                            if (-not [string]::IsNullOrWhiteSpace($resolvedId)) { $userDirectoryMap[$resolvedId.ToLowerInvariant()] = $dirRecord }
-                            if (-not [string]::IsNullOrWhiteSpace($resolvedUpn)) { $userDirectoryMap[$resolvedUpn.ToLowerInvariant()] = $dirRecord }
-                        }
-                        catch {
-                            Write-Debug "Optional user profile lookup for '$lookupIdentifier' skipped: $($_.Exception.Message)"
-                        }
-                    }
-
-                    $effectiveUserPathId = if (-not [string]::IsNullOrWhiteSpace($resolvedId)) { $resolvedId } else { $resolvedUpn }
-                    if ([string]::IsNullOrWhiteSpace($effectiveUserPathId)) {
-                        continue
-                    }
-
-                    $escapedUserPath = [uri]::EscapeDataString($effectiveUserPathId)
-                    $ihUri = "$graphRoot/v1.0/copilot/users/$escapedUserPath/interactionHistory/getAllEnterpriseInteractions?`$top=100&`$filter=$escapedFilter"
-
-                    try {
-                        $items = @(Get-GraphCollection -Uri $ihUri -AllowedHost $graphHost)
-                        $interactionSucceededForAny = $true
-                        foreach ($item in $items) {
-                            $interactionEntries.Add([pscustomobject]@{
-                                UserId            = $resolvedId
-                                UserPrincipalName = $resolvedUpn
-                                UserDisplayName   = $resolvedDisplay
-                                Interaction       = $item
-                            })
-                        }
-                    }
-                    catch {
-                        $statusCode = Get-GraphErrorStatusCode -ErrorRecord $_
-                        $uLabel = if (-not [string]::IsNullOrWhiteSpace($resolvedUpn)) { $resolvedUpn } else { $effectiveUserPathId }
-                        if ($statusCode -in @(401, 403) -and -not $interactionSucceededForAny) {
-                            Write-PromptWarning -Indent 4 -WarningList $reportWarnings -Message "Graph AI Interaction History returned HTTP $statusCode (missing AiEnterpriseInteraction.Read.All application permission). Continuing with Purview Audit metadata."
-                            $promptContentAccess = "PurviewMetadataOnly (HTTP $statusCode from Interaction History)"
-                            break
-                        }
-                        if ($statusCode -in @(404, 412)) {
-                            $unlicensedSkippedUsers.Add($uLabel)
-                            Write-Debug "Skipping Interaction History for '$uLabel' (HTTP $statusCode - no Microsoft 365 Copilot license or Exchange Online mailbox)."
-                            continue
-                        }
-                        Write-PromptWarning -Indent 6 -WarningList $reportWarnings -Message "Interaction history lookup skipped for '$uLabel': $($_.Exception.Message)"
-                    }
-                }
-
-                if ($unlicensedSkippedUsers.Count -gt 0) {
-                    $sampleUsers = ($unlicensedSkippedUsers | Select-Object -First 5) -join ', '
-                    $moreCount = if ($unlicensedSkippedUsers.Count -gt 5) { " (+$($unlicensedSkippedUsers.Count - 5) more)" } else { '' }
-                    Write-PromptWarning -Indent 4 -WarningList $reportWarnings -Message "Skipped Graph AI Interaction History for $($unlicensedSkippedUsers.Count) user(s) without an active Microsoft 365 Copilot license or Exchange Online mailbox (HTTP 412/404: $sampleUsers$moreCount)."
-                }
-
-                if ($interactionSucceededForAny) {
-                    $promptContentAccess = 'FullTenantAppOnly'
-                }
-                elseif ($promptContentAccess -eq 'Skipped') {
-                    $promptContentAccess = if ($unlicensedSkippedUsers.Count -gt 0) {
-                        'NoCopilotLicensedMailboxes (HTTP 412/404)'
-                    }
-                    else {
-                        'NoInteractionsReturned'
-                    }
+            if ($cleanTargetUsers.Count -gt 0) {
+                foreach ($rec in @(Resolve-ExplicitUser -GraphRoot $graphRoot -AllowedHost $graphHost -Identities $cleanTargetUsers -Throttle $ParallelCount)) {
+                    $candidateUsers.Add($rec)
+                    $dirRec = [pscustomobject]@{ Id = $rec.UserId; UserPrincipalName = $rec.UserPrincipalName; DisplayName = $rec.DisplayName }
+                    if ($rec.UserId) { $userDirectoryMap[$rec.UserId.ToLowerInvariant()] = $dirRec }
+                    if ($rec.UserPrincipalName) { $userDirectoryMap[$rec.UserPrincipalName.ToLowerInvariant()] = $dirRec }
                 }
             }
             else {
-                $promptContentAccess = 'FullTenantAppOnly (0 active AI users in window)'
+                Write-PromptNote 'Finding Copilot-licensed users...'
+                try {
+                    $licensed = Get-CopilotLicensedUser -GraphRoot $graphRoot -AllowedHost $graphHost -AllEnabledUsers:$AllUsers -Cap $UserCap -WarningList $reportWarnings
+                    foreach ($lu in $licensed.Users) { $candidateUsers.Add($lu) }
+                    foreach ($k in $licensed.DirectoryMap.Keys) { $userDirectoryMap[$k] = $licensed.DirectoryMap[$k] }
+                    $skuText = if ($licensed.SkuNames.Count -gt 0) { " (SKU: $($licensed.SkuNames -join ', '))" } else { '' }
+                    Write-PromptField -Label 'User selection' -Value "$($licensed.Mode)$skuText"
+                }
+                catch {
+                    Write-PromptWarning -Indent 4 -WarningList $reportWarnings -Message "Could not enumerate users from /v1.0/users: $($_.Exception.Message). Supply -UserPrincipalName, grant User.Read.All / Directory.Read.All, or add -IncludePurviewAudit to discover users from audit."
+                }
             }
 
-            Write-PromptField -Label 'Interaction items' -Value "$($interactionEntries.Count) raw interaction item(s) retrieved"
+            $queriedUserCount = $candidateUsers.Count
+            $fetchWatch = [System.Diagnostics.Stopwatch]::StartNew()
+            $unlicensedAll = [System.Collections.Generic.List[string]]::new()
+            $accessDenied = $null
+            if ($candidateUsers.Count -gt 0) {
+                Write-PromptField -Label 'Users to query' -Value "$($candidateUsers.Count) (up to $ParallelCount requests at once)"
+                $fetch = Get-AiInteractionEntry -GraphRoot $graphRoot -AllowedHost $graphHost -Users $candidateUsers.ToArray() `
+                    -StartUtc $startUtc -EndUtc $endUtc -Throttle $ParallelCount -ChunkDays $WindowChunkDays -WarningList $reportWarnings
+                foreach ($e in $fetch.Entries) { $interactionEntries.Add($e) }
+                if ($fetch.Succeeded) { $interactionSucceededForAny = $true }
+                foreach ($ul in $fetch.Unlicensed) { $unlicensedAll.Add($ul) }
+                $accessDenied = $fetch.DeniedCode
+                if ($null -eq $fetch.DeniedCode) {
+                    Write-PromptField -Label 'Requests' -Value "$($fetch.Units) ($(if ($fetch.Parallel) { 'parallel' } else { 'one at a time' }), $($fetch.ChunkDays)-day slices)"
+                }
+            }
+
+            if ($null -ne $accessDenied -and -not $interactionSucceededForAny) {
+                if (-not $noticeShown) {
+                    Write-PromptAppPermissionNotice -Reason 'Forbidden' -TenantId $activeTenantId -ClientId $activeClientId -WarningList $reportWarnings
+                    $noticeShown = $true
+                }
+                $promptContentAccess = "PurviewMetadataOnly (HTTP $accessDenied from Interaction History)"
+                if (-not $useAudit -and -not $OmitPurviewAudit) {
+                    # No prompt text available: fall back to audit metadata so the report is not empty.
+                    $useAudit = $true
+                    $retrievalMethod = 'PurviewAudit (fallback)'
+                    try {
+                        $auditSubmitted = Invoke-PurviewAiAuditQuery -GraphRoot $graphRoot -AllowedHost $graphHost -StartUtc $startUtc -EndUtc $endUtc `
+                            -UserFilters $cleanTargetUsers -Keyword $AuditKeyword -ExistingQueryId $ExistingAuditQueryId -CreateNewQuery:$AlwaysCreateAuditQuery `
+                            -PollSeconds $PollSeconds -TimeoutSeconds $TimeoutSeconds -WarningList $reportWarnings -SubmitOnly
+                        $purviewQueryId = $auditSubmitted.QueryId
+                    }
+                    catch {
+                        $purviewAuditStatus = "Failed ($($_.Exception.Message))"
+                        throw
+                    }
+                }
+            }
+
+            Write-PromptField -Label 'Items retrieved' -Value "$($interactionEntries.Count) (prompts + responses) in $([Math]::Round($fetchWatch.Elapsed.TotalSeconds, 1))s"
+
+            if ($unlicensedAll.Count -gt 0) {
+                $sampleUsers = ($unlicensedAll | Select-Object -First 5) -join ', '
+                $moreCount = if ($unlicensedAll.Count -gt 5) { " (+$($unlicensedAll.Count - 5) more)" } else { '' }
+                Write-PromptWarning -Indent 4 -WarningList $reportWarnings -Message "$($unlicensedAll.Count) user(s) skipped - no Microsoft 365 Copilot licence or mailbox: $sampleUsers$moreCount"
+            }
+
+            if ($interactionSucceededForAny) {
+                $promptContentAccess = 'FullTenantAppOnly'
+            }
+            elseif ($promptContentAccess -eq 'Skipped') {
+                $promptContentAccess = if ($queriedUserCount -eq 0) {
+                    'FullTenantAppOnly (0 candidate users in window)'
+                }
+                elseif ($unlicensedAll.Count -gt 0) {
+                    'NoCopilotLicensedMailboxes (403/404/412)'
+                }
+                else {
+                    'NoInteractionsReturned'
+                }
+            }
+        }
+
+        # Collect the background Purview audit search (waits only for whatever time is still outstanding)
+        if ($useAudit -and $null -ne $auditSubmitted) {
+            Write-PromptHeader -Title 'Purview audit search: collecting results' -Step '2/4'
+            try {
+                $auditResult = Invoke-PurviewAiAuditQuery `
+                    -GraphRoot $graphRoot `
+                    -AllowedHost $graphHost `
+                    -StartUtc $startUtc `
+                    -EndUtc $endUtc `
+                    -UserFilters $cleanTargetUsers `
+                    -Keyword $AuditKeyword `
+                    -ExistingQueryId $auditSubmitted.QueryId `
+                    -PollSeconds $PollSeconds `
+                    -TimeoutSeconds $TimeoutSeconds `
+                    -WarningList $reportWarnings
+
+                $purviewQueryId = $auditResult.QueryId
+                $purviewAuditStatus = "Succeeded ($($auditResult.Records.Count) raw audit record(s))"
+                $purviewLimitExceeded = [bool]$auditResult.RecordCountLimitExceeded
+                $purviewSucceeded = $true
+
+                if ($auditResult.Records.Count -gt 0) {
+                    $labelLookup = Get-SensitivityLabelLookup -GraphRoot $graphRoot -AllowedHost $graphHost
+                }
+                $purviewItems = @(ConvertFrom-PurviewAuditRecord -Records $auditResult.Records -SensitivityLabelMap $labelLookup)
+                Write-PromptField -Label 'Purview prompt events' -Value "$($purviewItems.Count) AI prompt event(s) parsed" -Color Green
+
+                # Users seen in audit but not already queried (e.g. licence assigned another way): second parallel pass.
+                if (-not $OmitInteractionHistory -and $hasAppInteractionScope -and $interactionSucceededForAny) {
+                    $queriedKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+                    foreach ($cu in @($candidateUsers)) {
+                        if ($cu.UserId) { [void]$queriedKeys.Add([string]$cu.UserId) }
+                        if ($cu.UserPrincipalName) { [void]$queriedKeys.Add([string]$cu.UserPrincipalName) }
+                    }
+                    $extraUsers = [System.Collections.Generic.List[object]]::new()
+                    $extraSeen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+                    foreach ($pItem in $purviewItems) {
+                        $uid = [string]$pItem.UserId
+                        $upn = [string]$pItem.UserPrincipalName
+                        if (($uid -and $queriedKeys.Contains($uid)) -or ($upn -and $queriedKeys.Contains($upn))) { continue }
+                        $k = if ($uid) { $uid } else { $upn }
+                        if ($k -and $extraSeen.Add($k)) {
+                            $extraUsers.Add([pscustomobject]@{ UserId = $uid; UserPrincipalName = $upn; DisplayName = '' })
+                        }
+                    }
+                    if ($extraUsers.Count -gt 0) {
+                        Write-PromptNote "Querying $($extraUsers.Count) more user(s) found in the audit results..."
+                        $queriedUserCount += $extraUsers.Count
+                        $fetch2 = Get-AiInteractionEntry -GraphRoot $graphRoot -AllowedHost $graphHost -Users $extraUsers.ToArray() `
+                            -StartUtc $startUtc -EndUtc $endUtc -Throttle $ParallelCount -ChunkDays $WindowChunkDays -WarningList $reportWarnings
+                        foreach ($e in $fetch2.Entries) { $interactionEntries.Add($e) }
+                        Write-PromptField -Label 'Items retrieved (total)' -Value "$($interactionEntries.Count)"
+                    }
+                }
+            }
+            catch {
+                $errCode = Get-GraphErrorStatusCode -ErrorRecord $_
+                $purviewAuditStatus = "Failed ($($_.Exception.Message))"
+                if ($OmitInteractionHistory -or -not $interactionSucceededForAny) {
+                    throw
+                }
+                $codeSuffix = if ($null -ne $errCode) { " (HTTP $errCode)" } else { '' }
+                Write-PromptWarning -Indent 4 -WarningList $reportWarnings -Message "Purview AI audit query could not complete${codeSuffix}: $($_.Exception.Message). Report contains Graph AI Interaction History only."
+            }
         }
 
         if (-not $purviewSucceeded -and -not $interactionSucceededForAny -and -not ($purviewAuditStatus -like 'Succeeded*') -and $promptContentAccess -like '*HTTP 40*') {
@@ -3017,7 +4056,7 @@ function Invoke-AiPromptReport {
         }
 
         # [4/4] Correlate & write JSON + HTML summary reports
-        Write-PromptConsole "`n  [4/4] Correlating AI prompts and writing JSON & HTML reports" -Color Cyan
+        Write-PromptHeader -Title 'Build the report files' -Step '4/4'
         $unifiedPrompts = @(
             Merge-PurviewAndInteractionPrompt `
                 -PurviewItems $purviewItems `
@@ -3049,6 +4088,9 @@ function Invoke-AiPromptReport {
             purviewAuditStatus              = $purviewAuditStatus
             purviewRecordCountLimitExceeded = $purviewLimitExceeded
             promptContentAccess             = $promptContentAccess
+            retrievalMethod                 = $retrievalMethod
+            usersQueried                    = $queriedUserCount
+            parallelism                     = $ParallelCount
             warnings                        = [string[]]$reportWarnings.ToArray()
         }
 
@@ -3073,6 +4115,17 @@ function Invoke-AiPromptReport {
             -JsonLeafName (Split-Path -Leaf $jsonFile)
         [System.IO.File]::WriteAllText($stagedHtmlFile, $htmlContent, [System.Text.UTF8Encoding]::new($true))
 
+        $stagedCsvFile = $null
+        $stagedTxtFile = $null
+        $exportedPromptCount = 0
+        if (-not $OmitPromptExport) {
+            $stagedCsvFile = "$csvFile.$([guid]::NewGuid().ToString('N')).tmp"
+            $stagedTxtFile = "$txtFile.$([guid]::NewGuid().ToString('N')).tmp"
+            $stagedFiles.Add($stagedCsvFile)
+            $stagedFiles.Add($stagedTxtFile)
+            $exportedPromptCount = Export-AiPromptTextFiles -Prompts $unifiedPrompts -CsvPath $stagedCsvFile -TxtPath $stagedTxtFile
+        }
+
         Publish-StagedFile -StagedPath $stagedJsonFile -DestinationPath $jsonFile
         $stagedFiles.Remove($stagedJsonFile) | Out-Null
         $publishedFiles.Add($jsonFile)
@@ -3080,26 +4133,56 @@ function Invoke-AiPromptReport {
         Publish-StagedFile -StagedPath $stagedHtmlFile -DestinationPath $htmlFile
         $stagedFiles.Remove($stagedHtmlFile) | Out-Null
         $publishedFiles.Add($htmlFile)
+
+        if (-not $OmitPromptExport) {
+            Publish-StagedFile -StagedPath $stagedCsvFile -DestinationPath $csvFile
+            $stagedFiles.Remove($stagedCsvFile) | Out-Null
+            $publishedFiles.Add($csvFile)
+            Publish-StagedFile -StagedPath $stagedTxtFile -DestinationPath $txtFile
+            $stagedFiles.Remove($stagedTxtFile) | Out-Null
+            $publishedFiles.Add($txtFile)
+        }
         $reportPublished = $true
 
-        Write-PromptConsole "`n    Report summary:" -Color Cyan
-        Write-PromptField -Indent 6 -Label 'Total AI interactions' -Value $summaryObj.totalInteractions -Color Green
-        Write-PromptField -Indent 6 -Label 'Verbatim prompts' -Value $summaryObj.promptsWithTextCount -Color $(if ($summaryObj.promptsWithTextCount -gt 0) { [System.ConsoleColor]::Green } else { [System.ConsoleColor]::Gray })
-        Write-PromptField -Indent 6 -Label 'Metadata-only events' -Value $summaryObj.metadataOnlyCount
-        Write-PromptField -Indent 6 -Label 'Active AI users' -Value $summaryObj.uniqueUsers
-        Write-PromptField -Indent 6 -Label 'AI apps / hosts' -Value $summaryObj.uniqueApps
-        Write-PromptField -Indent 6 -Label 'Labeled resource hits' -Value $summaryObj.sensitiveResourceInteractions -Color $(if ($summaryObj.sensitiveResourceInteractions -gt 0) { [System.ConsoleColor]::Yellow } else { [System.ConsoleColor]::Gray })
-        Write-PromptField -Indent 6 -Label 'Web-grounded prompts' -Value $summaryObj.webSearchInteractions
-        Write-PromptField -Indent 6 -Label 'Security / policy flags' -Value $summaryObj.riskFlaggedInteractions -Color $(if ($summaryObj.riskFlaggedInteractions -gt 0) { [System.ConsoleColor]::Yellow } else { [System.ConsoleColor]::Green })
-        Write-PromptField -Indent 6 -Label 'Operational warnings' -Value $reportWarnings.Count -Color $(if ($reportWarnings.Count -gt 0) { [System.ConsoleColor]::Yellow } else { [System.ConsoleColor]::Green })
-        Write-PromptField -Indent 6 -Label 'Elapsed time' -Value "${durationSeconds}s"
+        $durText = if ($durationSeconds -ge 60) { '{0}m {1}s' -f [int][Math]::Floor($durationSeconds / 60), [int]($durationSeconds % 60) } else { "${durationSeconds}s" }
+        Write-PromptBanner -Title 'REPORT COMPLETE' -Color Green
+        Write-PromptHeader -Title 'Summary'
+        Write-PromptField -Label 'Tenant' -Value $activeTenantId
+        Write-PromptField -Label 'Window starts' -Value (Format-PromptWindowTime -Utc $startUtc)
+        Write-PromptField -Label 'Window ends' -Value (Format-PromptWindowTime -Utc $endUtc)
+        Write-PromptField -Label 'Users queried' -Value $queriedUserCount
+        Write-PromptField -Label 'Users with activity' -Value $summaryObj.uniqueUsers
+        Write-PromptField -Label 'Prompts (with text)' -Value $summaryObj.promptsWithTextCount -Color $(if ($summaryObj.promptsWithTextCount -gt 0) { [System.ConsoleColor]::Green } else { [System.ConsoleColor]::Yellow })
+        if ($summaryObj.metadataOnlyCount -gt 0) { Write-PromptField -Label 'Events without text' -Value $summaryObj.metadataOnlyCount }
+        Write-PromptField -Label 'AI apps / hosts' -Value $summaryObj.uniqueApps
+        if ($useAudit) {
+            Write-PromptField -Label 'Sensitive-file hits' -Value $summaryObj.sensitiveResourceInteractions -Color $(if ($summaryObj.sensitiveResourceInteractions -gt 0) { [System.ConsoleColor]::Yellow } else { [System.ConsoleColor]::Gray })
+            Write-PromptField -Label 'Risk / policy flags' -Value $summaryObj.riskFlaggedInteractions -Color $(if ($summaryObj.riskFlaggedInteractions -gt 0) { [System.ConsoleColor]::Yellow } else { [System.ConsoleColor]::Green })
+        }
+        Write-PromptField -Label 'Warnings' -Value $reportWarnings.Count -Color $(if ($reportWarnings.Count -gt 0) { [System.ConsoleColor]::Yellow } else { [System.ConsoleColor]::Green })
+        Write-PromptField -Label 'Duration' -Value $durText
+        Write-PromptConsole ''
+        Write-PromptField -Label 'HTML report' -Value $htmlFile -Color Green
+        Write-PromptField -Label 'JSON file' -Value $jsonFile -Color Green
+        if ($OmitPromptExport) {
+            Write-PromptField -Label 'Prompt CSV / text' -Value 'Skipped (-NoPromptExport)'
+        }
+        else {
+            Write-PromptField -Label 'Prompts CSV' -Value ("{0}  ({1} row(s))" -f $csvFile, $exportedPromptCount) -Color Green
+            Write-PromptField -Label 'Prompts text' -Value $txtFile -Color Green
+        }
 
-        Write-PromptConsole "`n    Saved report files:" -Color Cyan
-        Write-PromptField -Indent 6 -Label 'HTML summary report' -Value $htmlFile -Color Green
-        Write-PromptField -Indent 6 -Label 'JSON analysis file' -Value $jsonFile -Color Green
+        if ($summaryObj.promptsWithTextCount -eq 0 -and $interactionSucceededForAny) {
+            Write-PromptNote 'No prompts were found in this window. Try a longer window, e.g. -Days 30.'
+        }
+        if ($reportWarnings.Count -gt 0) {
+            Write-PromptHeader -Title 'Warnings'
+            $wIndex = 0
+            foreach ($w in $reportWarnings) { $wIndex++; Write-PromptConsole ("    {0}. {1}" -f $wIndex, $w) -Color Yellow }
+        }
 
         if (-not $SkipLaunch) {
-            Write-PromptConsole "`n  Opening HTML summary report in your default browser..." -Color Cyan
+            Write-PromptNote 'Opening the HTML report in your default browser...'
             try {
                 Start-Process -FilePath $htmlFile -ErrorAction Stop | Out-Null
             }
@@ -3109,12 +4192,15 @@ function Invoke-AiPromptReport {
             }
         }
 
-        Write-PromptConsole "  Report complete.`n" -Color Cyan
+        Write-PromptConsole ''
 
         if ($EmitResult) {
             return [pscustomobject]@{
                 HtmlReportPath                = $htmlFile
                 JsonReportPath                = $jsonFile
+                PromptsCsvPath                = $csvFile
+                PromptsTxtPath                = $txtFile
+                PromptsExportedCount          = $(if ($OmitPromptExport) { 0 } else { $exportedPromptCount })
                 TenantId                      = $activeTenantId
                 Environment                   = $GraphEnvironment
                 AuthenticationMode            = $authModeLabel
@@ -3135,7 +4221,11 @@ function Invoke-AiPromptReport {
         }
     }
     catch {
-        Write-PromptConsole "`n  [ERROR] AI Prompt Report failed: $($_.Exception.Message)`n" -Color Red
+        Write-PromptConsole ''
+        Write-PromptError 'The AI prompt report could not be completed.' -Indent 2
+        Write-PromptConsole ("      Reason: {0}" -f $_.Exception.Message) -Color Red
+        Write-PromptNote 'Run again with -Verbose or -Debug for technical detail. No report files were written.' -Indent 6
+        Write-PromptConsole ''
         throw "AI Prompt Report failed: $($_.Exception.Message)"
     }
     finally {
@@ -3166,6 +4256,30 @@ if ($MyInvocation.InvocationName -ne '.') {
     if ($DebugPreference -eq 'Inquire' -and -not $PSBoundParameters.ContainsKey('Confirm')) {
         $DebugPreference = 'Continue'
     }
+    if ($CreateApp) {
+        $setupParams = @{
+            Name             = $AppName
+            TargetTenantId   = $TenantId
+            CertificateFile  = $CertificateOutputPath
+            WithAudit        = [bool]$IncludePurviewAudit
+            DeviceCode       = [bool]$UseDeviceCode
+            GraphEnvironment = $Environment
+        }
+        if ($PSBoundParameters.ContainsKey('WhatIf')) { $setupParams['WhatIf'] = $WhatIfPreference }
+        if ($PSBoundParameters.ContainsKey('Confirm')) { $setupParams['Confirm'] = $ConfirmPreference }
+        try {
+            Invoke-AiPromptReportAppSetup @setupParams
+        }
+        catch {
+            Write-PromptConsole ''
+            Write-PromptError 'App setup did not complete.' -Indent 2
+            Write-PromptConsole ("      Reason: {0}" -f $_.Exception.Message) -Color Red
+            Write-PromptNote 'Nothing further was changed. Re-running -CreateApp is safe: existing items are reused.' -Indent 6
+            $global:LASTEXITCODE = 1
+            exit 1
+        }
+        return
+    }
     $invokeParams = @{
         ReportDays            = $Days
         WindowStart           = $StartDate
@@ -3186,11 +4300,16 @@ if ($MyInvocation.InvocationName -ne '.') {
         ExistingAuditQueryId   = $AuditQueryId
         AlwaysCreateAuditQuery = $ForceNewAuditQuery
         OmitPurviewAudit       = $SkipPurviewAudit
+        WithPurviewAudit       = $IncludePurviewAudit
+        AllUsers               = $AllUsers
+        ParallelCount          = $ThrottleLimit
+        WindowChunkDays        = $ChunkDays
         OmitInteractionHistory = $SkipInteractionHistory
         UserCap               = $MaxUsers
         PollSeconds           = $PollIntervalSeconds
         TimeoutSeconds        = $QueryTimeoutSeconds
         SkipLaunch            = $NoLaunch
+        OmitPromptExport      = $NoPromptExport
         EmitResult            = $PassThru
     }
     if ($PSBoundParameters.ContainsKey('WhatIf')) {
@@ -3199,5 +4318,13 @@ if ($MyInvocation.InvocationName -ne '.') {
     if ($PSBoundParameters.ContainsKey('Confirm')) {
         $invokeParams['Confirm'] = $ConfirmPreference
     }
-    Invoke-AiPromptReport @invokeParams
+    try {
+        Invoke-AiPromptReport @invokeParams
+    }
+    catch {
+        # The failure has already been explained on screen; set a failing exit code instead of dumping a stack trace.
+        $global:LASTEXITCODE = 1
+        Write-Verbose ($_ | Out-String)
+        exit 1
+    }
 }
