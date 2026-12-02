@@ -50,13 +50,22 @@
     still written).
 
     Finding an app you already have (read-only): prompt text needs an Entra app
-    with a certificate. When you do not pass -ClientId or a certificate, the
-    script offers to scan the tenant first (or run it any time with
-    -DiscoverApp). It signs in read-only (Application.Read.All), lists the
-    app registrations, checks which ones already have the Graph application
-    roles the report needs, and matches each app's registered certificates
-    against certificates on this computer (Windows certificate stores, plus any
-    folder given in -CertificateSearchPath).     Outcomes:
+    with a certificate. By default, when this run cannot already read prompt
+    text, the script scans without asking first. That is when no certificate
+    or secret is supplied, when the current Microsoft Graph session is
+    delegated, or when an app-only session does not have
+    AiEnterpriseInteraction.Read.All. It signs in read-only
+    (Application.Read.All) only when the current session cannot list apps,
+    lists the app registrations, checks which ones already have the Graph
+    application roles the report needs, and matches each app's registered
+    certificates against certificates on this computer (Windows certificate
+    stores, the script folder, plus any folder given in
+    -CertificateSearchPath). A ready app is used automatically: read-only and
+    least-privilege apps are preferred, and a high-privilege app is never
+    chosen unless you confirm it. The report then continues app-only in the
+    same run. -DiscoverApp still stops after the scan unless you accept an
+    app. -NoAutoDiscover restores the previous yes/no question.
+    -SkipInteractionHistory skips the scan. Outcomes:
       A - an app with every prompt role and a certificate you hold: use it now.
       C - an app with every prompt role whose certificate is not on this
           computer: listed first, as ready once that certificate is here
@@ -180,16 +189,24 @@
     report needs and a certificate you hold locally, then stop (or, when an app
     in outcome A is accepted, carry on and run the report as that app).
     Read-only: needs Application.Read.All (or Directory.Read.All) sign-in, or an
-    existing Graph session with it. Without this switch the same scan is only
-    offered when you run interactively without -ClientId or a certificate.
+    existing Graph session with it. The normal report run already scans
+    automatically when prompt text is not available; this switch is the
+    explicit scan that does not continue unless you accept an app.
+.PARAMETER NoAutoDiscover
+    Do not search for an existing app automatically. Restores the previous
+    behaviour: an interactive host is asked whether to run discovery, and a
+    non-interactive host does not discover on its own. -SkipInteractionHistory
+    also skips automatic discovery.
 .PARAMETER CertificateSearchPath
     One or more folders (or single .pfx/.cer/.pem files) searched for certificates
     during discovery, in addition to the Windows CurrentUser\My and
-    LocalMachine\My stores. Use 'Default' for ~/.local/share and the current
-    folder. Password-protected .pfx files are never opened during the scan: they
-    are matched through a .cer/.pem with the same name beside them, or by a
-    thumbprint file name, and the password is requested (masked, once) only
-    after you choose an app.
+    LocalMachine\My stores. When this is omitted, the script folder is searched
+    too. Use 'Default' for ~/.local/share and the current folder (the script
+    folder is still included). Password-protected .pfx files are never opened
+    during the scan: they are matched through a .cer/.pem with the same name
+    beside them, or by a thumbprint file name, and the password is requested
+    (masked, once) only after an app that needs that file is chosen. The
+    password is never printed or logged.
 .PARAMETER GrantMissingPermissions
     Mode (nothing else runs). Adds the missing report roles to the existing app
     given by -AppId: updates its requested permissions and grants admin consent.
@@ -252,12 +269,13 @@
     permissions, then prints the exact command line to run the report.
 .EXAMPLE
     .\ai-prompt-report.ps1 -Days 7
-    Connects interactively to Microsoft Graph and queries the past 7 days.
-    Verbatim prompt text needs an app-only session (see -CreateApp). A delegated
-    sign-in cannot read prompt text: the script says so and asks before any
-    metadata-only report, and stops when the host is not interactive unless
-    -SkipInteractionHistory is passed. Writes JSON, HTML, a prompts-only CSV
-    and a plain-text prompt file, and opens the HTML summary.
+    Tries to obtain verbatim prompt text. When no certificate or secret is
+    available, searches for an existing app and local certificate without
+    asking first, connects app-only when a ready app is found, and writes the
+    report. If none is usable, asks "Continue without prompt text?" (default
+    No). A non-interactive host that cannot sign in for that search stops
+    without writing a metadata-only report. Pass -NoAutoDiscover to be asked
+    before the search, or -SkipInteractionHistory for Purview metadata only.
 .EXAMPLE
     .\ai-prompt-report.ps1 -Days 7 -NoLaunch -NoPromptExport
     Writes only the HTML and JSON reports (no prompts CSV or text file) and
@@ -302,34 +320,34 @@
     on each queried user. Copilot Studio agent conversations are not returned by
     this API; use -IncludePurviewAudit for their metadata.
 
-    Version 1.5.0
-    - A reused delegated Graph session is no longer silent. [1/4] prints the
-      auth mode, the app display name (or "No app - signed-in user (delegated)"),
-      and whether prompt text can be collected, including the delegated-session
-      explanation. Interactive hosts are offered discovery (disconnect first when
-      a signed-in session is already connected) and must answer
-      "Continue without prompt text?" (default No). Non-interactive hosts stop
-      unless -SkipInteractionHistory is passed. A metadata-only report is never
-      produced silently.
-    - Step numbers only move forward. A skipped prompt step is not shown between
-      Purview submit and collect. When Purview is the only source because prompt
-      text is unavailable, it is labelled as the fallback. Elapsed time since
-      the Purview search was submitted is printed when results are collected.
-    - Discovery lists an app that already has every prompt role but whose
-      certificate is not on this computer (outcome C) ahead of an app that
-      needs roles added (outcome B).
-    - Apps whose required permissions are configured but not admin-consented
-      stay in the list ("0/3 granted (3 configured, consent pending)"), including
-      when no local certificate is present, and rank above apps that need new
-      roles. The fix is -GrantMissingPermissions or Grant admin consent.
-    - With -IncludePurviewAudit, prompt-text roles are scored first and the
-      audit roles are optional extras.
-    - Generated commands set AIPROMPT_PFX_PASSWORD with
-      Read-Host 'PFX password' -MaskInput (PowerShell 7) instead of a password
-      literal. Windows PowerShell 5.1 guidance does not type the password into
-      history.
-    - The summary, HTML report, and JSON metadata record auth mode, app name,
-      and whether prompt text was collected.
+    Version 1.6.0
+    - The default is to obtain verbatim prompt text. When no certificate or
+      secret is supplied, or the current Graph session is delegated, or an
+      app-only session does not list AiEnterpriseInteraction.Read.All, the
+      script runs app and certificate discovery without asking first.
+      Windows certificate stores, the script folder, and -CertificateSearchPath
+      are searched.
+    - One or more ready apps (every prompt role and a local certificate) are
+      ranked read-only / least-privilege first. The best one is used
+      automatically, any delegated session is disconnected, and the report
+      continues app-only in the same run. The app and the reason are printed.
+      A high-privilege app is never auto-selected; an interactive host is
+      asked, and the default answer is No.
+    - If nothing is usable, discovery results and the ACTION NEEDED notice are
+      printed, then "Continue without prompt text?" (default No), as in 1.5.0.
+    - -NoAutoDiscover restores the 1.5.0 discovery question.
+      -SkipInteractionHistory skips discovery. -DiscoverApp still stops after
+      the scan unless you accept an app. -UseDeviceCode is still supported for
+      the read-only discovery sign-in.
+    - A non-interactive host still discovers when the current session can read
+      app registrations, or when -UseDeviceCode is passed. If discovery needs
+      an interactive sign-in that cannot happen, the script exits 1 and does
+      not write a metadata-only report.
+    - Discovery sign-in stays read-only (Application.Read.All). -CreateApp,
+      -GrantMissingPermissions and -AddCertificateToApp stay explicit and are
+      never invoked automatically.
+    - metadata.appSelection is Supplied, AutoDiscovered, ReusedSession, or
+      Delegated. Certificate passwords and client secrets are never printed.
 #>
 
 #requires -Version 5.1
@@ -428,6 +446,8 @@ param(
 
     [switch]$DiscoverApp,
 
+    [switch]$NoAutoDiscover,
+
     [string[]]$CertificateSearchPath,
 
     [switch]$GrantMissingPermissions,
@@ -444,7 +464,8 @@ param(
     [switch]$PassThru
 )
 
-$script:AiPromptReportVersion = '1.5.0'
+$script:AiPromptReportVersion = '1.6.0'
+$script:AiPromptReportDirectory = if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) { $PSScriptRoot } else { (Get-Location).ProviderPath }
 $script:PurviewAiOperations = @(
     'CopilotInteraction',
     'ConnectedAIAppInteraction',
@@ -1113,7 +1134,8 @@ function Connect-PromptReportGraph {
         [string]$SecretEnvVar,
         [string]$GraphEnvironment = 'Global',
         [System.Security.Cryptography.X509Certificates.X509Certificate2]$CertObject,
-        [switch]$OmitPurviewAudit
+        [switch]$OmitPurviewAudit,
+        [switch]$DeviceCode
     )
 
     $requiredCommands = @('Connect-MgGraph', 'Invoke-MgGraphRequest', 'Get-MgContext', 'Disconnect-MgGraph')
@@ -1203,6 +1225,7 @@ function Connect-PromptReportGraph {
         if (-not [string]::IsNullOrWhiteSpace($AppClientId)) {
             $connectParams.ClientId = $AppClientId
         }
+        if ($DeviceCode) { $connectParams.UseDeviceCode = $true }
     }
 
     Connect-MgGraph @connectParams | Out-Null
@@ -2670,7 +2693,7 @@ li { margin-bottom: 6px; }
 <header>
   <div>
     <h1>Microsoft 365 &amp; Purview AI Prompt Report</h1>
-    <p class="muted">Tenant: $(& $encode $Metadata.tenantId) ($(& $encode $Metadata.environment)) | Auth: $(& $encode $Metadata.authenticationMode) ($(& $encode $Metadata.authenticatedAs)) | App: $(& $encode $Metadata.applicationName) | Prompt text collected: $(& $encode $Metadata.promptTextCollected) | Window: $(& $encode $Metadata.filterStartDateTimeUtc) to $(& $encode $Metadata.filterEndDateTimeUtc)</p>
+    <p class="muted">Tenant: $(& $encode $Metadata.tenantId) ($(& $encode $Metadata.environment)) | Auth: $(& $encode $Metadata.authenticationMode) ($(& $encode $Metadata.authenticatedAs)) | App: $(& $encode $Metadata.applicationName) | App selection: $(& $encode $Metadata.appSelection) | Prompt text collected: $(& $encode $Metadata.promptTextCollected) | Window: $(& $encode $Metadata.filterStartDateTimeUtc) to $(& $encode $Metadata.filterEndDateTimeUtc)</p>
     <p class="muted">Purview Audit Status: $(& $encode $Metadata.purviewAuditStatus) | Prompt Content Coverage: $(& $encode $Metadata.promptContentAccess) | JSON Data File: <code>$(& $encode $JsonLeafName)</code></p>
   </div>
   <button type="button" id="theme-toggle" class="secondary">Toggle light / dark</button>
@@ -3100,7 +3123,8 @@ function Write-PromptAppPermissionNotice {
         [Parameter(Mandatory)][ValidateSet('NoApp', 'Delegated', 'MissingRole', 'Forbidden')][string]$Reason,
         [string]$TenantId,
         [string]$ClientId,
-        [AllowNull()][System.Collections.Generic.List[string]]$WarningList
+        [AllowNull()][System.Collections.Generic.List[string]]$WarningList,
+        [switch]$DiscoveryAlreadyRan
     )
 
     $missing = switch ($Reason) {
@@ -3144,6 +3168,9 @@ function Write-PromptAppPermissionNotice {
     Write-PromptConsole '               -CertificatePath <file.pfx> -CertificatePasswordEnvironmentVariable <ENVVAR>' -Color Cyan
     Write-PromptConsole ''
     Write-PromptNote 'Also required: a Microsoft 365 Copilot licence on every user you want to report on.'
+    if ($DiscoveryAlreadyRan) {
+        Write-PromptNote 'Discovery already ran in this session. The result is printed above. Nothing in the tenant was changed.'
+    }
     Write-PromptNote 'Prompt text will not be collected with this sign-in. The script stops unless you confirm a metadata-only report, or you passed -SkipInteractionHistory.'
     Write-PromptConsole $rule -Color Yellow
 }
@@ -4040,10 +4067,13 @@ function Get-PromptDiscoveryAssessment {
 
 # Expands -CertificateSearchPath. The word 'Default' means ~/.local/share and the current folder on Linux/macOS
 # (Windows searches its certificate stores automatically, so 'Default' adds nothing there).
+# When no explicit folder is given, the script folder is included as well. Windows certificate stores are searched
+# separately by Get-PromptLocalCertificate.
 function Resolve-PromptCertificateSearchPath {
     param([AllowNull()][string[]]$Path)
     $isWindowsHost = ($PSVersionTable.PSVersion.Major -lt 6) -or ($IsWindows -eq $true)
     $out = [System.Collections.Generic.List[string]]::new()
+    $sawExplicit = $false
     foreach ($p in @($Path | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })) {
         if ($p.Trim() -ieq 'Default') {
             if (-not $isWindowsHost) {
@@ -4051,9 +4081,23 @@ function Resolve-PromptCertificateSearchPath {
                 $out.Add((Get-Location).ProviderPath)
             }
         }
-        else { $out.Add($p) }
+        else {
+            $sawExplicit = $true
+            $out.Add($p)
+        }
     }
-    return , $out.ToArray()
+    if (-not $sawExplicit) {
+        $scriptDir = [string]$script:AiPromptReportDirectory
+        if (-not [string]::IsNullOrWhiteSpace($scriptDir)) {
+            $already = $false
+            foreach ($existing in $out) {
+                if ($existing.TrimEnd('\', '/') -eq $scriptDir.TrimEnd('\', '/')) { $already = $true; break }
+            }
+            if (-not $already) { $out.Add($scriptDir) }
+        }
+    }
+    # Write each path to the pipeline so a single folder stays a string after @().
+    foreach ($item in $out) { $item }
 }
 
 # Returns the Entra admin center link for an app registration page (apiPermissions or credentials).
@@ -4502,6 +4546,8 @@ function Invoke-PromptAppDiscovery {
         [string[]]$SearchPath,
         [switch]$DeviceCode,
         [switch]$OfferUse,
+        [switch]$AutoSelect,
+        [bool]$CanAsk = $true,
         [switch]$NoConfirm,
         [string]$CurrentAppId,
         [AllowNull()][System.Collections.Generic.List[string]]$WarningList
@@ -4510,7 +4556,7 @@ function Invoke-PromptAppDiscovery {
     $requirements = Get-PromptReportRoleRequirement -WithAudit:$WithAudit
     $readScopes = @('Application.Read.All', 'Application.ReadWrite.All', 'Directory.Read.All', 'Directory.ReadWrite.All')
     $openedSession = $false
-    $result = [pscustomobject]@{ Outcome = 'Skipped'; Recommended = $null; UseApp = $null; TenantId = ''; Reason = ''; AlreadyCurrent = $false }
+    $result = [pscustomobject]@{ Outcome = 'Skipped'; Recommended = $null; UseApp = $null; TenantId = ''; Reason = ''; AlreadyCurrent = $false; SelectionWhy = '' }
 
     try {
         Write-PromptHeader -Title 'Find an existing app and certificate (read-only)'
@@ -4605,7 +4651,15 @@ function Invoke-PromptAppDiscovery {
 
         if ($assessment.Outcome -eq 'A') {
             $rec = $assessment.Recommended
-            if (-not [string]::IsNullOrWhiteSpace($CurrentAppId) -and $rec.AppId -eq $CurrentAppId) {
+            if ($AutoSelect) {
+                $picked = Resolve-PromptAutoSelectedApp -Assessment $assessment -CanAsk $CanAsk -WarningList $WarningList
+                if ($null -ne $picked) { $result.SelectionWhy = [string]$picked.Why }
+                if ($null -ne $picked -and $null -ne $picked.UseApp) {
+                    $picked.UseApp.TenantId = $tenantId
+                    $result.UseApp = $picked.UseApp
+                }
+            }
+            elseif (-not [string]::IsNullOrWhiteSpace($CurrentAppId) -and $rec.AppId -eq $CurrentAppId) {
                 Write-PromptOk 'This run is already using the recommended app.'
                 $result.AlreadyCurrent = $true
             }
@@ -4623,6 +4677,7 @@ function Invoke-PromptAppDiscovery {
                             Thumbprint  = $loaded.Thumbprint
                             Source      = $loaded.Path
                         }
+                        $result.SelectionWhy = "Accepted from -DiscoverApp."
                         Write-PromptOk "Continuing this run as '$($rec.Name)'."
                     }
                     catch {
@@ -5309,6 +5364,268 @@ function Get-PromptConnectedApplicationName {
     return $AppClientId
 }
 
+# Relative privilege of an app that is already allowed to read prompt text.
+# Broad directory read roles weigh more than a narrow reporting role set. High-privilege roles are excluded earlier.
+function Get-PromptPrivilegeWeight {
+    param($Candidate)
+    $weight = @($Candidate.GrantedRoles | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) }).Count
+    foreach ($role in @($Candidate.GrantedRoles)) {
+        if ([string]$role -match '^(Directory|Organization)\.Read\.All$') { $weight += 5 }
+    }
+    if ($weight -lt 1) { $weight = 1 }
+    return $weight
+}
+
+# Picks the app automatic discovery may use. Ready high-privilege apps are never returned as an unprompted choice.
+function Select-PromptAutoUseCandidate {
+    param([AllowEmptyCollection()][AllowNull()][object[]]$Full)
+
+    $all = @($Full | Where-Object { $null -ne $_ })
+    $high = @($all | Where-Object { $_.IsHighPriv })
+    $certTicks = { if ($null -ne $_.BestHit -and $null -ne $_.BestHit.KeyEnd) { $_.BestHit.KeyEnd.Ticks } else { [int64]0 } }
+    $safe = @(
+        $all | Where-Object { -not $_.IsHighPriv } |
+            Sort-Object `
+                @{ Expression = { [int]$_.NameScore }; Descending = $true }, `
+                @{ Expression = { Get-PromptPrivilegeWeight $_ } }, `
+                @{ Expression = $certTicks; Descending = $true }, `
+                @{ Expression = { [string]$_.Name } }
+    )
+
+    if ($safe.Count -gt 0) {
+        $chosen = $safe[0]
+        $until = if ($null -ne $chosen.BestHit -and $null -ne $chosen.BestHit.KeyEnd) { $chosen.BestHit.KeyEnd.ToString('yyyy-MM-dd') } else { 'unknown' }
+        $whyParts = [System.Collections.Generic.List[string]]::new()
+        $whyParts.Add('Every prompt role is granted and a matching certificate is on this computer.')
+        $whyParts.Add(('Preferred as the least-privileged ready app (read-only name score {0}, privilege weight {1}, certificate until {2}).' -f $chosen.NameScore, (Get-PromptPrivilegeWeight $chosen), $until))
+        if ($safe.Count -gt 1) {
+            $whyParts.Add(('{0} other ready app(s) were not used.' -f ($safe.Count - 1)))
+        }
+        if ($high.Count -gt 0) {
+            $names = (@($high | ForEach-Object { [string]$_.Name }) -join ', ')
+            $whyParts.Add(('High-privilege app(s) were not auto-selected: {0}.' -f $names))
+        }
+        return [pscustomobject]@{
+            Candidate       = $chosen
+            Ranked          = $safe
+            NeedsPrompt     = $false
+            SkippedHighPriv = $high
+            Why             = ($whyParts -join ' ')
+        }
+    }
+
+    if ($high.Count -gt 0) {
+        $rankedHigh = @(
+            $high | Sort-Object `
+                @{ Expression = { @($_.HighPrivRoles).Count } }, `
+                @{ Expression = { [int]$_.NameScore }; Descending = $true }, `
+                @{ Expression = $certTicks; Descending = $true }, `
+                @{ Expression = { [string]$_.Name } }
+        )
+        $chosen = $rankedHigh[0]
+        $roles = (@($chosen.HighPrivRoles) -join ', ')
+        return [pscustomobject]@{
+            Candidate       = $chosen
+            Ranked          = @($chosen)
+            NeedsPrompt     = $true
+            SkippedHighPriv = $high
+            Why             = ('Only ready app(s) are flagged high-privilege ({0}). A high-privilege app is not used unless you confirm it.' -f $roles)
+        }
+    }
+    return $null
+}
+
+# True when a certificate can be loaded without asking (store, unprotected file, or AIPROMPT_PFX_PASSWORD already set).
+# The environment value is never returned or written.
+function Test-PromptCertificatePasswordReady {
+    param($CertRecord)
+    if ($null -eq $CertRecord) { return $false }
+    $holder = $CertRecord.BestHolder
+    if ($null -eq $holder) { return $false }
+    if (-not $holder.NeedsPassword) { return $true }
+    return -not [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable('AIPROMPT_PFX_PASSWORD'))
+}
+
+# Removes a certificate password from a message before it is printed. The environment value is not logged.
+function ConvertTo-PromptRedactedText {
+    param([AllowNull()][string]$Text)
+    $safe = [string]$Text
+    $envPw = [Environment]::GetEnvironmentVariable('AIPROMPT_PFX_PASSWORD')
+    if (-not [string]::IsNullOrEmpty($envPw) -and $safe.Contains($envPw)) {
+        $safe = $safe.Replace($envPw, '***')
+    }
+    return $safe
+}
+
+# Loads a ready app for automatic use, or returns no app when the only choices are high-privilege or locked certificates.
+function Resolve-PromptAutoSelectedApp {
+    param(
+        $Assessment,
+        [bool]$CanAsk = $true,
+        [AllowNull()][System.Collections.Generic.List[string]]$WarningList
+    )
+
+    $pick = Select-PromptAutoUseCandidate -Full $Assessment.Full
+    if ($null -eq $pick) { return $null }
+
+    $chosen = $null
+    $loaded = $null
+    $why = [string]$pick.Why
+    $attempt = @()
+
+    if ($pick.NeedsPrompt) {
+        Write-PromptConsole ''
+        Write-PromptWarning -WarningList $WarningList -Message $why
+        $useHigh = $false
+        if ($CanAsk) {
+            $roles = (@($pick.Candidate.HighPrivRoles) -join ', ')
+            $useHigh = Read-PromptYesNo -Question ("The only ready app '{0}' is flagged high-privilege ({1}). Use it for this run anyway?" -f $pick.Candidate.Name, $roles) -DefaultYes $false
+        }
+        else {
+            Write-PromptNote 'Not auto-selected: a high-privilege app is never used unless you confirm it, and this host cannot ask.'
+        }
+        if (-not $useHigh) {
+            return [pscustomobject]@{ UseApp = $null; Why = $why }
+        }
+        $why = "Confirmed for this run even though it is flagged high-privilege ($(@($pick.Candidate.HighPrivRoles) -join ', ')). No read-only ready app was available."
+        $attempt = @($pick.Candidate)
+    }
+    else {
+        $attempt = @($pick.Ranked)
+    }
+
+    foreach ($cand in $attempt) {
+        $certRec = $cand.BestHit.Cert
+        if (-not (Test-PromptCertificatePasswordReady -CertRecord $certRec) -and -not $CanAsk) {
+            Write-PromptNote ("Skipping '{0}': its certificate needs a password and this host cannot prompt. Set AIPROMPT_PFX_PASSWORD for this session. The password is not printed or logged." -f $cand.Name)
+            continue
+        }
+        try {
+            $loaded = Get-PromptCertificateForUse -CertRecord $certRec
+            $chosen = $cand
+            break
+        }
+        catch {
+            $safeMsg = ConvertTo-PromptRedactedText -Text $_.Exception.Message
+            Write-PromptWarning -WarningList $WarningList -Message ("Could not load the certificate for '{0}': {1}" -f $cand.Name, $safeMsg)
+        }
+    }
+
+    if ($null -eq $chosen) {
+        return [pscustomobject]@{ UseApp = $null; Why = $why }
+    }
+
+    $useApp = [pscustomobject]@{
+        AppId       = [string]$chosen.AppId
+        Name        = [string]$chosen.Name
+        TenantId    = ''
+        Certificate = $loaded.Certificate
+        Thumbprint  = [string]$loaded.Thumbprint
+        Source      = [string]$loaded.Path
+    }
+
+    Write-PromptConsole ''
+    Write-PromptOk ("Auto-selected '{0}' for this run." -f $chosen.Name)
+    Write-PromptField -Label 'Application (client) ID' -Value $chosen.AppId -Color Green
+    Write-PromptField -Label 'Why' -Value $why -Color Green
+    $loc = Get-PromptCertificateLocationText -CertRecord $chosen.BestHit.Cert
+    Write-PromptField -Label 'Certificate' -Value ("{0}  ({1})" -f $loaded.Thumbprint, $loc)
+    Write-PromptNote 'The report continues with this app. -CreateApp, -GrantMissingPermissions and -AddCertificateToApp were not used.'
+
+    return [pscustomobject]@{ UseApp = $useApp; Why = $why }
+}
+
+# Decides whether this run should discover an app, reuse a session, or stop before any metadata-only report.
+# Discovery sign-in is not started here. Tenant-changing modes are never selected.
+function Get-PromptReportAccessPlan {
+    param(
+        [bool]$AppOnlyCredentials = $false,
+        [bool]$HasClientId = $false,
+        [bool]$HasExistingSession = $false,
+        [string]$ExistingAuthType = '',
+        [AllowEmptyCollection()][AllowNull()][string[]]$ExistingScopes,
+        [string]$ExistingClientId = '',
+        [string]$RequestedClientId = '',
+        [bool]$OmitInteractionHistory = $false,
+        [bool]$NoAutoDiscover = $false,
+        [bool]$ExplicitDiscover = $false,
+        [bool]$CanAsk = $false,
+        [bool]$DeviceCode = $false
+    )
+
+    $scopes = @($ExistingScopes | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { [string]$_ })
+    $isAppOnly = $HasExistingSession -and ($ExistingAuthType -ieq 'AppOnly')
+    $isDelegated = $HasExistingSession -and -not $isAppOnly
+    $rolesKnown = $isAppOnly -and ($scopes.Count -gt 0)
+    $hasPromptRole = $scopes -contains 'AiEnterpriseInteraction.Read.All'
+    $reusableAppOnly = $isAppOnly -and ((-not $rolesKnown) -or $hasPromptRole)
+    $clientMatches = [string]::IsNullOrWhiteSpace($RequestedClientId) -or
+        $ExistingClientId.Equals($RequestedClientId, [System.StringComparison]::OrdinalIgnoreCase)
+    $readScopes = @('Application.Read.All', 'Application.ReadWrite.All', 'Directory.Read.All', 'Directory.ReadWrite.All')
+    $canReadApps = $HasExistingSession -and (@($scopes | Where-Object { $_ -in $readScopes }).Count -gt 0)
+    $insufficientAppOnly = $isAppOnly -and $rolesKnown -and -not $hasPromptRole
+
+    $plan = {
+        param([string]$Action, [bool]$DisconnectFirst, [string]$Reason)
+        [pscustomobject]@{
+            Action          = $Action
+            DisconnectFirst = $DisconnectFirst
+            Reason          = $Reason
+        }
+    }
+
+    if ($OmitInteractionHistory -and -not $ExplicitDiscover) {
+        return (& $plan 'SkipDiscovery' $false 'Interaction history was skipped, so discovery is not run.')
+    }
+    if ($ExplicitDiscover -and -not $AppOnlyCredentials) {
+        return (& $plan 'ExplicitDiscover' $false 'Explicit -DiscoverApp runs the scan and stops unless an app is accepted.')
+    }
+    if ($AppOnlyCredentials) {
+        return (& $plan 'UseSupplied' $false 'A certificate or client secret was supplied.')
+    }
+    if ($NoAutoDiscover) {
+        return (& $plan 'LegacyOffer' $false '-NoAutoDiscover restores the previous discovery question.')
+    }
+    if ($reusableAppOnly -and (-not $HasClientId -or $clientMatches)) {
+        return (& $plan 'ReuseSession' $false 'The existing app-only session can read prompt text.')
+    }
+    if ($HasClientId -and -not $isDelegated -and -not $insufficientAppOnly) {
+        $disconnect = $HasExistingSession -and -not $clientMatches
+        if ((-not $HasExistingSession -or $disconnect) -and -not $CanAsk -and -not $DeviceCode) {
+            return (& $plan 'StopNeedSignIn' $false 'Stopped: -ClientId was supplied without a certificate or secret, so sign-in would be delegated and cannot read prompt text. This host is not interactive, so no metadata-only report was written. Pass a certificate, pass -UseDeviceCode, or run again in an interactive session. Pass -SkipInteractionHistory for a Purview metadata report.')
+        }
+        return (& $plan 'ConnectDelegated' $disconnect '-ClientId was supplied without a certificate or secret.')
+    }
+
+    if (-not $canReadApps -and -not $CanAsk -and -not $DeviceCode) {
+        if ($insufficientAppOnly) {
+            $reason = 'Stopped: the connected app cannot read prompt text (AiEnterpriseInteraction.Read.All is not granted) and cannot list app registrations. Discovery needs an interactive sign-in, and this host is not interactive, so no metadata-only report was written. Run again where you can sign in, pass -UseDeviceCode, or pass -SkipInteractionHistory for a Purview metadata report.'
+        }
+        else {
+            $reason = 'Stopped: prompt text needs an app-only session with AiEnterpriseInteraction.Read.All. Finding that app needs an interactive sign-in (Application.Read.All), and this host is not interactive, so no metadata-only report was written. Run again in an interactive session, pass -UseDeviceCode, or pass -SkipInteractionHistory for a Purview metadata report.'
+        }
+        return (& $plan 'StopNeedSignIn' $false $reason)
+    }
+
+    $disconnectFirst = $HasExistingSession -and -not $canReadApps
+    return (& $plan 'AutoDiscover' $disconnectFirst 'No usable app-only session for prompt text; discovery will run.')
+}
+
+# Copies a discovery result into the variables used for the app-only Graph connection.
+function Get-PromptUseAppConnection {
+    param($UseApp)
+    $certificate = $null
+    $thumbprint = ''
+    if ($null -ne $UseApp.Certificate) { $certificate = $UseApp.Certificate }
+    else { $thumbprint = [string]$UseApp.Thumbprint }
+    return [pscustomobject]@{
+        ClientId    = [string]$UseApp.AppId
+        TenantId    = [string]$UseApp.TenantId
+        Thumbprint  = $thumbprint
+        Certificate = $certificate
+    }
+}
+
 # Stops a delegated run unless the operator confirms a metadata-only report. Default answer is No.
 function Assert-PromptDelegatedReportAllowed {
     param([bool]$CanAsk)
@@ -5356,6 +5673,7 @@ function Invoke-AiPromptReport {
         [switch]$SkipLaunch,
         [switch]$OmitPromptExport,
         [switch]$DoDiscoverApp,
+        [switch]$NoAutoDiscover,
         [string[]]$CertSearchPath,
         [switch]$DeviceCode,
         [switch]$EmitResult
@@ -5479,78 +5797,181 @@ function Invoke-AiPromptReport {
             Write-PromptField -Label 'Prompts text' -Value $txtFile
         }
 
-        # Optional discovery of an existing app + certificate (read-only). Offered automatically when no app is supplied.
+        # Decide how this run will obtain prompt text. Automatic discovery does not ask first.
         $certObject = $null
         $appSupplied = [bool]($CertThumbprint -or $CertPath -or $SecretEnvVar)
         $discoveryDone = $false
         $discoveryOffered = $false
-        $runDiscovery = [bool]$DoDiscoverApp
         $noConfirm = ($ConfirmPreference -eq 'None')
         $canAsk = Test-PromptCanAsk -NoConfirm $noConfirm
         $metadataOnlyAccepted = [bool]$OmitInteractionHistory
         $noticeShown = $false
         $resolvedSearchPath = @(Resolve-PromptCertificateSearchPath -Path $CertSearchPath)
+        $appSelection = 'Delegated'
+        $autoSelectionWhy = ''
+        $disconnectBeforeConnect = $false
         $offerCtx = if (Get-Command Get-MgContext -ErrorAction SilentlyContinue) { Get-MgContext } else { $null }
         $offerAuth = [string](Get-SafePropertyValue -InputObject $offerCtx -Name 'AuthType')
+        $offerScopes = @(Get-SafePropertyValue -InputObject $offerCtx -Name 'Scopes' | Where-Object { $_ } | ForEach-Object { [string]$_ })
+        $offerTenant = [string](Get-SafePropertyValue -InputObject $offerCtx -Name 'TenantId')
+        $offerClientId = [string](Get-SafePropertyValue -InputObject $offerCtx -Name 'ClientId')
         $offerIsAppOnly = ($offerAuth -ieq 'AppOnly')
-        $delegatedSessionConnected = ($null -ne $offerCtx) -and -not $offerIsAppOnly -and -not [string]::IsNullOrWhiteSpace([string](Get-SafePropertyValue -InputObject $offerCtx -Name 'TenantId'))
+        $delegatedSessionConnected = ($null -ne $offerCtx) -and -not $offerIsAppOnly -and -not [string]::IsNullOrWhiteSpace($offerTenant)
+        $hasExistingSession = ($null -ne $offerCtx) -and -not [string]::IsNullOrWhiteSpace($offerTenant)
         $noAppLabel = 'No app - signed-in user (delegated)'
-        $delegatedMsg = 'Connected with Delegated permissions: Microsoft Graph getAllEnterpriseInteractions only supports Application permission AiEnterpriseInteraction.Read.All (and a Microsoft 365 Copilot license on queried users). No app is used for this session. Purview AI audit records are metadata only; use -ClientId, -TenantId, and -CertificateThumbprint / -CertificatePath to include verbatim prompt text. If this reused a signed-in session, run Disconnect-MgGraph and then -DiscoverApp.'
+        $delegatedMsg = 'Connected with Delegated permissions: Microsoft Graph getAllEnterpriseInteractions only supports Application permission AiEnterpriseInteraction.Read.All (and a Microsoft 365 Copilot license on queried users). No app is used for this session. Purview AI audit records are metadata only; use -ClientId, -TenantId, and -CertificateThumbprint / -CertificatePath to include verbatim prompt text.'
 
-        if (-not $runDiscovery -and -not $appSupplied -and [string]::IsNullOrWhiteSpace($AppClientId) -and -not $OmitInteractionHistory -and -not $offerIsAppOnly -and -not $delegatedSessionConnected) {
-            if ($canAsk) {
-                Write-PromptConsole ''
-                Write-PromptNote 'No app or certificate was supplied. Reading prompt text needs an Entra app with a certificate.'
-                $lookQuestion = if ($delegatedSessionConnected) {
-                    'A signed-in (delegated) session is already connected. Disconnect it and look for an existing app and certificate? (read-only)'
+        $plan = Get-PromptReportAccessPlan `
+            -AppOnlyCredentials $appSupplied `
+            -HasClientId (-not [string]::IsNullOrWhiteSpace($AppClientId)) `
+            -HasExistingSession $hasExistingSession `
+            -ExistingAuthType $offerAuth `
+            -ExistingScopes $offerScopes `
+            -ExistingClientId $offerClientId `
+            -RequestedClientId $AppClientId `
+            -OmitInteractionHistory ([bool]$OmitInteractionHistory) `
+            -NoAutoDiscover ([bool]$NoAutoDiscover) `
+            -ExplicitDiscover ([bool]$DoDiscoverApp) `
+            -CanAsk $canAsk `
+            -DeviceCode ([bool]$DeviceCode)
+
+        switch ($plan.Action) {
+            'StopNeedSignIn' { throw $plan.Reason }
+            'ReuseSession' { $appSelection = 'ReusedSession' }
+            'UseSupplied' { $appSelection = 'Supplied' }
+            'ConnectDelegated' {
+                if ($plan.DisconnectFirst) {
+                    try { Disconnect-MgGraph -ErrorAction Stop | Out-Null } catch { Write-Debug "Disconnect before delegated sign-in failed: $($_.Exception.Message)" }
+                    $offerCtx = $null
+                    $delegatedSessionConnected = $false
+                    $offerIsAppOnly = $false
+                    $hasExistingSession = $false
+                }
+            }
+            'ExplicitDiscover' {
+                $disc = Invoke-PromptAppDiscovery `
+                    -GraphRoot $graphRoot `
+                    -AllowedHost $graphHost `
+                    -GraphEnvironment $GraphEnvironment `
+                    -TargetTenantId $TargetTenantId `
+                    -WithAudit:$WithPurviewAudit `
+                    -SearchPath $resolvedSearchPath `
+                    -DeviceCode:$DeviceCode `
+                    -OfferUse `
+                    -NoConfirm:$noConfirm `
+                    -WarningList $reportWarnings
+                $discoveryDone = $true
+                if ($null -ne $disc.UseApp) {
+                    $pickedConn = Get-PromptUseAppConnection -UseApp $disc.UseApp
+                    $AppClientId = $pickedConn.ClientId
+                    $TargetTenantId = $pickedConn.TenantId
+                    $CertThumbprint = $pickedConn.Thumbprint
+                    $CertPath = ''
+                    $SecretEnvVar = ''
+                    $certObject = $pickedConn.Certificate
+                    $appSupplied = $true
+                    $appSelection = 'AutoDiscovered'
+                    $autoSelectionWhy = [string]$disc.SelectionWhy
+                    $disconnectBeforeConnect = $true
                 }
                 else {
-                    'Look for an existing app and certificate you can use? (read-only)'
+                    Write-PromptConsole ''
+                    Write-PromptNote 'Stopping after discovery (no app was selected for this run). Nothing was changed and no report was written.'
+                    if ($EmitResult) { return $disc }
+                    return
                 }
-                $discoveryOffered = $true
-                $runDiscovery = Read-PromptYesNo -Question $lookQuestion
-                if ($runDiscovery -and $delegatedSessionConnected) {
+            }
+            'LegacyOffer' {
+                if (-not $appSupplied -and [string]::IsNullOrWhiteSpace($AppClientId) -and -not $OmitInteractionHistory -and -not $offerIsAppOnly -and -not $delegatedSessionConnected) {
+                    if ($canAsk) {
+                        Write-PromptConsole ''
+                        Write-PromptNote 'No app or certificate was supplied. Reading prompt text needs an Entra app with a certificate.'
+                        $discoveryOffered = $true
+                        if (Read-PromptYesNo -Question 'Look for an existing app and certificate you can use? (read-only)') {
+                            $disc = Invoke-PromptAppDiscovery `
+                                -GraphRoot $graphRoot `
+                                -AllowedHost $graphHost `
+                                -GraphEnvironment $GraphEnvironment `
+                                -TargetTenantId $TargetTenantId `
+                                -WithAudit:$WithPurviewAudit `
+                                -SearchPath $resolvedSearchPath `
+                                -DeviceCode:$DeviceCode `
+                                -OfferUse `
+                                -NoConfirm:$noConfirm `
+                                -WarningList $reportWarnings
+                            $discoveryDone = $true
+                            if ($null -ne $disc.UseApp) {
+                                $pickedConn = Get-PromptUseAppConnection -UseApp $disc.UseApp
+                                $AppClientId = $pickedConn.ClientId
+                                $TargetTenantId = $pickedConn.TenantId
+                                $CertThumbprint = $pickedConn.Thumbprint
+                                $CertPath = ''
+                                $SecretEnvVar = ''
+                                $certObject = $pickedConn.Certificate
+                                $appSupplied = $true
+                                $appSelection = 'AutoDiscovered'
+                                $autoSelectionWhy = [string]$disc.SelectionWhy
+                                $disconnectBeforeConnect = $true
+                            }
+                        }
+                    }
+                }
+            }
+            'AutoDiscover' {
+                if ($plan.DisconnectFirst) {
                     try { Disconnect-MgGraph -ErrorAction Stop | Out-Null } catch { Write-Debug "Disconnect before discovery failed: $($_.Exception.Message)" }
-                    $delegatedSessionConnected = $false
                     $offerCtx = $null
+                    $delegatedSessionConnected = $false
+                    $offerIsAppOnly = $false
+                    $hasExistingSession = $false
+                }
+                $disc = Invoke-PromptAppDiscovery `
+                    -GraphRoot $graphRoot `
+                    -AllowedHost $graphHost `
+                    -GraphEnvironment $GraphEnvironment `
+                    -TargetTenantId $TargetTenantId `
+                    -WithAudit:$WithPurviewAudit `
+                    -SearchPath $resolvedSearchPath `
+                    -DeviceCode:$DeviceCode `
+                    -AutoSelect `
+                    -CanAsk:$canAsk `
+                    -WarningList $reportWarnings
+                $discoveryDone = $true
+                $autoSelectionWhy = [string]$disc.SelectionWhy
+                if ($null -ne $disc.UseApp) {
+                    $pickedConn = Get-PromptUseAppConnection -UseApp $disc.UseApp
+                    $AppClientId = $pickedConn.ClientId
+                    $TargetTenantId = $pickedConn.TenantId
+                    $CertThumbprint = $pickedConn.Thumbprint
+                    $CertPath = ''
+                    $SecretEnvVar = ''
+                    $certObject = $pickedConn.Certificate
+                    $appSupplied = $true
+                    $appSelection = 'AutoDiscovered'
+                    $disconnectBeforeConnect = $true
                 }
             }
         }
-        if ($runDiscovery -and -not $appSupplied) {
-            $disc = Invoke-PromptAppDiscovery `
-                -GraphRoot $graphRoot `
-                -AllowedHost $graphHost `
-                -GraphEnvironment $GraphEnvironment `
-                -TargetTenantId $TargetTenantId `
-                -WithAudit:$WithPurviewAudit `
-                -SearchPath $resolvedSearchPath `
-                -DeviceCode:$DeviceCode `
-                -OfferUse `
-                -NoConfirm:$noConfirm `
-                -WarningList $reportWarnings
-            $discoveryDone = $true
-            if ($null -ne $disc.UseApp) {
-                $AppClientId = $disc.UseApp.AppId
-                $TargetTenantId = $disc.UseApp.TenantId
-                $CertThumbprint = ''
-                $CertPath = ''
-                $certObject = $null
-                if ($null -ne $disc.UseApp.Certificate) { $certObject = $disc.UseApp.Certificate } else { $CertThumbprint = $disc.UseApp.Thumbprint }
-                $appSupplied = $true
-            }
-            elseif ($DoDiscoverApp) {
-                Write-PromptConsole ''
-                Write-PromptNote 'Stopping after discovery (no app was selected for this run). Nothing was changed and no report was written.'
-                if ($EmitResult) { return $disc }
-                return
-            }
-        }
-        if (-not $appSupplied -and [string]::IsNullOrWhiteSpace($AppClientId) -and -not $offerIsAppOnly -and -not $delegatedSessionConnected -and -not $OmitInteractionHistory -and -not $metadataOnlyAccepted) {
-            $noticeReason = if ($delegatedSessionConnected) { 'Delegated' } else { 'NoApp' }
-            Write-PromptAppPermissionNotice -Reason $noticeReason -TenantId $TargetTenantId -ClientId $AppClientId -WarningList $reportWarnings
+
+        if ($plan.Action -eq 'LegacyOffer' -and -not $appSupplied -and [string]::IsNullOrWhiteSpace($AppClientId) -and -not $offerIsAppOnly -and -not $delegatedSessionConnected -and -not $OmitInteractionHistory -and -not $metadataOnlyAccepted) {
+            Write-PromptAppPermissionNotice -Reason 'NoApp' -TenantId $TargetTenantId -ClientId $AppClientId -WarningList $reportWarnings
             $noticeShown = $true
             Assert-PromptDelegatedReportAllowed -CanAsk $canAsk
             $metadataOnlyAccepted = $true
+            $appSelection = 'Delegated'
+        }
+        if ($plan.Action -eq 'AutoDiscover' -and -not $appSupplied -and -not $OmitInteractionHistory -and -not $metadataOnlyAccepted) {
+            $noticeReason = if ($delegatedSessionConnected) { 'Delegated' } else { 'NoApp' }
+            Write-PromptAppPermissionNotice -Reason $noticeReason -TenantId $TargetTenantId -ClientId $AppClientId -WarningList $reportWarnings -DiscoveryAlreadyRan
+            $noticeShown = $true
+            Assert-PromptDelegatedReportAllowed -CanAsk $canAsk
+            $metadataOnlyAccepted = $true
+            $appSelection = 'Delegated'
+        }
+
+        if ($disconnectBeforeConnect) {
+            try { Disconnect-MgGraph -ErrorAction Stop | Out-Null } catch { Write-Debug "Disconnect before app-only connect failed: $($_.Exception.Message)" }
+            $offerCtx = $null
         }
 
         $needsFreshSignIn = $appSupplied -or ($null -eq $offerCtx) -or [string]::IsNullOrWhiteSpace([string](Get-SafePropertyValue -InputObject $offerCtx -Name 'TenantId'))
@@ -5564,11 +5985,12 @@ function Invoke-AiPromptReport {
             -SecretEnvVar $SecretEnvVar `
             -GraphEnvironment $GraphEnvironment `
             -CertObject $certObject `
-            -OmitPurviewAudit:$OmitPurviewAudit
+            -OmitPurviewAudit:$OmitPurviewAudit `
+            -DeviceCode:$DeviceCode
         $graphConnectedByScript = [bool]$connResult.OpenedNewSession
         $snap = Get-PromptGraphSessionSnapshot -ConnectionResult $connResult
 
-        if (-not $snap.IsAppOnly -and -not $OmitInteractionHistory -and -not $metadataOnlyAccepted) {
+        if ($plan.Action -eq 'LegacyOffer' -and -not $snap.IsAppOnly -and -not $OmitInteractionHistory -and -not $metadataOnlyAccepted) {
             if ($canAsk -and -not $discoveryDone -and -not $discoveryOffered) {
                 Write-PromptConsole ''
                 $doDisc = Read-PromptYesNo -Question 'A signed-in (delegated) session is connected. Disconnect it and look for an existing app and certificate? (read-only)'
@@ -5589,14 +6011,16 @@ function Invoke-AiPromptReport {
                         -WarningList $reportWarnings
                     $discoveryDone = $true
                     if ($null -ne $disc.UseApp) {
-                        $AppClientId = $disc.UseApp.AppId
-                        $TargetTenantId = $disc.UseApp.TenantId
-                        $CertThumbprint = ''
+                        $pickedConn = Get-PromptUseAppConnection -UseApp $disc.UseApp
+                        $AppClientId = $pickedConn.ClientId
+                        $TargetTenantId = $pickedConn.TenantId
+                        $CertThumbprint = $pickedConn.Thumbprint
                         $CertPath = ''
                         $SecretEnvVar = ''
-                        $certObject = $null
-                        if ($null -ne $disc.UseApp.Certificate) { $certObject = $disc.UseApp.Certificate } else { $CertThumbprint = $disc.UseApp.Thumbprint }
+                        $certObject = $pickedConn.Certificate
                         $appSupplied = $true
+                        $appSelection = 'AutoDiscovered'
+                        $autoSelectionWhy = [string]$disc.SelectionWhy
                         $connResult = Connect-PromptReportGraph `
                             -TargetTenantId $TargetTenantId `
                             -AppClientId $AppClientId `
@@ -5606,7 +6030,8 @@ function Invoke-AiPromptReport {
                             -SecretEnvVar $SecretEnvVar `
                             -GraphEnvironment $GraphEnvironment `
                             -CertObject $certObject `
-                            -OmitPurviewAudit:$OmitPurviewAudit
+                            -OmitPurviewAudit:$OmitPurviewAudit `
+                            -DeviceCode:$DeviceCode
                         $graphConnectedByScript = [bool]$connResult.OpenedNewSession
                         $snap = Get-PromptGraphSessionSnapshot -ConnectionResult $connResult
                     }
@@ -5637,6 +6062,9 @@ function Invoke-AiPromptReport {
             $appDisplayLabel = $noAppLabel
         }
         $canCollectPromptText = $willRetrievePrompts
+        if ($appSelection -notin @('AutoDiscovered', 'Supplied')) {
+            if ($isAppOnly) { $appSelection = 'ReusedSession' } else { $appSelection = 'Delegated' }
+        }
 
         Write-PromptHeader -Title 'Connect to Microsoft Graph and check permissions' -Step ('{0}/{1}' -f $stepNumber, $stepTotal)
         Write-PromptOk $(if ($snap.Reused) { 'Using the existing Microsoft Graph session' } else { 'Connected to Microsoft Graph' })
@@ -5644,6 +6072,10 @@ function Invoke-AiPromptReport {
         Write-PromptField -Label 'Signed in as' -Value "$identityLabel ($(if ($isAppOnly) { 'app-only' } else { 'delegated user' }))"
         Write-PromptField -Label 'Authentication' -Value $authModeLabel
         Write-PromptField -Label 'App' -Value $appDisplayLabel -Color $(if ($isAppOnly) { [System.ConsoleColor]::Green } else { [System.ConsoleColor]::Yellow })
+        Write-PromptField -Label 'App selection' -Value $appSelection
+        if (-not [string]::IsNullOrWhiteSpace($autoSelectionWhy)) {
+            Write-PromptField -Label 'Why this app' -Value $autoSelectionWhy
+        }
         Write-PromptField -Label 'Prompt text' -Value $(if ($canCollectPromptText) { 'Yes' } else { 'No' }) -Color $(if ($canCollectPromptText) { [System.ConsoleColor]::Green } else { [System.ConsoleColor]::Yellow })
         if ($OmitInteractionHistory) {
             Write-PromptField -Label 'Interaction history' -Value 'Skipped (-SkipInteractionHistory)'
@@ -5659,9 +6091,10 @@ function Invoke-AiPromptReport {
             }
             Assert-PromptDelegatedReportAllowed -CanAsk $canAsk
             $metadataOnlyAccepted = $true
+            $appSelection = 'Delegated'
         }
 
-        if ($runDiscovery -and -not $discoveryDone) {
+        if ($DoDiscoverApp -and -not $discoveryDone) {
             $null = Invoke-PromptAppDiscovery `
                 -GraphRoot $graphRoot `
                 -AllowedHost $graphHost `
@@ -5976,6 +6409,7 @@ function Invoke-AiPromptReport {
             authenticationMode              = $authModeLabel
             authenticatedAs                 = $identityLabel
             applicationName                 = $appDisplayLabel
+            appSelection                    = $appSelection
             promptTextCollected             = $promptTextCollectedLabel
             periodDays                      = $ReportDays
             filterStartDateTimeUtc          = $startUtc.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
@@ -6048,6 +6482,7 @@ function Invoke-AiPromptReport {
         Write-PromptField -Label 'Tenant' -Value $activeTenantId
         Write-PromptField -Label 'Authentication' -Value $authModeLabel
         Write-PromptField -Label 'App' -Value $appDisplayLabel
+        Write-PromptField -Label 'App selection' -Value $appSelection
         Write-PromptField -Label 'Prompt text collected' -Value $promptTextCollectedLabel -Color $(if ($promptTextCollectedLabel -eq 'Yes') { [System.ConsoleColor]::Green } else { [System.ConsoleColor]::Yellow })
         Write-PromptField -Label 'Window starts' -Value (Format-PromptWindowTime -Utc $startUtc)
         Write-PromptField -Label 'Window ends' -Value (Format-PromptWindowTime -Utc $endUtc)
@@ -6106,6 +6541,7 @@ function Invoke-AiPromptReport {
                 Environment                   = $GraphEnvironment
                 AuthenticationMode            = $authModeLabel
                 ApplicationName               = $appDisplayLabel
+                AppSelection                  = $appSelection
                 PromptTextCollected           = $promptTextCollectedLabel
                 FilterStartDateTimeUtc        = $metadataObj.filterStartDateTimeUtc
                 FilterEndDateTimeUtc          = $metadataObj.filterEndDateTimeUtc
@@ -6251,6 +6687,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         SkipLaunch            = $NoLaunch
         OmitPromptExport      = $NoPromptExport
         DoDiscoverApp         = $DiscoverApp
+        NoAutoDiscover        = $NoAutoDiscover
         CertSearchPath        = $CertificateSearchPath
         DeviceCode            = $UseDeviceCode
         EmitResult            = $PassThru

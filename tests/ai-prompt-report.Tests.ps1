@@ -342,6 +342,7 @@ Describe 'End-to-end mocked Purview + Graph AI Prompt Report generation' {
     It 'respects -NoLaunch and explicit -HtmlOutputPath / -JsonOutputPath parameters' {
         $script:launchedCount = 0
         Mock Start-Process { $script:launchedCount++ }
+        Mock Get-PromptTenantAppInventory { throw 'discovery should not run when the session can already read prompts' }
 
         $outDir = Join-Path $TestDrive 'out-custom'
         New-Item -ItemType Directory -Path $outDir -Force | Out-Null
@@ -361,16 +362,19 @@ Describe 'End-to-end mocked Purview + Graph AI Prompt Report generation' {
         $summary.JsonReportPath | Should Be $customJson
         $summary.AuthenticationMode | Should Be 'AppOnly'
         $summary.ApplicationName | Should Be 'Contoso Prompt Report'
+        $summary.AppSelection | Should Be 'ReusedSession'
         $summary.PromptTextCollected | Should Be 'Yes'
         Test-Path -LiteralPath $customHtml | Should Be $true
         Test-Path -LiteralPath $customJson | Should Be $true
         $script:launchedCount | Should Be 0
         $meta = (Get-Content -LiteralPath $customJson -Raw | ConvertFrom-Json).metadata
         $meta.applicationName | Should Be 'Contoso Prompt Report'
+        $meta.appSelection | Should Be 'ReusedSession'
         $meta.promptTextCollected | Should Be 'Yes'
         $meta.authenticationMode | Should Be 'AppOnly'
         $html = Get-Content -LiteralPath $customHtml -Raw
         $html | Should Match 'Contoso Prompt Report'
+        $html | Should Match 'App selection: ReusedSession'
         $html | Should Match 'Prompt text collected: Yes'
     }
 
@@ -406,6 +410,7 @@ Describe 'End-to-end mocked Purview + Graph AI Prompt Report generation' {
             }
         }
         Mock Test-PromptCanAsk { $false }
+        Mock Get-PromptTenantAppInventory { throw 'discovery should not run when interaction history is skipped' }
 
         $outDir = Join-Path $TestDrive 'out-delegated-skip'
         New-Item -ItemType Directory -Path $outDir -Force | Out-Null
@@ -420,23 +425,49 @@ Describe 'End-to-end mocked Purview + Graph AI Prompt Report generation' {
 
         $summary.AuthenticationMode | Should Be 'Delegated'
         $summary.ApplicationName | Should Be 'No app - signed-in user (delegated)'
+        $summary.AppSelection | Should Be 'Delegated'
         $summary.PromptTextCollected | Should Be 'No'
         $summary.PromptsWithTextCount | Should Be 0
         $summary.MetadataOnlyCount | Should Be 2
         $html = Get-Content -LiteralPath $summary.HtmlReportPath -Raw
         $html | Should Match 'No app - signed-in user \(delegated\)'
+        $html | Should Match 'App selection: Delegated'
         $html | Should Match 'Prompt text collected: No'
     }
 
-    It 'asks before a delegated report and stops when the answer is No' {
-        Mock Get-MgContext { $null }
+    It 'discovers without asking, then stops when continuing without prompt text is declined' {
+        $script:phase = 'none'
+        $script:connectArgs = ''
+        $script:readPrompts = [System.Collections.Generic.List[string]]::new()
+        Mock Get-MgContext {
+            if ($script:phase -eq 'none') { return $null }
+            [pscustomobject]@{
+                TenantId    = '00000000-0000-0000-0000-000000000099'
+                Environment = 'Global'
+                AuthType    = 'Delegated'
+                Account     = 'reader@contoso.com'
+                Scopes      = @('Application.Read.All')
+            }
+        }
         Mock Test-PromptCanAsk { $true }
-        Mock Connect-MgGraph { throw 'Connect-MgGraph should not run when prompt text is declined' }
-        $script:readN = 0
-        Mock Read-Host {
-            $script:readN++
-            if ($script:readN -eq 1) { return 'n' }
-            return ''
+        Mock Connect-MgGraph {
+            $script:phase = 'in'
+            $flat = foreach ($a in $args) {
+                if ($a -is [System.Array]) { $a -join ',' } else { [string]$a }
+            }
+            $script:connectArgs = (@($flat) -join ' ')
+        }
+        Mock Get-PromptLocalCertificate {
+            [pscustomobject]@{ Certificates = @(); Unidentified = @(); Notes = @(); StoresScanned = @(); FoldersScanned = @(); FilesScanned = 0 }
+        }
+        Mock Get-PromptTenantAppInventory { [pscustomobject]@{ Apps = @(); AssignmentSource = 'mock' } }
+        Mock Invoke-AiPromptReportAppSetup { throw 'CreateApp must not run automatically' }
+        Mock Invoke-PromptGrantMissingPermission { throw 'Grant must not run automatically' }
+        Mock Invoke-PromptAddCertificateToApp { throw 'AddCertificate must not run automatically' }
+        Mock Read-Host { throw 'Read-Host should not be called directly' }
+        Mock Read-PromptYesNo {
+            $script:readPrompts.Add([string]$Question)
+            return $false
         }
 
         $outDir = Join-Path $TestDrive 'out-delegated-decline'
@@ -444,7 +475,35 @@ Describe 'End-to-end mocked Purview + Graph AI Prompt Report generation' {
 
         { Invoke-AiPromptReport -ReportDays 7 -GraphEnvironment 'Global' -DestinationDirectory $outDir -SkipLaunch -EmitResult } |
             Should Throw 'declined'
+        @($script:readPrompts).Count | Should Be 1
+        $script:readPrompts[0] | Should Match 'Continue without prompt text'
+        $script:readPrompts[0] | Should Not Match 'Look for an existing app'
+        $script:connectArgs | Should Match 'Application.Read.All'
+        @(Get-ChildItem -LiteralPath $outDir -File -ErrorAction SilentlyContinue).Count | Should Be 0
+    }
+
+    It 'asks before discovery again when -NoAutoDiscover is set' {
+        Mock Get-MgContext { $null }
+        Mock Test-PromptCanAsk { $true }
+        Mock Connect-MgGraph { throw 'Connect-MgGraph should not run when prompt text is declined' }
+        $script:readN = 0
+        $script:readPrompts = [System.Collections.Generic.List[string]]::new()
+        Mock Read-Host { throw 'Read-Host should not be called directly' }
+        Mock Read-PromptYesNo {
+            $script:readN++
+            $script:readPrompts.Add([string]$Question)
+            return $false
+        }
+
+        $outDir = Join-Path $TestDrive 'out-no-auto'
+        New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+
+        { Invoke-AiPromptReport -ReportDays 7 -GraphEnvironment 'Global' -DestinationDirectory $outDir -SkipLaunch -EmitResult -NoAutoDiscover } |
+            Should Throw 'declined'
         $script:readN | Should Be 2
+        $script:readPrompts[0] | Should Match 'Look for an existing app'
+        $script:readPrompts[1] | Should Match 'Continue without prompt text'
+        @(Get-ChildItem -LiteralPath $outDir -File -ErrorAction SilentlyContinue).Count | Should Be 0
     }
 
     It 'updates Purview poll status in-place with spinner/timer when interactive and avoids duplicate lines when redirected' {
@@ -623,6 +682,247 @@ Describe 'End-to-end mocked Purview + Graph AI Prompt Report generation' {
         $warningText | Should Match 'admin@ciaops365\.com'
         $warningText | Should Match 'Copilot licence or mailbox'
     }
+
+    It 'auto-selects the least-privileged ready app and continues when the current app cannot read prompts' {
+        $script:readThumb = 'A' * 40
+        $script:highThumb = 'B' * 40
+        $script:readAppId = '11111111-1111-1111-1111-111111111111'
+        $script:highAppId = '22222222-2222-2222-2222-222222222222'
+        $script:promptRoles = @('AiEnterpriseInteraction.Read.All', 'User.Read.All', 'LicenseAssignment.Read.All')
+        $script:phase = 'scan'
+        $script:connectArgs = ''
+        $script:lines = [System.Collections.Generic.List[string]]::new()
+        $previousPw = [Environment]::GetEnvironmentVariable('AIPROMPT_PFX_PASSWORD')
+        [Environment]::SetEnvironmentVariable('AIPROMPT_PFX_PASSWORD', 'SuperSecretValue-not-a-real-password')
+        try {
+            Mock Get-MgContext {
+                if ($script:phase -eq 'report') {
+                    return [pscustomobject]@{
+                        TenantId    = '00000000-0000-0000-0000-000000000099'
+                        Environment = 'Global'
+                        AuthType    = 'AppOnly'
+                        ClientId    = $script:readAppId
+                        Scopes      = @('AiEnterpriseInteraction.Read.All', 'User.Read.All', 'LicenseAssignment.Read.All')
+                    }
+                }
+                return [pscustomobject]@{
+                    TenantId    = '00000000-0000-0000-0000-000000000099'
+                    Environment = 'Global'
+                    AuthType    = 'AppOnly'
+                    ClientId    = '33333333-3333-3333-3333-333333333333'
+                    Scopes      = @('Application.Read.All', 'User.Read.All')
+                }
+            }
+            Mock Test-PromptCanAsk { $false }
+            Mock Read-Host { throw 'Read-Host should not run during automatic selection' }
+            Mock Connect-MgGraph { $script:phase = 'report'; $script:connectArgs = ($args -join ' ') }
+            Mock Write-PromptConsole { if ($Message) { $script:lines.Add([string]$Message) } }
+            Mock Invoke-AiPromptReportAppSetup { throw 'CreateApp must not run automatically' }
+            Mock Invoke-PromptGrantMissingPermission { throw 'Grant must not run automatically' }
+            Mock Invoke-PromptAddCertificateToApp { throw 'AddCertificate must not run automatically' }
+            Mock Get-PromptLocalCertificate {
+                [pscustomobject]@{
+                    Certificates   = @(
+                        [pscustomobject]@{ Thumbprint = $script:readThumb; HasKey = $true; ValidNow = $true; NotAfter = [datetime]::UtcNow.AddYears(1); BestHolder = [pscustomobject]@{ Kind = 'Store'; Path = 'Cert:\CurrentUser\My'; NeedsPassword = $false } }
+                        [pscustomobject]@{ Thumbprint = $script:highThumb; HasKey = $true; ValidNow = $true; NotAfter = [datetime]::UtcNow.AddYears(1); BestHolder = [pscustomobject]@{ Kind = 'Store'; Path = 'Cert:\CurrentUser\My'; NeedsPassword = $false } }
+                    )
+                    Unidentified   = @()
+                    Notes          = @()
+                    StoresScanned  = @('Cert:\CurrentUser\My', 'Cert:\LocalMachine\My')
+                    FoldersScanned = @()
+                    FilesScanned   = 0
+                }
+            }
+            Mock Get-PromptTenantAppInventory {
+                $key = {
+                    param($Thumb, $End)
+                    [pscustomobject]@{ Thumbprint = $Thumb; DisplayName = 'key'; Start = [datetime]::UtcNow.AddYears(-1); End = $End; Valid = $true }
+                }
+                [pscustomobject]@{
+                    Apps = @(
+                        [pscustomobject]@{
+                            DisplayName = 'Privileged Writer'; AppId = $script:highAppId; ObjectId = 'obj-high'; SpId = 'sp-high'; SpExists = $true; SpEnabled = $true
+                            GrantedRoles = @($script:promptRoles + @('Application.ReadWrite.All')); DeclaredRoles = @($script:promptRoles + @('Application.ReadWrite.All'))
+                            Keys = @((& $key $script:highThumb ([datetime]::UtcNow.AddYears(3))))
+                        }
+                        [pscustomobject]@{
+                            DisplayName = 'CIAOPS-AIPromptReport-ReadOnly'; AppId = $script:readAppId; ObjectId = 'obj-read'; SpId = 'sp-read'; SpExists = $true; SpEnabled = $true
+                            GrantedRoles = @($script:promptRoles); DeclaredRoles = @($script:promptRoles)
+                            Keys = @((& $key $script:readThumb ([datetime]::UtcNow.AddYears(1))))
+                        }
+                    )
+                    AssignmentSource = 'mock'
+                }
+            }
+
+            $outDir = Join-Path $TestDrive 'out-auto'
+            New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+            $summary = Invoke-AiPromptReport -ReportDays 7 -WindowChunkDays 180 -GraphEnvironment 'Global' -DestinationDirectory $outDir -SkipLaunch -EmitResult
+            $summary.AppSelection | Should Be 'AutoDiscovered'
+            $summary.AuthenticationMode | Should Be 'AppOnly'
+            $summary.PromptTextCollected | Should Be 'Yes'
+            $script:connectArgs | Should Match $script:readAppId
+            $script:connectArgs | Should Not Match $script:highAppId
+            $joined = $script:lines -join "`n"
+            $joined | Should Match 'Auto-selected ''CIAOPS-AIPromptReport-ReadOnly'''
+            $joined | Should Match 'least-privileged'
+            $joined | Should Match 'High-privilege app\(s\) were not auto-selected: Privileged Writer'
+            $joined | Should Not Match 'SuperSecretValue-not-a-real-password'
+            $meta = Get-Content -LiteralPath $summary.JsonReportPath -Raw | ConvertFrom-Json
+            $meta.metadata.appSelection | Should Be 'AutoDiscovered'
+            (Get-Content -LiteralPath $summary.HtmlReportPath -Raw) | Should Match 'App selection: AutoDiscovered'
+            (Get-Content -LiteralPath $summary.JsonReportPath -Raw) | Should Not Match 'SuperSecretValue-not-a-real-password'
+        }
+        finally {
+            [Environment]::SetEnvironmentVariable('AIPROMPT_PFX_PASSWORD', $previousPw)
+        }
+    }
+
+    It 'does not auto-select a high-privilege app and does not prompt when the host cannot ask' {
+        $script:thumb = 'C' * 40
+        $script:promptRoles = @('AiEnterpriseInteraction.Read.All', 'User.Read.All', 'LicenseAssignment.Read.All')
+        $script:lines = [System.Collections.Generic.List[string]]::new()
+        Mock Get-MgContext {
+            [pscustomobject]@{
+                TenantId = '00000000-0000-0000-0000-000000000099'; Environment = 'Global'; AuthType = 'Delegated'
+                Account = 'reader@contoso.com'; Scopes = @('Application.Read.All')
+            }
+        }
+        Mock Test-PromptCanAsk { $false }
+        Mock Read-Host { throw 'Read-Host should not run' }
+        Mock Connect-MgGraph { throw 'Connect-MgGraph should not run when no safe app is selected' }
+        Mock Write-PromptConsole { if ($Message) { $script:lines.Add([string]$Message) } }
+        Mock Get-PromptLocalCertificate {
+            [pscustomobject]@{
+                Certificates = @([pscustomobject]@{ Thumbprint = $script:thumb; HasKey = $true; ValidNow = $true; NotAfter = [datetime]::UtcNow.AddYears(1); BestHolder = [pscustomobject]@{ Kind = 'Store'; Path = 'Cert:\CurrentUser\My'; NeedsPassword = $false } })
+                Unidentified = @(); Notes = @(); StoresScanned = @('Cert:\CurrentUser\My'); FoldersScanned = @(); FilesScanned = 0
+            }
+        }
+        Mock Get-PromptTenantAppInventory {
+            [pscustomobject]@{
+                Apps = @([pscustomobject]@{
+                    DisplayName = 'Privileged Writer'; AppId = '22222222-2222-2222-2222-222222222222'; ObjectId = 'obj'; SpId = 'sp'; SpExists = $true; SpEnabled = $true
+                    GrantedRoles = @($script:promptRoles + @('Application.ReadWrite.All')); DeclaredRoles = @($script:promptRoles)
+                    Keys = @([pscustomobject]@{ Thumbprint = $script:thumb; End = [datetime]::UtcNow.AddYears(2); Valid = $true })
+                })
+                AssignmentSource = 'mock'
+            }
+        }
+        $outDir = Join-Path $TestDrive 'out-high-priv'
+        New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+        { Invoke-AiPromptReport -ReportDays 7 -GraphEnvironment 'Global' -DestinationDirectory $outDir -SkipLaunch -EmitResult } |
+            Should Throw 'not interactive'
+        $joined = $script:lines -join "`n"
+        $joined | Should Match 'high-privilege'
+        $joined | Should Match 'Not auto-selected'
+        @(Get-ChildItem -LiteralPath $outDir -File -ErrorAction SilentlyContinue).Count | Should Be 0
+    }
+
+    It 'skips a password-protected certificate instead of prompting on a non-interactive host' {
+        $script:thumb = 'D' * 40
+        $script:promptRoles = @('AiEnterpriseInteraction.Read.All', 'User.Read.All', 'LicenseAssignment.Read.All')
+        $script:lines = [System.Collections.Generic.List[string]]::new()
+        Mock Get-MgContext {
+            [pscustomobject]@{
+                TenantId = '00000000-0000-0000-0000-000000000099'; Environment = 'Global'; AuthType = 'Delegated'
+                Account = 'reader@contoso.com'; Scopes = @('Directory.Read.All')
+            }
+        }
+        Mock Test-PromptCanAsk { $false }
+        Mock Read-Host { throw 'Read-Host should not run for a certificate password' }
+        Mock Connect-MgGraph { throw 'Connect-MgGraph should not run when the certificate cannot be opened' }
+        Mock Write-PromptConsole { if ($Message) { $script:lines.Add([string]$Message) } }
+        Mock Get-PromptLocalCertificate {
+            [pscustomobject]@{
+                Certificates = @([pscustomobject]@{ Thumbprint = $script:thumb; HasKey = $true; ValidNow = $true; NotAfter = [datetime]::UtcNow.AddYears(1); BestHolder = [pscustomobject]@{ Kind = 'Pfx'; Path = 'C:\certs\app.pfx'; NeedsPassword = $true } })
+                Unidentified = @(); Notes = @(); StoresScanned = @(); FoldersScanned = @('C:\certs'); FilesScanned = 1
+            }
+        }
+        Mock Get-PromptTenantAppInventory {
+            [pscustomobject]@{
+                Apps = @([pscustomobject]@{
+                    DisplayName = 'CIAOPS-AIPromptReport-ReadOnly'; AppId = '11111111-1111-1111-1111-111111111111'; ObjectId = 'obj'; SpId = 'sp'; SpExists = $true; SpEnabled = $true
+                    GrantedRoles = @($script:promptRoles); DeclaredRoles = @($script:promptRoles)
+                    Keys = @([pscustomobject]@{ Thumbprint = $script:thumb; End = [datetime]::UtcNow.AddYears(1); Valid = $true })
+                })
+                AssignmentSource = 'mock'
+            }
+        }
+        $outDir = Join-Path $TestDrive 'out-pw'
+        New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+        { Invoke-AiPromptReport -ReportDays 7 -GraphEnvironment 'Global' -DestinationDirectory $outDir -SkipLaunch -EmitResult } |
+            Should Throw 'not interactive'
+        $joined = $script:lines -join "`n"
+        $joined | Should Match 'needs a password'
+        $joined | Should Match 'not printed'
+        @(Get-ChildItem -LiteralPath $outDir -File -ErrorAction SilentlyContinue).Count | Should Be 0
+    }
+
+    It 'uses device code for discovery sign-in and still does not write a metadata-only report' {
+        $script:phase = 'none'
+        $script:connectArgs = ''
+        Mock Get-MgContext {
+            if ($script:phase -eq 'none') { return $null }
+            [pscustomobject]@{
+                TenantId = '00000000-0000-0000-0000-000000000099'; Environment = 'Global'; AuthType = 'Delegated'
+                Account = 'reader@contoso.com'; Scopes = @('Application.Read.All')
+            }
+        }
+        Mock Test-PromptCanAsk { $false }
+        Mock Read-Host { throw 'Read-Host should not run' }
+        Mock Connect-MgGraph {
+            $script:phase = 'in'
+            $flat = foreach ($a in $args) {
+                if ($a -is [System.Array]) { $a -join ',' } else { [string]$a }
+            }
+            $script:connectArgs = (@($flat) -join ' ')
+        }
+        Mock Get-PromptLocalCertificate {
+            [pscustomobject]@{ Certificates = @(); Unidentified = @(); Notes = @(); StoresScanned = @(); FoldersScanned = @(); FilesScanned = 0 }
+        }
+        Mock Get-PromptTenantAppInventory { [pscustomobject]@{ Apps = @(); AssignmentSource = 'mock' } }
+        $outDir = Join-Path $TestDrive 'out-device'
+        New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+        { Invoke-AiPromptReport -ReportDays 7 -GraphEnvironment 'Global' -DestinationDirectory $outDir -SkipLaunch -EmitResult -DeviceCode } |
+            Should Throw 'not interactive'
+        $script:connectArgs | Should Match 'UseDeviceCode'
+        $script:connectArgs | Should Match 'Application.Read.All'
+        @(Get-ChildItem -LiteralPath $outDir -File -ErrorAction SilentlyContinue).Count | Should Be 0
+    }
+
+    It 'records a supplied certificate as Supplied and does not discover' {
+        Mock Get-PromptTenantAppInventory { throw 'discovery should not run when a certificate is supplied' }
+        Mock Connect-MgGraph { }
+        $outDir = Join-Path $TestDrive 'out-supplied'
+        New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+        $summary = Invoke-AiPromptReport `
+            -ReportDays 7 -WindowChunkDays 180 -GraphEnvironment 'Global' -DestinationDirectory $outDir -SkipLaunch -EmitResult `
+            -AppClientId '11111111-2222-3333-4444-555555555555' -TargetTenantId '00000000-0000-0000-0000-000000000099' -CertThumbprint ('CD' * 20)
+        $summary.AppSelection | Should Be 'Supplied'
+        $summary.AuthenticationMode | Should Be 'AppOnly'
+        $meta = Get-Content -LiteralPath $summary.JsonReportPath -Raw | ConvertFrom-Json
+        $meta.metadata.appSelection | Should Be 'Supplied'
+    }
+
+    It 'stops after explicit -DiscoverApp when no app is accepted' {
+        Mock Get-MgContext {
+            [pscustomobject]@{
+                TenantId = '00000000-0000-0000-0000-000000000099'; Environment = 'Global'; AuthType = 'Delegated'
+                Account = 'reader@contoso.com'; Scopes = @('Application.Read.All')
+            }
+        }
+        Mock Read-Host { throw 'Read-Host should not run when nothing is ready' }
+        Mock Connect-MgGraph { throw 'Connect-MgGraph should not run for an explicit scan that finds nothing' }
+        Mock Get-PromptLocalCertificate {
+            [pscustomobject]@{ Certificates = @(); Unidentified = @(); Notes = @(); StoresScanned = @(); FoldersScanned = @(); FilesScanned = 0 }
+        }
+        Mock Get-PromptTenantAppInventory { [pscustomobject]@{ Apps = @(); AssignmentSource = 'mock' } }
+        $outDir = Join-Path $TestDrive 'out-explicit'
+        New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+        $result = Invoke-AiPromptReport -ReportDays 7 -GraphEnvironment 'Global' -DestinationDirectory $outDir -SkipLaunch -EmitResult -DoDiscoverApp
+        $result.Outcome | Should Be 'D'
+        @(Get-ChildItem -LiteralPath $outDir -File -ErrorAction SilentlyContinue).Count | Should Be 0
+    }
 }
 
 Describe 'Discovery ranking' {
@@ -760,5 +1060,83 @@ Describe 'Discovery ranking' {
         $command | Should Match "Read-Host 'PFX password' -MaskInput"
         $command | Should Not Match '<your certificate password>'
         $command | Should Match 'Windows PowerShell 5.1'
+    }
+
+    It 'prefers a read-only app over a high-privilege app with a longer certificate' {
+        $localShort = New-DiscoveryCert -Thumb $localThumb
+        $localLong = New-DiscoveryCert -Thumb $remoteThumb
+        $readOnly = New-DiscoveryApp -Name 'CIAOPS-AIPromptReport-ReadOnly' -AppId 'app-read' -Granted $promptRoles -Declared $promptRoles -Thumb $localThumb
+        $broad = New-DiscoveryApp -Name 'Directory reader' -AppId 'app-dir' -Granted @('AiEnterpriseInteraction.Read.All', 'Directory.Read.All') -Declared @('AiEnterpriseInteraction.Read.All', 'Directory.Read.All') -Thumb $localThumb
+        $high = New-DiscoveryApp -Name 'Privileged Writer' -AppId 'app-high' -Granted (@($promptRoles) + @('Application.ReadWrite.All')) -Declared $promptRoles -Thumb $remoteThumb
+        $high.Keys[0].End = [datetime]::UtcNow.AddYears(5)
+        $assessment = Get-PromptDiscoveryAssessment -Apps @($high, $broad, $readOnly) -LocalCerts @($localShort, $localLong) -Requirements $reqs
+        $assessment.Outcome | Should Be 'A'
+        $pick = Select-PromptAutoUseCandidate -Full $assessment.Full
+        $pick.NeedsPrompt | Should Be $false
+        $pick.Candidate.AppId | Should Be 'app-read'
+        $pick.Why | Should Match 'least-privileged'
+        $pick.Why | Should Match 'Privileged Writer'
+        @($pick.Ranked | Where-Object { $_.AppId -eq 'app-high' }).Count | Should Be 0
+    }
+
+    It 'refuses to auto-pick when every ready app is high-privilege' {
+        $localCert = New-DiscoveryCert -Thumb $localThumb
+        $high = New-DiscoveryApp -Name 'Privileged Writer' -AppId 'app-high' -Granted (@($promptRoles) + @('Directory.ReadWrite.All')) -Declared $promptRoles -Thumb $localThumb
+        $assessment = Get-PromptDiscoveryAssessment -Apps @($high) -LocalCerts @($localCert) -Requirements $reqs
+        $pick = Select-PromptAutoUseCandidate -Full $assessment.Full
+        $pick.NeedsPrompt | Should Be $true
+        $pick.Candidate.AppId | Should Be 'app-high'
+        $pick.Why | Should Match 'not used unless you confirm'
+    }
+
+    It 'chooses discovery, reuse, supplied credentials, or a non-interactive stop' {
+        $reuse = Get-PromptReportAccessPlan -HasExistingSession $true -ExistingAuthType 'AppOnly' -ExistingScopes @('AiEnterpriseInteraction.Read.All') -ExistingClientId 'app'
+        $reuse.Action | Should Be 'ReuseSession'
+
+        $delegated = Get-PromptReportAccessPlan -HasExistingSession $true -ExistingAuthType 'Delegated' -ExistingScopes @('AuditLogsQuery.Read.All') -CanAsk $false
+        $delegated.Action | Should Be 'StopNeedSignIn'
+        $delegated.Reason | Should Match 'not interactive'
+        $delegated.Reason | Should Match 'no metadata-only report'
+
+        $canRead = Get-PromptReportAccessPlan -HasExistingSession $true -ExistingAuthType 'AppOnly' -ExistingScopes @('Application.Read.All', 'User.Read.All') -ExistingClientId 'old' -CanAsk $false
+        $canRead.Action | Should Be 'AutoDiscover'
+        $canRead.DisconnectFirst | Should Be $false
+
+        $device = Get-PromptReportAccessPlan -CanAsk $false -DeviceCode $true
+        $device.Action | Should Be 'AutoDiscover'
+
+        $supplied = Get-PromptReportAccessPlan -AppOnlyCredentials $true -HasExistingSession $true -ExistingAuthType 'Delegated' -ExistingScopes @('User.Read')
+        $supplied.Action | Should Be 'UseSupplied'
+
+        $legacy = Get-PromptReportAccessPlan -NoAutoDiscover $true -HasExistingSession $true -ExistingAuthType 'Delegated' -ExistingScopes @('User.Read')
+        $legacy.Action | Should Be 'LegacyOffer'
+
+        $skip = Get-PromptReportAccessPlan -OmitInteractionHistory $true -HasExistingSession $true -ExistingAuthType 'Delegated'
+        $skip.Action | Should Be 'SkipDiscovery'
+
+        $explicit = Get-PromptReportAccessPlan -ExplicitDiscover $true
+        $explicit.Action | Should Be 'ExplicitDiscover'
+    }
+
+    It 'searches the script folder unless an explicit certificate path is given' {
+        $defaults = @(Resolve-PromptCertificateSearchPath)
+        $defaults -contains $script:AiPromptReportDirectory | Should Be $true
+        $explicit = @(Resolve-PromptCertificateSearchPath -Path '/tmp/certs-only')
+        $explicit -contains '/tmp/certs-only' | Should Be $true
+        $explicit -contains $script:AiPromptReportDirectory | Should Be $false
+    }
+
+    It 'redacts a certificate password and never returns the secret itself' {
+        $previous = [Environment]::GetEnvironmentVariable('AIPROMPT_PFX_PASSWORD')
+        try {
+            [Environment]::SetEnvironmentVariable('AIPROMPT_PFX_PASSWORD', 'SuperSecretValue-not-a-real-password')
+            (ConvertTo-PromptRedactedText -Text 'open failed SuperSecretValue-not-a-real-password') | Should Be 'open failed ***'
+            $ready = Test-PromptCertificatePasswordReady -CertRecord ([pscustomobject]@{ BestHolder = [pscustomobject]@{ NeedsPassword = $true } })
+            $ready | Should Be $true
+            "$ready" | Should Not Match 'SuperSecretValue'
+        }
+        finally {
+            [Environment]::SetEnvironmentVariable('AIPROMPT_PFX_PASSWORD', $previous)
+        }
     }
 }
