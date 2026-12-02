@@ -1,6 +1,6 @@
 # AI Prompt Report (`ai-prompt-report.ps1`)
 
-Version 1.3.0. Read-only report of prompts people typed into Microsoft 365 Copilot and related AI apps.
+Version 1.4.0. Read-only report of prompts people typed into Microsoft 365 Copilot and related AI apps.
 
 Script: [`ai-prompt-report.ps1`](https://github.com/directorcia/Office365/blob/master/ai-prompt-report.ps1)
 
@@ -82,13 +82,84 @@ Reference: [getAllEnterpriseInteractions](https://learn.microsoft.com/en-us/grap
 - **Retention.** The script can ask for 1 to 180 days (`-Days`, or `-StartDate` / `-EndDate`). It only receives interactions the interaction history service still holds. A Purview retention policy on Microsoft Copilot experiences can delete prompts before that window ends, and the set of interactions returned also depends on which Copilot experiences in the tenant write to the service. An empty file is not always a script failure. See [Learn about retention for Copilot and AI apps](https://learn.microsoft.com/en-us/purview/retention-policies-copilot).
 - **Throttling.** Microsoft allows 30 requests per second per app per tenant for this API. The script defaults to 8 parallel requests and recommends staying between 8 and 12. The parameter ceiling is 30 (`-ThrottleLimit`). HTTP 429 responses are retried using the `Retry-After` header plus jitter.
 - **Directory cap.** When users are discovered from the directory rather than `-UserPrincipalName`, at most `-MaxUsers` accounts are queried (default 500, maximum 10000).
+- **Finding an existing app is built in.** If you do not supply an app, the script can scan the tenant for one that already has the right permissions and a certificate on this computer (`-DiscoverApp`). See [Find an app you already have](#find-an-app-you-already-have).
 - **Existing output files are not overwritten.** If the HTML, JSON, CSV, or TXT path already exists, the script stops before it calls Graph.
 
 ## Setup
 
-Prompt text needs an app registration. Two ways to get one:
+Prompt text needs an app registration. Before you create one, check whether you already have one that can be used:
 
-### Option A: `-CreateApp`
+### Find an app you already have
+
+Run the scan any time with `-DiscoverApp`. It is also offered automatically, before the ACTION NEEDED notice, when you run interactively without `-ClientId` or a certificate (answer `n` to skip it; it is not offered with `-Confirm:$false` or redirected input).
+
+```powershell
+.\ai-prompt-report.ps1 -DiscoverApp -CertificateSearchPath 'Default'
+.\ai-prompt-report.ps1 -DiscoverApp -TenantId 'contoso.onmicrosoft.com' -CertificateSearchPath 'D:\certs','.\secmon'
+```
+
+**Discovery is read-only. It never changes the tenant.** It does this:
+
+1. **Signs in read-only.** It reuses an existing Graph session that holds `Application.Read.All` (or `Directory.Read.All`). Otherwise it signs you in interactively (add `-UseDeviceCode` on a machine with no browser) asking only for `Application.Read.All`. Any account that can read app registrations works, for example Global Reader or Application Administrator. The discovery session is disconnected afterwards.
+2. **Finds certificates on this computer** that are valid today and have a private key:
+   - Windows: `Cert:\CurrentUser\My` and `Cert:\LocalMachine\My`.
+   - Any OS: `.pfx`, `.cer` and `.pem` files in each `-CertificateSearchPath` folder (or the single files you name). `Default` means `~/.local/share` and the current folder.
+   - A password-protected `.pfx` is **never opened during the scan** and you are not asked for passwords per file. It is matched through a public `.cer` or `.pem` with the same name beside it, or a file name that is the 40-character thumbprint. The password is asked for once (masked, never displayed) only after you pick an app that needs that file. `AIPROMPT_PFX_PASSWORD` is used if set.
+3. **Reads the tenant's app registrations and service principals** (paged, only the fields needed) and the Microsoft Graph application roles each one has been granted, in one call (`appRoleAssignedTo`), falling back to one call per service principal. Apps registered in another tenant are not listed.
+4. **Checks the roles the report needs**: `AiEnterpriseInteraction.Read.All` (required), `User.Read.All` and `LicenseAssignment.Read.All`; plus `AuditLogsQuery.Read.All` and `InformationProtectionPolicy.Read.All` with `-IncludePurviewAudit`. `Directory.Read.All` (or a broader directory role) counts as covering the user and licence roles, the same as the script's own permission check.
+5. **Matches each app's registered certificates** (by thumbprint, not expired) to the certificates found.
+
+It then reports one of four results:
+
+| Result | Meaning | What you get |
+| --- | --- | --- |
+| **A** | An app has every role and a certificate you hold. | A table, the best pick (longest certificate validity, then least privileged), an offer to run the report as that app now, and the command for next time. |
+| **B** | No app is complete, but apps that use a certificate you hold are missing some roles. | A ranked table, a recommended app, the roles to add, manual Entra steps with a direct link, and the `-GrantMissingPermissions` command. |
+| **C** | Apps have every role, but none of their certificates is on this computer. | The apps, and two ways forward: bring the existing certificate here, or `-AddCertificateToApp`. |
+| **D** | Nothing is usable. | `-CreateApp` guidance (Option A below). |
+
+B and C can appear together.
+
+**How apps are ranked in B.** Fewest missing roles first. Apps that look read-only (names containing `ReadOnly`, `Report`, `Monitor`, `Audit`, `Maester`, `Assess` or `Insight`) rank higher. Disabled service principals rank last. **Apps that already hold write or high-privilege roles (`ReadWrite`, `FullControl`, `.Send`, `.Manage`, `PrivilegedAccess`, `AppRoleAssignment`, `.Delete`) are ranked last and flagged**, because adding a read permission to a privileged app widens what anyone holding its certificate can do. A dedicated read-only app (`-CreateApp`) is usually the safer choice.
+
+An explicit `-DiscoverApp` stops after discovery unless you accept a result-A app, in which case the report continues as that app.
+
+### Modify an existing app
+
+Both modes below change the tenant, so they are explicit, separate runs. Neither runs during discovery. Each needs `-AppId`, supports `-WhatIf` (a preview with **no sign-in and no change**), shows the exact change after sign-in, and needs you to type `YES` (skipped by `-Confirm:$false`).
+
+**Add the missing permissions** (outcome B):
+
+```powershell
+.\ai-prompt-report.ps1 -GrantMissingPermissions -AppId '<application (client) id>' -TenantId 'contoso.onmicrosoft.com' -WhatIf
+.\ai-prompt-report.ps1 -GrantMissingPermissions -AppId '<application (client) id>' -TenantId 'contoso.onmicrosoft.com'
+```
+
+- Sign in as an admin. Scopes requested: `AppRoleAssignment.ReadWrite.All` and `Application.ReadWrite.All`. Rights needed: Global Administrator, or Privileged Role Administrator with Application Administrator.
+- The plan lists each role as `[=]` already granted or `[+]` to add. Only missing roles are added. Nothing is removed. Other APIs' permissions on the app are preserved.
+- It adds the roles to the app's requested permissions and grants admin consent (an app role assignment). A missing service principal is created. The result is read back and verified.
+- Idempotent: running it again changes nothing. Add `-IncludePurviewAudit` to include the audit roles.
+- Wait 1 to 5 minutes before running the report.
+
+**Add a certificate to an app that has the roles but no local certificate** (outcome C):
+
+```powershell
+.\ai-prompt-report.ps1 -AddCertificateToApp -AppId '<application (client) id>' -TenantId 'contoso.onmicrosoft.com' -WhatIf
+.\ai-prompt-report.ps1 -AddCertificateToApp -AppId '<application (client) id>' -TenantId 'contoso.onmicrosoft.com'
+```
+
+- Sign in as an admin who can update the app (Application Administrator, Cloud Application Administrator, or the app's owner), with scope `Application.ReadWrite.All`.
+- You type the new `.pfx` password twice at a masked prompt (8 or more characters). It is never displayed or stored. The `.pfx` and `.cer` are written beside the script (or to `-CertificateOutputPath`); existing files are never overwritten.
+- A new self-signed RSA 2048 certificate valid for two years is **appended** to the app. Existing certificates and secrets stay. The script reads the app back and confirms every old key is still there.
+- It prints the report command that uses the new certificate.
+
+If you would rather do it by hand, the Entra admin center has both: **App registrations**, pick the app, then **API permissions** (Add a permission, Microsoft Graph, Application permissions, Grant admin consent) or **Certificates & secrets** (Upload certificate). The discovery output prints direct links.
+
+### Create a new app
+
+If nothing existing fits (outcome D), or you want a dedicated read-only app, use one of the two options below.
+
+#### Option A: `-CreateApp`
 
 One-off setup. Nothing else runs: no report is written. The script creates or reuses an Entra app and service principal, creates a self-signed certificate, uploads the public key, and grants admin consent for the application permissions.
 
@@ -129,7 +200,7 @@ $env:AIPROMPT_PFX_PASSWORD = '<the certificate password you chose>'
 
 Running `-CreateApp` again with the same `-AppName` is safe. It reuses the app, the registered certificate, and roles that are already granted, and adds only what is missing.
 
-### Option B: create the app in the Entra admin center
+#### Option B: create the app in the Entra admin center
 
 1. Entra admin center, **App registrations**, **New registration**. Name it, and choose **Accounts in this organizational directory only**.
 2. **Certificates & secrets**, **Certificates**, **Upload certificate**. Use a certificate whose private key you hold (a `.pfx`). You can also use a client secret and pass it through `-ClientSecretEnvironmentVariable`. A certificate is preferable.
@@ -263,7 +334,12 @@ Values below match the script `param` block. `-WhatIf` and `-Confirm` come from 
 | `CreateApp` | switch | off | | Setup mode only. See Option A. Does not run the report. |
 | `AppName` | string | `CIAOPS-AIPromptReport-ReadOnly` | non-empty | Display name used by `-CreateApp`. |
 | `CertificateOutputPath` | string | `<AppName>.pfx` beside the script | non-empty | Where `-CreateApp` writes the private key. A `.cer` is written beside it. Existing files are kept. |
-| `UseDeviceCode` | switch | off | | Device-code sign-in for `-CreateApp`. |
+| `UseDeviceCode` | switch | off | | Device-code sign-in for `-CreateApp`, `-DiscoverApp`, `-GrantMissingPermissions` and `-AddCertificateToApp`. |
+| `DiscoverApp` | switch | off | | Read-only scan for an existing app with the needed roles and a local certificate. See [Find an app you already have](#find-an-app-you-already-have). |
+| `CertificateSearchPath` | string[] | none | folders or files; `Default` | Extra places to look for `.pfx`, `.cer` and `.pem` files during discovery. The Windows certificate stores are always searched. |
+| `GrantMissingPermissions` | switch | off | | Mode only. Adds the missing report roles to the app in `-AppId` and grants consent. Needs `-AppId`. Supports `-WhatIf`. |
+| `AddCertificateToApp` | switch | off | | Mode only. Appends a new self-signed certificate to the app in `-AppId`, keeping existing keys. Needs `-AppId`. Supports `-WhatIf`. |
+| `AppId` | string | none | GUID | Application (client) id for `-GrantMissingPermissions` or `-AddCertificateToApp`. |
 | `IncludePurviewAudit` | switch | off | | Also run the Purview audit search. Cannot be combined with `SkipPurviewAudit`. |
 | `AllUsers` | switch | off | | Query every enabled member instead of only Copilot-licensed users. |
 | `ThrottleLimit` | int | `8` | 1–30 | Parallel Graph requests on PowerShell 7. Ignored on Windows PowerShell 5.1. |
@@ -502,7 +578,7 @@ A completed run with `Prompts (with text): 0` and no error means Graph accepted 
 
 ### PowerShell 5.1
 
-The script loads, then downloads one user at a time. `-ThrottleLimit` is ignored. There is no `ForEach-Object -Parallel`. **Version 1.3.0 has not been tested on Windows PowerShell 5.1.** Use PowerShell 7 for the parallel path. Colour output needs a console host that supports it. Redirected output does not use in-place status lines.
+The script loads, then downloads one user at a time. `-ThrottleLimit` is ignored. There is no `ForEach-Object -Parallel`. **Version 1.4.0 has not been tested on Windows PowerShell 5.1.** Use PowerShell 7 for the parallel path. Colour output needs a console host that supports it. Redirected output does not use in-place status lines.
 
 ### Other failures
 
@@ -511,6 +587,16 @@ The script loads, then downloads one user at a time. `-ThrottleLimit` is ignored
 - **`-CreateApp` password mismatch or shorter than 8 characters.** Nothing is written. Run `-CreateApp` again. If upload of the public key fails after the `.pfx` is written, the script prints the `.cer` path so you can upload it under **Certificates & secrets**.
 - **More than one app with the same display name.** `-CreateApp` stops. Pass `-AppName` or remove the extra registration.
 - **Permissions just granted.** Wait 1 to 5 minutes and run the report again.
+- **Discovery: "Insufficient privileges" or 403 when reading apps.** The account needs to read app registrations (for example Global Reader or Application Administrator) and must consent to `Application.Read.All`. If your tenant requires admin consent for that scope, ask an admin to consent once, or use a session that already holds `Application.Read.All`/`Directory.Read.All`.
+- **Discovery says no certificates were found.** Pass `-CertificateSearchPath` with the folder holding your `.pfx`, `.cer` or `.pem` files (or `Default`). On Windows, the certificate must be in `CurrentUser\My` or `LocalMachine\My`, be valid today, and have a private key. A public-only `.cer` is not enough to sign in.
+- **A password-protected `.pfx` is "not identified".** Discovery does not open password-protected files. Put the matching `.cer` or `.pem` (same file name) beside it, or name the `.pfx` with its 40-character thumbprint, and run again.
+- **The app is in the tenant but discovery does not list it.** Apps registered in another tenant (a multi-tenant app that only has a service principal here) are not listed, because their certificates are not on a tenant-owned app. Use the app in its home tenant, or register one here.
+- **Discovery shows the roles but the report still fails with a permission error.** Roles can take 1 to 5 minutes to apply after consent. Also confirm the roles show as granted (consent), not merely requested.
+- **`-GrantMissingPermissions` or `-AddCertificateToApp` says `-AppId` is required.** Pass the application (client) id GUID printed by discovery.
+- **`-GrantMissingPermissions` fails with Authorization_RequestDenied.** The admin needs to grant Graph application permissions (Global Administrator, or Privileged Role Administrator with Application Administrator).
+- **A certificate identifier looks different in the Entra portal and in Graph.** Graph may return a certificate's thumbprint as base64 or as hex. The script handles both.
 - **`-CreateApp` has not been run live.** Only `-WhatIf` has been tested. Confirm the preview, use a non-production tenant first if you can, and type `YES` only when the printed plan is what you want.
+
+**Test status for 1.4.0.** Discovery has been run read-only against two live tenants (outcomes A and B). Outcomes C and D, the ranking, `-GrantMissingPermissions` and `-AddCertificateToApp` have been tested only against a simulated Graph, never against a live tenant. Use `-WhatIf` first.
 
 Run again with `-Verbose` or `-Debug` for the Graph error detail. A failed run sets exit code 1.
