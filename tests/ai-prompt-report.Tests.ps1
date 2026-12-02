@@ -112,6 +112,9 @@ Describe 'End-to-end mocked Purview + Graph AI Prompt Report generation' {
             }
         }
         Mock Invoke-MgGraphRequest {
+            if ($Method -eq 'GET' -and $Uri -like '*/servicePrincipals(appId=*') {
+                return [pscustomobject]@{ displayName = 'Contoso Prompt Report' }
+            }
             if ($Method -eq 'GET' -and $Uri -like '*/security/auditLog/queries[?]*') {
                 return [pscustomobject]@{ value = @() }
             }
@@ -321,12 +324,22 @@ Describe 'End-to-end mocked Purview + Graph AI Prompt Report generation' {
 
         $summary.HtmlReportPath | Should Be $customHtml
         $summary.JsonReportPath | Should Be $customJson
+        $summary.AuthenticationMode | Should Be 'AppOnly'
+        $summary.ApplicationName | Should Be 'Contoso Prompt Report'
+        $summary.PromptTextCollected | Should Be 'Yes'
         Test-Path -LiteralPath $customHtml | Should Be $true
         Test-Path -LiteralPath $customJson | Should Be $true
         $script:launchedCount | Should Be 0
+        $meta = (Get-Content -LiteralPath $customJson -Raw | ConvertFrom-Json).metadata
+        $meta.applicationName | Should Be 'Contoso Prompt Report'
+        $meta.promptTextCollected | Should Be 'Yes'
+        $meta.authenticationMode | Should Be 'AppOnly'
+        $html = Get-Content -LiteralPath $customHtml -Raw
+        $html | Should Match 'Contoso Prompt Report'
+        $html | Should Match 'Prompt text collected: Yes'
     }
 
-    It 'gracefully reports Purview metadata with a warning when running under Delegated permissions without AiEnterpriseInteraction.Read.All' {
+    It 'stops a non-interactive delegated session instead of writing a metadata-only report' {
         Mock Get-MgContext {
             [pscustomobject]@{
                 TenantId    = '00000000-0000-0000-0000-000000000099'
@@ -336,22 +349,67 @@ Describe 'End-to-end mocked Purview + Graph AI Prompt Report generation' {
                 Scopes      = @('AuditLogsQuery.Read.All')
             }
         }
+        Mock Test-PromptCanAsk { $false }
+        Mock Connect-MgGraph { throw 'Connect-MgGraph should not run for a refused delegated report' }
 
-        $outDir = Join-Path $TestDrive 'out-delegated'
+        $outDir = Join-Path $TestDrive 'out-delegated-stop'
+        New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+
+        { Invoke-AiPromptReport -ReportDays 7 -GraphEnvironment 'Global' -DestinationDirectory $outDir -SkipLaunch -EmitResult } |
+            Should Throw 'not interactive'
+        @(Get-ChildItem -LiteralPath $outDir -File -ErrorAction SilentlyContinue).Count | Should Be 0
+    }
+
+    It 'writes a delegated metadata report only when interaction history is explicitly skipped' {
+        Mock Get-MgContext {
+            [pscustomobject]@{
+                TenantId    = '00000000-0000-0000-0000-000000000099'
+                Environment = 'Global'
+                AuthType    = 'Delegated'
+                Account     = 'admin@contoso.com'
+                Scopes      = @('AuditLogsQuery.Read.All')
+            }
+        }
+        Mock Test-PromptCanAsk { $false }
+
+        $outDir = Join-Path $TestDrive 'out-delegated-skip'
         New-Item -ItemType Directory -Path $outDir -Force | Out-Null
 
         $summary = Invoke-AiPromptReport `
             -ReportDays 7 `
             -GraphEnvironment 'Global' `
             -DestinationDirectory $outDir `
+            -OmitInteractionHistory `
             -SkipLaunch `
             -EmitResult
 
         $summary.AuthenticationMode | Should Be 'Delegated'
-        $summary.TotalInteractions | Should Be 2
+        $summary.ApplicationName | Should Be 'No app - signed-in user (delegated)'
+        $summary.PromptTextCollected | Should Be 'No'
         $summary.PromptsWithTextCount | Should Be 0
         $summary.MetadataOnlyCount | Should Be 2
-        (@($summary.Warnings) -join ' ') | Should Match 'AiEnterpriseInteraction\.Read\.All'
+        $html = Get-Content -LiteralPath $summary.HtmlReportPath -Raw
+        $html | Should Match 'No app - signed-in user \(delegated\)'
+        $html | Should Match 'Prompt text collected: No'
+    }
+
+    It 'asks before a delegated report and stops when the answer is No' {
+        Mock Get-MgContext { $null }
+        Mock Test-PromptCanAsk { $true }
+        Mock Connect-MgGraph { throw 'Connect-MgGraph should not run when prompt text is declined' }
+        $script:readN = 0
+        Mock Read-Host {
+            $script:readN++
+            if ($script:readN -eq 1) { return 'n' }
+            return ''
+        }
+
+        $outDir = Join-Path $TestDrive 'out-delegated-decline'
+        New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+
+        { Invoke-AiPromptReport -ReportDays 7 -GraphEnvironment 'Global' -DestinationDirectory $outDir -SkipLaunch -EmitResult } |
+            Should Throw 'declined'
+        $script:readN | Should Be 2
     }
 
     It 'updates Purview poll status in-place with spinner/timer when interactive and avoids duplicate lines when redirected' {
@@ -498,5 +556,143 @@ Describe 'End-to-end mocked Purview + Graph AI Prompt Report generation' {
         $summary.PurviewAuditQueryId | Should Be '0f797f94-6147-4a5a-9356-7950209b84ac'
         $summary.TotalInteractions | Should Be 1
         (@($summary.Warnings) -join ' ') | Should Match 'HTTP 412/404: admin@ciaops365\.com'
+    }
+}
+
+Describe 'Discovery ranking' {
+    function New-DiscoveryApp {
+        param($Name, $AppId, [string[]]$Granted, [string[]]$Declared, [string]$Thumb)
+        $keys = @()
+        if (-not [string]::IsNullOrWhiteSpace($Thumb)) {
+            $keys = @([pscustomobject]@{
+                    Thumbprint  = $Thumb
+                    DisplayName = 'key'
+                    Start       = [datetime]::UtcNow.AddYears(-1)
+                    End         = [datetime]::UtcNow.AddYears(1)
+                    Valid       = $true
+                })
+        }
+        [pscustomobject]@{
+            DisplayName   = $Name
+            AppId         = $AppId
+            ObjectId      = "obj-$AppId"
+            SpId          = "sp-$AppId"
+            SpExists      = $true
+            SpEnabled     = $true
+            GrantedRoles  = @($Granted)
+            DeclaredRoles = @($Declared)
+            Keys          = $keys
+        }
+    }
+
+    function New-DiscoveryCert {
+        param([string]$Thumb)
+        [pscustomobject]@{
+            Thumbprint = $Thumb
+            HasKey     = $true
+            ValidNow   = $true
+            NotAfter   = [datetime]::UtcNow.AddYears(1)
+            BestHolder = [pscustomobject]@{ Kind = 'Store'; Path = 'Cert:\CurrentUser\My'; NeedsPassword = $false }
+        }
+    }
+
+    $promptRoles = @('AiEnterpriseInteraction.Read.All', 'User.Read.All', 'LicenseAssignment.Read.All')
+    $localThumb = 'A' * 40
+    $remoteThumb = 'B' * 40
+    $reqs = Get-PromptReportRoleRequirement
+    $reqsAudit = Get-PromptReportRoleRequirement -WithAudit
+
+    It 'ranks a fully granted app with no local certificate (C) ahead of a local-certificate app that is missing roles (B)' {
+        $localCert = New-DiscoveryCert -Thumb $localThumb
+        $needsRoles = New-DiscoveryApp -Name 'Local missing roles' -AppId 'app-b' -Granted @('User.Read.All') -Declared @('User.Read.All') -Thumb $localThumb
+        $readyRemote = New-DiscoveryApp -Name 'Ready elsewhere' -AppId 'app-c' -Granted $promptRoles -Declared $promptRoles -Thumb $remoteThumb
+        $assessment = Get-PromptDiscoveryAssessment -Apps @($needsRoles, $readyRemote) -LocalCerts @($localCert) -Requirements $reqs
+        $assessment.Outcome | Should Be 'C'
+        $assessment.Recommended.AppId | Should Be 'app-c'
+        $assessment.RolesNoCert[0].AppId | Should Be 'app-c'
+        $assessment.Partial[0].AppId | Should Be 'app-b'
+    }
+
+    It 'keeps a configured-but-not-consented app with no local certificate and describes consent pending' {
+        $pending = New-DiscoveryApp -Name 'Consent pending' -AppId 'app-consent' -Granted @() -Declared $promptRoles -Thumb ''
+        $ignored = New-DiscoveryApp -Name 'Empty app' -AppId 'app-empty' -Granted @() -Declared @() -Thumb ''
+        $assessment = Get-PromptDiscoveryAssessment -Apps @($pending, $ignored) -LocalCerts @() -Requirements $reqs
+        $assessment.Outcome | Should Be 'B'
+        $assessment.Recommended.AppId | Should Be 'app-consent'
+        $assessment.Recommended.ConsentOnly | Should Be $true
+        @($assessment.ConsentOnly).Count | Should Be 1
+        @($assessment.Partial).Count | Should Be 0
+        @($assessment.Closest | Where-Object { $_.AppId -eq 'app-empty' }).Count | Should Be 0
+        (Format-PromptCandidateRoleText $assessment.Recommended) | Should Be '0/3 granted (3 configured, consent pending)'
+    }
+
+    It 'ranks a consent-only app above an app that still needs new roles' {
+        $localCert = New-DiscoveryCert -Thumb $localThumb
+        $needsNew = New-DiscoveryApp -Name 'Needs new roles' -AppId 'app-new' -Granted @('User.Read.All') -Declared @('User.Read.All') -Thumb $localThumb
+        $consent = New-DiscoveryApp -Name 'Consent only' -AppId 'app-consent' -Granted @() -Declared $promptRoles -Thumb ''
+        $assessment = Get-PromptDiscoveryAssessment -Apps @($needsNew, $consent) -LocalCerts @($localCert) -Requirements $reqs
+        $assessment.Outcome | Should Be 'B'
+        $assessment.Recommended.AppId | Should Be 'app-consent'
+        $assessment.Recommended.ConsentOnly | Should Be $true
+        $assessment.Partial[0].AppId | Should Be 'app-new'
+    }
+
+    It 'scores prompt-text roles first so a prompt-ready app is not hidden by optional audit roles' {
+        $localCert = New-DiscoveryCert -Thumb $localThumb
+        $promptReady = New-DiscoveryApp -Name 'Prompt ready' -AppId 'app-ready' -Granted @('AiEnterpriseInteraction.Read.All', 'Directory.Read.All') -Declared @('AiEnterpriseInteraction.Read.All', 'Directory.Read.All') -Thumb $localThumb
+        $auditOnly = New-DiscoveryApp -Name 'Audit only' -AppId 'app-audit' -Granted @('AuditLogsQuery.Read.All', 'InformationProtectionPolicy.Read.All', 'User.Read.All') -Declared @() -Thumb $localThumb
+        $remoteFull = New-DiscoveryApp -Name 'Remote full' -AppId 'app-remote' -Granted (@($promptRoles) + @('AuditLogsQuery.Read.All', 'InformationProtectionPolicy.Read.All')) -Declared $promptRoles -Thumb $remoteThumb
+        $assessment = Get-PromptDiscoveryAssessment -Apps @($auditOnly, $remoteFull, $promptReady) -LocalCerts @($localCert) -Requirements $reqsAudit
+        $assessment.Outcome | Should Be 'A'
+        $assessment.Recommended.AppId | Should Be 'app-ready'
+        $assessment.Recommended.RequiredCount | Should Be 3
+        @($assessment.Recommended.Satisfied).Count | Should Be 3
+        @($assessment.Recommended.Satisfied | Where-Object { $_.Name -eq 'User.Read.All' -and $_.Via -eq 'Directory.Read.All' }).Count | Should Be 1
+        @($assessment.Recommended.AuditMissing) -contains 'AuditLogsQuery.Read.All' | Should Be $true
+        $assessment.RolesNoCert[0].AppId | Should Be 'app-remote'
+        (Format-PromptCandidateRoleText $assessment.Recommended) | Should Be '3/3'
+    }
+
+    It 'prints outcome C first, with certificate hints, and treats outcome B as secondary' {
+        $localCert = New-DiscoveryCert -Thumb $localThumb
+        $needsRoles = New-DiscoveryApp -Name 'Local missing roles' -AppId 'app-b' -Granted @('User.Read.All') -Declared @('User.Read.All') -Thumb $localThumb
+        $readyRemote = New-DiscoveryApp -Name 'Ready elsewhere' -AppId 'app-c' -Granted $promptRoles -Declared $promptRoles -Thumb $remoteThumb
+        $assessment = Get-PromptDiscoveryAssessment -Apps @($needsRoles, $readyRemote) -LocalCerts @($localCert) -Requirements $reqs
+        $script:discLines = [System.Collections.Generic.List[string]]::new()
+        Mock Write-PromptConsole { $script:discLines.Add([string]$Message) }
+        Write-PromptDiscoveryResult -Assessment $assessment -TenantId 'tenant-id' -Requirements $reqs
+        $joined = $script:discLines -join "`n"
+        $resultLines = @($script:discLines | Where-Object { $_ -match 'RESULT' })
+        $resultLines[0] | Should Match 'RESULT C'
+        $resultLines[0] | Should Match 'ready - certificate not on this machine'
+        $joined | Should Match 'Secondary option'
+        $joined | Should Match '-CertificatePath'
+        $joined | Should Match '-AddCertificateToApp -AppId app-c'
+        $joined | Should Match 'Cert:\\CurrentUser\\My'
+        $joined | Should Not Match '<your certificate password>'
+        $joined | Should Not Match 'RESULT B - no app is ready'
+    }
+
+    It 'prints a consent-only fix and does not suggest typing a PFX password into history' {
+        $pending = New-DiscoveryApp -Name 'Consent pending' -AppId 'app-consent' -Granted @() -Declared $promptRoles -Thumb ''
+        $assessment = Get-PromptDiscoveryAssessment -Apps @($pending) -LocalCerts @() -Requirements $reqs
+        $script:discLines = [System.Collections.Generic.List[string]]::new()
+        Mock Write-PromptConsole { $script:discLines.Add([string]$Message) }
+        Write-PromptDiscoveryResult -Assessment $assessment -TenantId 'tenant-id' -Requirements $reqs
+        $joined = $script:discLines -join "`n"
+        $joined | Should Match '0/3 granted \(3 configured, consent pending\)'
+        $joined | Should Match '-GrantMissingPermissions -AppId app-consent'
+        $joined | Should Match 'Grant admin consent'
+
+        $script:discLines.Clear()
+        $pfx = [pscustomobject]@{
+            Thumbprint = $localThumb
+            BestHolder = [pscustomobject]@{ Kind = 'Pfx'; Path = 'C:\certs\app.pfx'; NeedsPassword = $true }
+        }
+        Write-PromptRunCommand -TenantId 'tenant-id' -AppId 'app-ready' -CertRecord $pfx
+        $command = $script:discLines -join "`n"
+        $command | Should Match "Read-Host 'PFX password' -MaskInput"
+        $command | Should Not Match '<your certificate password>'
+        $command | Should Match 'Windows PowerShell 5.1'
     }
 }

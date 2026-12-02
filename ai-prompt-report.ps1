@@ -56,14 +56,22 @@
     app registrations, checks which ones already have the Graph application
     roles the report needs, and matches each app's registered certificates
     against certificates on this computer (Windows certificate stores, plus any
-    folder given in -CertificateSearchPath). Outcomes:
-      A - an app with every role and a certificate you hold: use it now.
-      B - apps that use your certificate but lack roles: the best candidate is
-          recommended with the roles to add (-GrantMissingPermissions, or the
-          Entra portal steps).
-      C - apps with every role but no certificate on this computer: bring that
-          certificate here, or add a new one (-AddCertificateToApp).
+    folder given in -CertificateSearchPath).     Outcomes:
+      A - an app with every prompt role and a certificate you hold: use it now.
+      C - an app with every prompt role whose certificate is not on this
+          computer: listed first, as ready once that certificate is here
+          (import the PFX, pass -CertificatePath, or -AddCertificateToApp).
+      B - secondary when C exists. An app that uses your certificate but lacks
+          roles, or whose roles are configured and only admin consent is
+          missing (-GrantMissingPermissions, or Grant admin consent).
       D - nothing usable: -CreateApp.
+    With -IncludePurviewAudit the prompt-text roles are scored first
+    (Directory.Read.All already covers User.Read.All and
+    LicenseAssignment.Read.All). Audit roles are optional extras.
+    An app that lists the roles in requiredResourceAccess but has no admin
+    consent stays in the list, for example "0/3 granted (3 configured,
+    consent pending)", even with no local certificate, and ranks above an
+    app that needs new roles.
     Discovery never changes the tenant. -GrantMissingPermissions and
     -AddCertificateToApp are separate, explicit modes that show exactly what
     will change and need you to type YES (or -WhatIf to preview).
@@ -245,9 +253,11 @@
 .EXAMPLE
     .\ai-prompt-report.ps1 -Days 7
     Connects interactively to Microsoft Graph and queries the past 7 days.
-    Verbatim prompt text needs an app-only session (see -CreateApp); a delegated
-    sign-in falls back to Purview audit metadata. Writes JSON, HTML, a
-    prompts-only CSV and a plain-text prompt file, and opens the HTML summary.
+    Verbatim prompt text needs an app-only session (see -CreateApp). A delegated
+    sign-in cannot read prompt text: the script says so and asks before any
+    metadata-only report, and stops when the host is not interactive unless
+    -SkipInteractionHistory is passed. Writes JSON, HTML, a prompts-only CSV
+    and a plain-text prompt file, and opens the HTML summary.
 .EXAMPLE
     .\ai-prompt-report.ps1 -Days 7 -NoLaunch -NoPromptExport
     Writes only the HTML and JSON reports (no prompts CSV or text file) and
@@ -291,6 +301,35 @@
     (delegated is not supported by this API) and a Microsoft 365 Copilot licence
     on each queried user. Copilot Studio agent conversations are not returned by
     this API; use -IncludePurviewAudit for their metadata.
+
+    Version 1.5.0
+    - A reused delegated Graph session is no longer silent. [1/4] prints the
+      auth mode, the app display name (or "No app - signed-in user (delegated)"),
+      and whether prompt text can be collected, including the delegated-session
+      explanation. Interactive hosts are offered discovery (disconnect first when
+      a signed-in session is already connected) and must answer
+      "Continue without prompt text?" (default No). Non-interactive hosts stop
+      unless -SkipInteractionHistory is passed. A metadata-only report is never
+      produced silently.
+    - Step numbers only move forward. A skipped prompt step is not shown between
+      Purview submit and collect. When Purview is the only source because prompt
+      text is unavailable, it is labelled as the fallback. Elapsed time since
+      the Purview search was submitted is printed when results are collected.
+    - Discovery lists an app that already has every prompt role but whose
+      certificate is not on this computer (outcome C) ahead of an app that
+      needs roles added (outcome B).
+    - Apps whose required permissions are configured but not admin-consented
+      stay in the list ("0/3 granted (3 configured, consent pending)"), including
+      when no local certificate is present, and rank above apps that need new
+      roles. The fix is -GrantMissingPermissions or Grant admin consent.
+    - With -IncludePurviewAudit, prompt-text roles are scored first and the
+      audit roles are optional extras.
+    - Generated commands set AIPROMPT_PFX_PASSWORD with
+      Read-Host 'PFX password' -MaskInput (PowerShell 7) instead of a password
+      literal. Windows PowerShell 5.1 guidance does not type the password into
+      history.
+    - The summary, HTML report, and JSON metadata record auth mode, app name,
+      and whether prompt text was collected.
 #>
 
 #requires -Version 5.1
@@ -405,7 +444,7 @@ param(
     [switch]$PassThru
 )
 
-$script:AiPromptReportVersion = '1.4.0'
+$script:AiPromptReportVersion = '1.5.0'
 $script:PurviewAiOperations = @(
     'CopilotInteraction',
     'ConnectedAIAppInteraction',
@@ -2631,7 +2670,7 @@ li { margin-bottom: 6px; }
 <header>
   <div>
     <h1>Microsoft 365 &amp; Purview AI Prompt Report</h1>
-    <p class="muted">Tenant: $(& $encode $Metadata.tenantId) ($(& $encode $Metadata.environment)) | Auth: $(& $encode $Metadata.authenticationMode) ($(& $encode $Metadata.authenticatedAs)) | Window: $(& $encode $Metadata.filterStartDateTimeUtc) to $(& $encode $Metadata.filterEndDateTimeUtc)</p>
+    <p class="muted">Tenant: $(& $encode $Metadata.tenantId) ($(& $encode $Metadata.environment)) | Auth: $(& $encode $Metadata.authenticationMode) ($(& $encode $Metadata.authenticatedAs)) | App: $(& $encode $Metadata.applicationName) | Prompt text collected: $(& $encode $Metadata.promptTextCollected) | Window: $(& $encode $Metadata.filterStartDateTimeUtc) to $(& $encode $Metadata.filterEndDateTimeUtc)</p>
     <p class="muted">Purview Audit Status: $(& $encode $Metadata.purviewAuditStatus) | Prompt Content Coverage: $(& $encode $Metadata.promptContentAccess) | JSON Data File: <code>$(& $encode $JsonLeafName)</code></p>
   </div>
   <button type="button" id="theme-toggle" class="secondary">Toggle light / dark</button>
@@ -3105,7 +3144,7 @@ function Write-PromptAppPermissionNotice {
     Write-PromptConsole '               -CertificatePath <file.pfx> -CertificatePasswordEnvironmentVariable <ENVVAR>' -Color Cyan
     Write-PromptConsole ''
     Write-PromptNote 'Also required: a Microsoft 365 Copilot licence on every user you want to report on.'
-    Write-PromptNote 'Continuing without prompt text (Purview audit metadata only, where available).'
+    Write-PromptNote 'Prompt text will not be collected with this sign-in. The script stops unless you confirm a metadata-only report, or you passed -SkipInteractionHistory.'
     Write-PromptConsole $rule -Color Yellow
 }
 
@@ -3865,15 +3904,50 @@ function Get-PromptTenantAppInventory {
     }
 }
 
+# Splits report requirements into prompt-text roles and optional Purview audit roles.
+# Directory.Read.All already satisfies User.Read.All and LicenseAssignment.Read.All.
+function Get-PromptRequirementSplit {
+    param([Parameter(Mandatory)][object[]]$Requirements)
+    $auditNames = @('AuditLogsQuery.Read.All', 'InformationProtectionPolicy.Read.All')
+    $prompt = [System.Collections.Generic.List[object]]::new()
+    $audit = [System.Collections.Generic.List[object]]::new()
+    foreach ($req in @($Requirements)) {
+        if ($null -eq $req) { continue }
+        if ($req.Name -in $auditNames) { $audit.Add($req) } else { $prompt.Add($req) }
+    }
+    return [pscustomobject]@{
+        Prompt = $prompt.ToArray()
+        Audit  = $audit.ToArray()
+    }
+}
+
+# True when requiredResourceAccess already lists the requirement or a role that covers it.
+function Test-PromptRequirementConfigured {
+    param(
+        [Parameter(Mandatory)]$Requirement,
+        [AllowNull()][AllowEmptyCollection()][string[]]$DeclaredRoles
+    )
+    $declared = @($DeclaredRoles | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+    foreach ($name in @($Requirement.Satisfiers)) {
+        if ($declared -contains $name) { return $true }
+    }
+    return $false
+}
+
 # Pure ranking logic: combines tenant apps with local certificates and decides the outcome (A, B, C or D).
+# Prompt-text roles decide the outcome. Audit roles are optional extras and do not hide a prompt-ready app.
+# Outcome C (every prompt role granted, certificate not on this computer) ranks ahead of outcome B.
+# Consent-only apps (roles configured, admin consent not granted) rank ahead of apps that need new roles.
 function Get-PromptDiscoveryAssessment {
     param(
         [AllowEmptyCollection()][AllowNull()][object[]]$Apps,
         [AllowEmptyCollection()][AllowNull()][object[]]$LocalCerts,
-        [Parameter(Mandatory)][object[]]$Requirements,
-        [datetime]$NowUtc = [datetime]::UtcNow
+        [Parameter(Mandatory)][object[]]$Requirements
     )
 
+    $split = Get-PromptRequirementSplit -Requirements $Requirements
+    $promptReqs = @($split.Prompt)
+    $auditReqs = @($split.Audit)
     $usableCerts = @($LocalCerts | Where-Object { $null -ne $_ -and $_.HasKey -and $_.ValidNow -ne $false })
     $certByThumb = @{}
     foreach ($c in $usableCerts) { $certByThumb[[string]$c.Thumbprint] = $c }
@@ -3881,52 +3955,72 @@ function Get-PromptDiscoveryAssessment {
     $cands = [System.Collections.Generic.List[object]]::new()
     foreach ($app in @($Apps)) {
         if ($null -eq $app) { continue }
-        $gap = Get-PromptAppRoleGap -GrantedRoles @($app.GrantedRoles) -Requirements $Requirements
+        $gap = Get-PromptAppRoleGap -GrantedRoles @($app.GrantedRoles) -Requirements $promptReqs
+        $auditGap = $null
+        if ($auditReqs.Count -gt 0) {
+            $auditGap = Get-PromptAppRoleGap -GrantedRoles @($app.GrantedRoles) -Requirements $auditReqs
+        }
         $hits = [System.Collections.Generic.List[object]]::new()
         foreach ($k in @($app.Keys)) {
             if ($k.Valid -and $k.Thumbprint -and $certByThumb.ContainsKey([string]$k.Thumbprint)) {
                 $hits.Add([pscustomobject]@{ Cert = $certByThumb[[string]$k.Thumbprint]; KeyEnd = $k.End })
             }
         }
-        if ($gap.Satisfied.Count -eq 0 -and $hits.Count -eq 0) { continue }
+        $configuredMissing = @($gap.Missing | Where-Object { Test-PromptRequirementConfigured -Requirement $_ -DeclaredRoles @($app.DeclaredRoles) })
+        $configuredNames = @($configuredMissing | ForEach-Object { $_.Name })
+        if ($gap.Satisfied.Count -eq 0 -and $hits.Count -eq 0 -and $configuredNames.Count -eq 0) { continue }
         $highPriv = @(@($app.GrantedRoles) | Where-Object { Test-PromptHighPrivilegeRole $_ } | Select-Object -Unique)
         $bestHit = $hits | Sort-Object @{ Expression = { $_.KeyEnd.Ticks }; Descending = $true } | Select-Object -First 1
         $usable = $app.SpExists -and $app.SpEnabled
+        $missingNames = @($gap.Missing | ForEach-Object { $_.Name })
+        $auditMissing = @()
+        $auditSatisfied = 0
+        if ($null -ne $auditGap) {
+            $auditMissing = @($auditGap.Missing | ForEach-Object { $_.Name })
+            $auditSatisfied = @($auditGap.Satisfied).Count
+        }
         $cands.Add([pscustomobject]@{
-                Name          = [string]$app.DisplayName
-                AppId         = [string]$app.AppId
-                ObjectId      = [string]$app.ObjectId
-                SpExists      = [bool]$app.SpExists
-                SpEnabled     = [bool]$app.SpEnabled
-                Usable        = [bool]$usable
-                RequiredCount = @($Requirements).Count
-                Satisfied     = $gap.Satisfied
-                Missing       = @($gap.Missing | ForEach-Object { $_.Name })
-                MissingDetail = $gap.Missing
-                DeclaredOnly  = @(@($gap.Missing | ForEach-Object { $_.Name }) | Where-Object { @($app.DeclaredRoles) -contains $_ })
-                HighPrivRoles = $highPriv
-                IsHighPriv    = ($highPriv.Count -gt 0)
-                NameScore     = Get-PromptNameScore $app.DisplayName
-                CertHits      = $hits.ToArray()
-                BestHit       = $bestHit
-                GrantedRoles  = @($app.GrantedRoles)
+                Name           = [string]$app.DisplayName
+                AppId          = [string]$app.AppId
+                ObjectId       = [string]$app.ObjectId
+                SpExists       = [bool]$app.SpExists
+                SpEnabled      = [bool]$app.SpEnabled
+                Usable         = [bool]$usable
+                RequiredCount  = $promptReqs.Count
+                Satisfied      = $gap.Satisfied
+                Missing        = $missingNames
+                MissingDetail  = $gap.Missing
+                DeclaredOnly   = $configuredNames
+                ConsentOnly    = ($missingNames.Count -gt 0 -and $configuredNames.Count -eq $missingNames.Count)
+                AuditMissing   = $auditMissing
+                AuditSatisfied = $auditSatisfied
+                AuditRequired  = $auditReqs.Count
+                HighPrivRoles  = $highPriv
+                IsHighPriv     = ($highPriv.Count -gt 0)
+                NameScore      = Get-PromptNameScore $app.DisplayName
+                CertHits       = $hits.ToArray()
+                BestHit        = $bestHit
+                GrantedRoles   = @($app.GrantedRoles)
             })
     }
 
     $full = @($cands | Where-Object { $_.Missing.Count -eq 0 -and $_.CertHits.Count -gt 0 -and $_.Usable } |
             Sort-Object @{ Expression = { $_.BestHit.KeyEnd.Ticks }; Descending = $true }, @{ Expression = { $_.HighPrivRoles.Count } }, @{ Expression = { $_.NameScore }; Descending = $true }, @{ Expression = { $_.Name } })
     $partial = @($cands | Where-Object { $_.Missing.Count -gt 0 -and $_.CertHits.Count -gt 0 } |
-            Sort-Object @{ Expression = { if ($_.SpEnabled) { 0 } else { 1 } } }, @{ Expression = { if ($_.IsHighPriv) { 1 } else { 0 } } }, @{ Expression = { $_.Missing.Count } }, @{ Expression = { $_.NameScore }; Descending = $true }, @{ Expression = { $_.BestHit.KeyEnd.Ticks }; Descending = $true }, @{ Expression = { $_.Name } })
+            Sort-Object @{ Expression = { if ($_.ConsentOnly) { 0 } else { 1 } } }, @{ Expression = { if ($_.SpEnabled) { 0 } else { 1 } } }, @{ Expression = { if ($_.IsHighPriv) { 1 } else { 0 } } }, @{ Expression = { $_.Missing.Count } }, @{ Expression = { $_.NameScore }; Descending = $true }, @{ Expression = { $_.BestHit.KeyEnd.Ticks }; Descending = $true }, @{ Expression = { $_.Name } })
     $rolesNoCert = @($cands | Where-Object { $_.Missing.Count -eq 0 -and $_.CertHits.Count -eq 0 } |
             Sort-Object @{ Expression = { if ($_.IsHighPriv) { 1 } else { 0 } } }, @{ Expression = { $_.NameScore }; Descending = $true }, @{ Expression = { $_.Name } })
-    $closest = @($cands | Where-Object { $_.Missing.Count -gt 0 -and $_.CertHits.Count -eq 0 -and $_.Satisfied.Count -gt 0 } |
-            Sort-Object @{ Expression = { if ($_.IsHighPriv) { 1 } else { 0 } } }, @{ Expression = { $_.Missing.Count } }, @{ Expression = { $_.NameScore }; Descending = $true }, @{ Expression = { $_.Name } })
+    $consentOnly = @($cands | Where-Object { $_.ConsentOnly } |
+            Sort-Object @{ Expression = { if ($_.CertHits.Count -gt 0) { 0 } else { 1 } } }, @{ Expression = { if ($_.SpEnabled) { 0 } else { 1 } } }, @{ Expression = { if ($_.IsHighPriv) { 1 } else { 0 } } }, @{ Expression = { $_.NameScore }; Descending = $true }, @{ Expression = { $_.Name } })
+    $closest = @($cands | Where-Object { -not $_.ConsentOnly -and $_.Missing.Count -gt 0 -and $_.CertHits.Count -eq 0 -and ($_.Satisfied.Count -gt 0 -or $_.DeclaredOnly.Count -gt 0) } |
+            Sort-Object @{ Expression = { if ($_.IsHighPriv) { 1 } else { 0 } } }, @{ Expression = { $_.DeclaredOnly.Count }; Descending = $true }, @{ Expression = { $_.Missing.Count } }, @{ Expression = { $_.NameScore }; Descending = $true }, @{ Expression = { $_.Name } })
 
     $outcome = 'D'
     $recommended = $null
     if ($full.Count -gt 0) { $outcome = 'A'; $recommended = $full[0] }
-    elseif ($partial.Count -gt 0) { $outcome = 'B'; $recommended = $partial[0] }
     elseif ($rolesNoCert.Count -gt 0) { $outcome = 'C'; $recommended = $rolesNoCert[0] }
+    elseif ($consentOnly.Count -gt 0) { $outcome = 'B'; $recommended = $consentOnly[0] }
+    elseif ($partial.Count -gt 0) { $outcome = 'B'; $recommended = $partial[0] }
 
     return [pscustomobject]@{
         Outcome         = $outcome
@@ -3934,9 +4028,10 @@ function Get-PromptDiscoveryAssessment {
         Full            = $full
         Partial         = $partial
         RolesNoCert     = $rolesNoCert
+        ConsentOnly     = $consentOnly
         Closest         = $closest
         AppsScanned     = @($Apps).Count
-        AppsWithRoles   = @($cands | Where-Object { $_.Satisfied.Count -gt 0 }).Count
+        AppsWithRoles   = @($cands | Where-Object { $_.Satisfied.Count -gt 0 -or $_.DeclaredOnly.Count -gt 0 }).Count
         UsableCertCount = $usableCerts.Count
         CertMatchedApps = @($cands | Where-Object { $_.CertHits.Count -gt 0 }).Count
     }
@@ -4004,6 +4099,43 @@ function Get-PromptCertificateLocationText {
     }
 }
 
+# Prints how to set the PFX password without placing the secret in shell history.
+function Write-PromptPfxPasswordHint {
+    param([int]$Indent = 6)
+    $pad = ' ' * $Indent
+    Write-PromptConsole ($pad + '$env:AIPROMPT_PFX_PASSWORD = Read-Host ''PFX password'' -MaskInput') -Color Cyan
+    Write-PromptNote 'PowerShell 7 masks that prompt (-MaskInput). Windows PowerShell 5.1 has no -MaskInput: run Read-Host ''PFX password'' -AsSecureString and assign the text to $env:AIPROMPT_PFX_PASSWORD in the session, so the password is never typed on the command line or stored in history.' -Indent $Indent
+}
+
+# Roles column text. Granted roles are the numerator; configured-but-not-consented roles are called out.
+function Format-PromptCandidateRoleText {
+    param([Parameter(Mandatory)]$Candidate)
+    $granted = @($Candidate.Satisfied).Count
+    $required = [int]$Candidate.RequiredCount
+    $pending = @($Candidate.DeclaredOnly).Count
+    if ($pending -gt 0) {
+        return ('{0}/{1} granted ({2} configured, consent pending)' -f $granted, $required, $pending)
+    }
+    return ('{0}/{1}' -f $granted, $required)
+}
+
+# Consent-only fix: the roles are already on the app registration and only admin consent is missing.
+function Write-PromptConsentFix {
+    param(
+        [Parameter(Mandatory)][string]$AppId,
+        [Parameter(Mandatory)][string]$TenantId,
+        [string]$AuditArg = '',
+        [AllowNull()][string[]]$RoleNames
+    )
+    Write-PromptConsole '    How to fix (consent only - these roles are already configured):' -Color White
+    Write-PromptConsole "      .\ai-prompt-report.ps1 -GrantMissingPermissions -AppId $AppId -TenantId $TenantId$AuditArg" -Color Cyan
+    Write-PromptConsole '      or Entra portal > App registrations > API permissions > Grant admin consent' -Color Gray
+    Write-PromptConsole "      $(Get-PromptEntraAppLink -AppId $AppId)" -Color Cyan
+    if (@($RoleNames | Where-Object { $_ }).Count -gt 0) {
+        Write-PromptNote ("Configured, waiting for admin consent: {0}" -f ((@($RoleNames | Where-Object { $_ })) -join ', '))
+    }
+}
+
 # Prints the command line that runs the report with a given app and local certificate.
 function Write-PromptRunCommand {
     param(
@@ -4021,7 +4153,7 @@ function Write-PromptRunCommand {
     }
     else {
         if ($h.NeedsPassword) {
-            Write-PromptConsole "      `$env:AIPROMPT_PFX_PASSWORD = '<your certificate password>'" -Color Cyan
+            Write-PromptPfxPasswordHint -Indent 6
         }
         Write-PromptConsole "      .\ai-prompt-report.ps1 -TenantId $TenantId -ClientId $AppId ``" -Color Cyan
         $pwArg = if ($h.NeedsPassword) { ' -CertificatePasswordEnvironmentVariable AIPROMPT_PFX_PASSWORD' } else { '' }
@@ -4034,31 +4166,113 @@ function Write-PromptCandidateTable {
     param([AllowEmptyCollection()][object[]]$Candidates, [int]$Max = 8)
     $rows = @($Candidates)
     if ($rows.Count -eq 0) { return }
-    Write-PromptConsole ('    {0,-3} {1,-34} {2,-6} {3,-27} {4}' -f '#', 'Application', 'Roles', 'Local certificate', 'Notes') -Color White
+    Write-PromptConsole ('    {0,-3} {1,-34} {2,-44} {3,-27} {4}' -f '#', 'Application', 'Roles', 'Local certificate', 'Notes') -Color White
     $i = 0
     foreach ($c in ($rows | Select-Object -First $Max)) {
         $i++
         $name = if ($c.Name.Length -gt 33) { $c.Name.Substring(0, 30) + '...' } else { $c.Name }
-        $roles = '{0}/{1}' -f $c.Satisfied.Count, $c.RequiredCount
+        $roles = Format-PromptCandidateRoleText $c
         $cert = if ($c.CertHits.Count -gt 0) { '{0}  exp {1}' -f $c.BestHit.Cert.Thumbprint.Substring(0, 8), $c.BestHit.KeyEnd.ToString('yyyy-MM-dd') } else { '-' }
         $notes = [System.Collections.Generic.List[string]]::new()
         if ($c.IsHighPriv) { $notes.Add('HIGH-PRIVILEGE') }
         if (-not $c.SpExists) { $notes.Add('no service principal') }
         elseif (-not $c.SpEnabled) { $notes.Add('disabled') }
-        if ($c.DeclaredOnly.Count -gt 0) { $notes.Add('consent pending') }
+        if ($c.Missing.Count -eq 0 -and $c.CertHits.Count -eq 0) { $notes.Add('ready - certificate not on this machine') }
+        if (@($c.AuditMissing).Count -gt 0) { $notes.Add('audit optional') }
         $color = if ($c.Missing.Count -eq 0 -and $c.CertHits.Count -gt 0 -and -not $c.IsHighPriv) { [System.ConsoleColor]::Green } elseif ($c.IsHighPriv -or -not $c.Usable) { [System.ConsoleColor]::Yellow } else { [System.ConsoleColor]::Gray }
-        Write-PromptConsole ('    {0,-3} {1,-34} {2,-6} {3,-27} {4}' -f $i, $name, $roles, $cert, ($notes -join ', ')) -Color $color
+        Write-PromptConsole ('    {0,-3} {1,-34} {2,-44} {3,-27} {4}' -f $i, $name, $roles, $cert, ($notes -join ', ')) -Color $color
     }
     if ($rows.Count -gt $Max) { Write-PromptNote "(+ $($rows.Count - $Max) more not shown)" }
 }
 
 # Prints the outcome block (A, B, C or D) with next steps.
+# Outcome C (ready, certificate not on this machine) is printed before outcome B.
+function Write-PromptOptionalAuditNote {
+    param($Candidate)
+    if ($null -eq $Candidate) { return }
+    $missing = @($Candidate.AuditMissing | Where-Object { $_ })
+    if ($missing.Count -eq 0) { return }
+    Write-PromptNote ("Optional audit roles are not granted ({0}). Prompt text does not need them. Add -IncludePurviewAudit on -GrantMissingPermissions if you also want Purview metadata." -f ($missing -join ', '))
+}
+
+function Write-PromptCertificateReadyHint {
+    param(
+        [Parameter(Mandatory)]$Candidate,
+        [Parameter(Mandatory)][string]$TenantId
+    )
+    Write-PromptConsole '    This app is ready - certificate not on this machine.' -Color White
+    Write-PromptConsole '    Options:' -Color White
+    Write-PromptConsole '      1. Import the PFX into Cert:\CurrentUser\My, then re-run:' -Color Gray
+    Write-PromptConsole '           Import-PfxCertificate -FilePath <file.pfx> -CertStoreLocation Cert:\CurrentUser\My' -Color Cyan
+    Write-PromptConsole '         or use -CertificatePath and do not import it:' -Color Gray
+    Write-PromptConsole "           .\ai-prompt-report.ps1 -TenantId $TenantId -ClientId $($Candidate.AppId) -CertificatePath <file.pfx>" -Color Cyan
+    Write-PromptPfxPasswordHint -Indent 11
+    Write-PromptConsole '      2. Add a certificate that is already on this computer (existing certificates are kept):' -Color Gray
+    Write-PromptConsole "           .\ai-prompt-report.ps1 -AddCertificateToApp -AppId $($Candidate.AppId) -TenantId $TenantId -WhatIf   # preview, no sign-in" -Color Cyan
+    Write-PromptConsole "           .\ai-prompt-report.ps1 -AddCertificateToApp -AppId $($Candidate.AppId) -TenantId $TenantId" -Color Cyan
+    Write-PromptConsole '         or upload a certificate in the portal:' -Color Gray
+    Write-PromptConsole "           $(Get-PromptEntraAppLink -AppId $Candidate.AppId -Page Credentials)" -Color Cyan
+    if ($Candidate.IsHighPriv) {
+        Write-PromptWarning -Message "'$($Candidate.Name)' also holds write / high-privilege roles ($($Candidate.HighPrivRoles -join ', ')); a new certificate on it widens its blast radius."
+    }
+}
+
+function Write-PromptRoleUpdateGuidance {
+    param(
+        [Parameter(Mandatory)]$Candidate,
+        [Parameter(Mandatory)][string]$TenantId,
+        [string]$AuditArg = ''
+    )
+    if ($Candidate.ConsentOnly) {
+        Write-PromptField -Label 'Roles' -Value (Format-PromptCandidateRoleText $Candidate) -Color Yellow
+        Write-PromptConsentFix -AppId $Candidate.AppId -TenantId $TenantId -AuditArg $AuditArg -RoleNames @($Candidate.DeclaredOnly)
+    }
+    else {
+        Write-PromptField -Label 'Roles it already has' -Value (Format-PromptCandidateRoleText $Candidate)
+        Write-PromptField -Label 'Roles to add' -Value ($Candidate.Missing -join ', ') -Color Yellow
+        if (@($Candidate.DeclaredOnly).Count -gt 0) {
+            Write-PromptNote ("Already requested but not yet consented: {0}." -f ($Candidate.DeclaredOnly -join ', '))
+        }
+        Write-PromptConsole ''
+        Write-PromptConsole '    How to fix (choose one):' -Color White
+        Write-PromptConsole '      1. Automated (needs an admin sign-in; shows exactly what changes and asks you to type YES):' -Color Gray
+        Write-PromptConsole "           .\ai-prompt-report.ps1 -GrantMissingPermissions -AppId $($Candidate.AppId) -TenantId $TenantId$AuditArg -WhatIf   # preview, no sign-in" -Color Cyan
+        Write-PromptConsole "           .\ai-prompt-report.ps1 -GrantMissingPermissions -AppId $($Candidate.AppId) -TenantId $TenantId$AuditArg" -Color Cyan
+        Write-PromptConsole '      2. Manual (Entra admin center):' -Color Gray
+        Write-PromptConsole "           $(Get-PromptEntraAppLink -AppId $Candidate.AppId)" -Color Cyan
+        Write-PromptConsole '           Add a permission > Microsoft Graph > Application permissions, tick:' -Color Gray
+        Write-PromptConsole "             $($Candidate.Missing -join ', ')" -Color Gray
+        Write-PromptConsole '           then Add permissions > Grant admin consent for the tenant.' -Color Gray
+    }
+    if ($Candidate.CertHits.Count -gt 0 -and $null -ne $Candidate.BestHit) {
+        Write-PromptField -Label 'Certificate' -Value ("{0}  (registered until {1})" -f $Candidate.BestHit.Cert.Thumbprint, $Candidate.BestHit.KeyEnd.ToString('yyyy-MM-dd'))
+        Write-PromptField -Label 'Certificate location' -Value (Get-PromptCertificateLocationText $Candidate.BestHit.Cert)
+        Write-PromptConsole '    Then run the report (changes can take 1-5 minutes to apply):' -Color White
+        $h = $Candidate.BestHit.Cert.BestHolder
+        if ($h.NeedsPassword -and $h.Kind -ne 'Store') { Write-PromptPfxPasswordHint -Indent 6 }
+        if ($h.Kind -eq 'Store') {
+            Write-PromptConsole "      .\ai-prompt-report.ps1 -TenantId $TenantId -ClientId $($Candidate.AppId) -CertificateThumbprint $($Candidate.BestHit.Cert.Thumbprint)$AuditArg" -Color Cyan
+        }
+        else {
+            $pwArg = if ($h.NeedsPassword) { ' -CertificatePasswordEnvironmentVariable AIPROMPT_PFX_PASSWORD' } else { '' }
+            Write-PromptConsole "      .\ai-prompt-report.ps1 -TenantId $TenantId -ClientId $($Candidate.AppId) -CertificatePath '$($h.Path)'$pwArg$AuditArg" -Color Cyan
+        }
+    }
+    else {
+        Write-PromptNote 'No certificate for this app is on this computer. After consent, import the PFX into Cert:\CurrentUser\My or pass -CertificatePath, or add one with -AddCertificateToApp.'
+    }
+    if ($Candidate.IsHighPriv) {
+        Write-PromptWarning -Message "'$($Candidate.Name)' already has write / high-privilege roles ($($Candidate.HighPrivRoles -join ', '))."
+        Write-PromptConsole '      Adding a read permission to a privileged app widens the blast radius of its certificate.' -Color Yellow
+        Write-PromptConsole '      A dedicated read-only app is safer: .\ai-prompt-report.ps1 -CreateApp' -Color Yellow
+    }
+}
+
 function Write-PromptDiscoveryResult {
     param(
         [Parameter(Mandatory)]$Assessment,
         [Parameter(Mandatory)][string]$TenantId,
         [Parameter(Mandatory)][object[]]$Requirements,
-        [string]$CurrentAppId,
         [int]$UnidentifiedPfx = 0,
         [bool]$HadSearchPath = $true
     )
@@ -4067,106 +4281,103 @@ function Write-PromptDiscoveryResult {
     $auditArg = if ($withAudit) { ' -IncludePurviewAudit' } else { '' }
     $rule = '  ' + ('-' * 66)
     $rec = $Assessment.Recommended
+    $secondaryPartial = @()
 
-    switch ($Assessment.Outcome) {
-        'A' {
-            Write-PromptConsole ''
-            Write-PromptConsole $rule -Color Green
-            Write-PromptConsole '  [OK] RESULT A - an existing app and a local certificate are ready to use' -Color Green
-            Write-PromptConsole $rule -Color Green
-            Write-PromptCandidateTable -Candidates $Assessment.Full
-            Write-PromptConsole ''
-            Write-PromptField -Label 'Recommended app' -Value $rec.Name -Color Green
-            Write-PromptField -Label 'Application (client) ID' -Value $rec.AppId -Color Green
-            Write-PromptField -Label 'Tenant ID' -Value $TenantId
-            Write-PromptField -Label 'Roles' -Value ("{0} of {1} required roles granted" -f $rec.Satisfied.Count, $rec.RequiredCount)
-            foreach ($s in $rec.Satisfied) {
-                $via = if ($s.Via -ne $s.Name) { "  (covered by $($s.Via))" } else { '' }
-                Write-PromptConsole ('      - {0}{1}' -f $s.Name, $via) -Color Gray
-            }
-            Write-PromptField -Label 'Certificate' -Value ("{0}  (registered until {1})" -f $rec.BestHit.Cert.Thumbprint, $rec.BestHit.KeyEnd.ToString('yyyy-MM-dd'))
-            Write-PromptField -Label 'Certificate location' -Value (Get-PromptCertificateLocationText $rec.BestHit.Cert)
-            if ($rec.IsHighPriv) {
-                Write-PromptWarning -Message "This app also holds powerful permissions: $($rec.HighPrivRoles -join ', '). Prefer a dedicated read-only app if you can."
-            }
-            Write-PromptConsole ''
-            Write-PromptRunCommand -TenantId $TenantId -AppId $rec.AppId -CertRecord $rec.BestHit.Cert -WithAudit:$withAudit
+    if ($Assessment.Outcome -eq 'A') {
+        Write-PromptConsole ''
+        Write-PromptConsole $rule -Color Green
+        Write-PromptConsole '  [OK] RESULT A - an existing app and a local certificate are ready to use' -Color Green
+        Write-PromptConsole $rule -Color Green
+        Write-PromptCandidateTable -Candidates $Assessment.Full
+        Write-PromptConsole ''
+        Write-PromptField -Label 'Recommended app' -Value $rec.Name -Color Green
+        Write-PromptField -Label 'Application (client) ID' -Value $rec.AppId -Color Green
+        Write-PromptField -Label 'Tenant ID' -Value $TenantId
+        Write-PromptField -Label 'Roles' -Value (Format-PromptCandidateRoleText $rec) -Color Green
+        foreach ($s in $rec.Satisfied) {
+            $via = if ($s.Via -ne $s.Name) { "  (covered by $($s.Via))" } else { '' }
+            Write-PromptConsole ('      - {0}{1}' -f $s.Name, $via) -Color Gray
         }
-        'B' {
-            Write-PromptConsole ''
-            Write-PromptConsole $rule -Color Yellow
-            Write-PromptConsole '  [!] RESULT B - no app is ready, but one app that uses your certificate can be updated' -Color Yellow
-            Write-PromptConsole $rule -Color Yellow
-            Write-PromptCandidateTable -Candidates $Assessment.Partial
-            Write-PromptConsole ''
-            Write-PromptField -Label 'Recommended app' -Value $rec.Name -Color Yellow
-            Write-PromptField -Label 'Application (client) ID' -Value $rec.AppId
-            Write-PromptField -Label 'Tenant ID' -Value $TenantId
-            Write-PromptField -Label 'Roles it already has' -Value ("{0} of {1}" -f $rec.Satisfied.Count, $rec.RequiredCount)
-            Write-PromptField -Label 'Roles to add' -Value ($rec.Missing -join ', ') -Color Yellow
-            if ($rec.DeclaredOnly.Count -gt 0) {
-                Write-PromptNote ("Already requested but not yet consented: {0} (admin consent is all that is missing)." -f ($rec.DeclaredOnly -join ', '))
-            }
-            Write-PromptField -Label 'Certificate' -Value ("{0}  (registered until {1})" -f $rec.BestHit.Cert.Thumbprint, $rec.BestHit.KeyEnd.ToString('yyyy-MM-dd'))
-            Write-PromptField -Label 'Certificate location' -Value (Get-PromptCertificateLocationText $rec.BestHit.Cert)
-            if ($rec.IsHighPriv) {
-                Write-PromptWarning -Message "'$($rec.Name)' already has write / high-privilege roles ($($rec.HighPrivRoles -join ', '))."
-                Write-PromptConsole '      Adding a read permission to a privileged app widens the blast radius of its certificate:' -Color Yellow
-                Write-PromptConsole '      anyone holding the certificate could also read every user''s Copilot prompts.' -Color Yellow
-                Write-PromptConsole '      A dedicated read-only app is safer: .\ai-prompt-report.ps1 -CreateApp' -Color Yellow
-            }
-            elseif ($Assessment.Partial.Count -gt 1) {
-                Write-PromptNote 'Ranked by: fewest missing roles, then names containing ReadOnly / Report / Monitor, then certificate expiry. Apps with write roles are ranked last.'
-            }
-            Write-PromptConsole ''
-            Write-PromptConsole '    How to fix (choose one):' -Color White
-            Write-PromptConsole '      1. Automated (needs an admin sign-in; shows exactly what changes and asks you to type YES):' -Color Gray
-            Write-PromptConsole "           .\ai-prompt-report.ps1 -GrantMissingPermissions -AppId $($rec.AppId) -TenantId $TenantId$auditArg -WhatIf   # preview, no sign-in" -Color Cyan
-            Write-PromptConsole "           .\ai-prompt-report.ps1 -GrantMissingPermissions -AppId $($rec.AppId) -TenantId $TenantId$auditArg" -Color Cyan
-            Write-PromptConsole '      2. Manual (Entra admin center):' -Color Gray
-            Write-PromptConsole "           $(Get-PromptEntraAppLink -AppId $rec.AppId)" -Color Cyan
-            Write-PromptConsole '           Add a permission > Microsoft Graph > Application permissions, tick:' -Color Gray
-            Write-PromptConsole "             $($rec.Missing -join ', ')" -Color Gray
-            Write-PromptConsole '           then Add permissions > Grant admin consent for the tenant.' -Color Gray
-            Write-PromptConsole '      3. Then run the report (changes can take 1-5 minutes to apply):' -Color Gray
-            $h = $rec.BestHit.Cert.BestHolder
-            if ($h.Kind -eq 'Store') {
-                Write-PromptConsole "           .\ai-prompt-report.ps1 -TenantId $TenantId -ClientId $($rec.AppId) -CertificateThumbprint $($rec.BestHit.Cert.Thumbprint)$auditArg" -Color Cyan
-            }
-            else {
-                $pwArg = if ($h.NeedsPassword) { ' -CertificatePasswordEnvironmentVariable AIPROMPT_PFX_PASSWORD' } else { '' }
-                Write-PromptConsole "           .\ai-prompt-report.ps1 -TenantId $TenantId -ClientId $($rec.AppId) -CertificatePath '$($h.Path)'$pwArg$auditArg" -Color Cyan
-            }
-            if ($Assessment.RolesNoCert.Count -gt 0) {
-                Write-PromptConsole ''
-                Write-PromptNote ("Also found {0} app(s) that already have every role but no local certificate (see below)." -f $Assessment.RolesNoCert.Count)
-            }
+        Write-PromptOptionalAuditNote $rec
+        Write-PromptField -Label 'Certificate' -Value ("{0}  (registered until {1})" -f $rec.BestHit.Cert.Thumbprint, $rec.BestHit.KeyEnd.ToString('yyyy-MM-dd'))
+        Write-PromptField -Label 'Certificate location' -Value (Get-PromptCertificateLocationText $rec.BestHit.Cert)
+        if ($rec.IsHighPriv) {
+            Write-PromptWarning -Message "This app also holds powerful permissions: $($rec.HighPrivRoles -join ', '). Prefer a dedicated read-only app if you can."
         }
+        Write-PromptConsole ''
+        Write-PromptRunCommand -TenantId $TenantId -AppId $rec.AppId -CertRecord $rec.BestHit.Cert -WithAudit:$withAudit
     }
 
-    if ($Assessment.Outcome -in @('B', 'C') -and $Assessment.RolesNoCert.Count -gt 0) {
+    if ($Assessment.Outcome -eq 'C') {
         $first = $Assessment.RolesNoCert[0]
         Write-PromptConsole ''
         Write-PromptConsole $rule -Color Yellow
-        Write-PromptConsole $(if ($Assessment.Outcome -eq 'C') { '  [!] RESULT C - apps with every role exist, but no certificate for them is on this computer' } else { '  [!] ALSO (C) - apps with every role exist, but no certificate for them is on this computer' }) -Color Yellow
+        Write-PromptConsole '  [!] RESULT C - ready - certificate not on this machine' -Color Yellow
         Write-PromptConsole $rule -Color Yellow
-        $rowsC = @($Assessment.RolesNoCert)
-        Write-PromptCandidateTable -Candidates $rowsC
+        Write-PromptCandidateTable -Candidates @($Assessment.RolesNoCert)
         Write-PromptConsole ''
         Write-PromptField -Label 'Suggested app' -Value $first.Name -Color Yellow
         Write-PromptField -Label 'Application (client) ID' -Value $first.AppId
-        Write-PromptConsole '    Options:' -Color White
-        Write-PromptConsole '      1. Bring the existing certificate to this computer: copy its .pfx (or export it from the' -Color Gray
-        Write-PromptConsole '         computer that created it), then re-run with -CertificateSearchPath <folder>, or on Windows:' -Color Gray
-        Write-PromptConsole '           Import-PfxCertificate -FilePath <file.pfx> -CertStoreLocation Cert:\CurrentUser\My' -Color Cyan
-        Write-PromptConsole '      2. Add a NEW certificate to the app (existing certificates are kept; shows changes, asks YES):' -Color Gray
-        Write-PromptConsole "           .\ai-prompt-report.ps1 -AddCertificateToApp -AppId $($first.AppId) -TenantId $TenantId -WhatIf   # preview, no sign-in" -Color Cyan
-        Write-PromptConsole "           .\ai-prompt-report.ps1 -AddCertificateToApp -AppId $($first.AppId) -TenantId $TenantId" -Color Cyan
-        Write-PromptConsole '         or in the portal, upload a certificate here:' -Color Gray
-        Write-PromptConsole "           $(Get-PromptEntraAppLink -AppId $first.AppId -Page Credentials)" -Color Cyan
-        if ($first.IsHighPriv) {
-            Write-PromptWarning -Message "'$($first.Name)' also holds write / high-privilege roles ($($first.HighPrivRoles -join ', ')); a new certificate on it widens its blast radius."
+        Write-PromptField -Label 'Tenant ID' -Value $TenantId
+        Write-PromptField -Label 'Roles' -Value (Format-PromptCandidateRoleText $first) -Color Green
+        Write-PromptOptionalAuditNote $first
+        Write-PromptCertificateReadyHint -Candidate $first -TenantId $TenantId
+    }
+
+    $secondaryPartial = @()
+    if ($Assessment.Outcome -eq 'B') {
+        $header = if ($rec.ConsentOnly -and $rec.CertHits.Count -eq 0) {
+            '  [!] RESULT B - permissions are configured, admin consent is pending'
         }
+        elseif ($rec.ConsentOnly) {
+            '  [!] RESULT B - the certificate is on this computer; admin consent is all that is missing'
+        }
+        else {
+            '  [!] RESULT B - no app is ready, but one app that uses your certificate can be updated'
+        }
+        Write-PromptConsole ''
+        Write-PromptConsole $rule -Color Yellow
+        Write-PromptConsole $header -Color Yellow
+        Write-PromptConsole $rule -Color Yellow
+        $table = if ($rec.ConsentOnly -and $rec.CertHits.Count -eq 0) { @($Assessment.ConsentOnly) } else { @($Assessment.Partial) }
+        Write-PromptCandidateTable -Candidates $table
+        Write-PromptConsole ''
+        Write-PromptField -Label 'Recommended app' -Value $rec.Name -Color Yellow
+        Write-PromptField -Label 'Application (client) ID' -Value $rec.AppId
+        Write-PromptField -Label 'Tenant ID' -Value $TenantId
+        if (-not $rec.ConsentOnly -and @($Assessment.Partial).Count -gt 1) {
+            Write-PromptNote 'Ranked by: consent-only first, then fewest missing roles, then names containing ReadOnly / Report / Monitor, then certificate expiry. Apps with write roles are ranked last.'
+        }
+        Write-PromptRoleUpdateGuidance -Candidate $rec -TenantId $TenantId -AuditArg $auditArg
+        Write-PromptOptionalAuditNote $rec
+        if ($rec.ConsentOnly -and $rec.CertHits.Count -eq 0 -and @($Assessment.Partial).Count -gt 0) {
+            $secondaryPartial = @($Assessment.Partial | Where-Object { -not $_.ConsentOnly })
+        }
+    }
+    elseif ($Assessment.Outcome -eq 'C' -and @($Assessment.Partial).Count -gt 0) {
+        $secondaryPartial = @($Assessment.Partial)
+    }
+
+    if (@($secondaryPartial).Count -gt 0) {
+        $alt = $secondaryPartial[0]
+        Write-PromptConsole ''
+        Write-PromptConsole '    Secondary option - update a local-certificate app that is missing roles' -Color Yellow
+        Write-PromptCandidateTable -Candidates $secondaryPartial
+        Write-PromptConsole ''
+        Write-PromptField -Label 'App' -Value $alt.Name
+        Write-PromptField -Label 'Application (client) ID' -Value $alt.AppId
+        Write-PromptRoleUpdateGuidance -Candidate $alt -TenantId $TenantId -AuditArg $auditArg
+    }
+
+    $extraConsent = @()
+    if ($Assessment.Outcome -in @('A', 'C')) {
+        $extraConsent = @($Assessment.ConsentOnly | Where-Object { $_.CertHits.Count -eq 0 })
+    }
+    if ($extraConsent.Count -gt 0) {
+        Write-PromptConsole ''
+        Write-PromptConsole '    Also configured, consent pending (no local certificate):' -Color White
+        Write-PromptCandidateTable -Candidates $extraConsent
+        Write-PromptConsentFix -AppId $extraConsent[0].AppId -TenantId $TenantId -AuditArg $auditArg -RoleNames @($extraConsent[0].DeclaredOnly)
     }
 
     if ($Assessment.Outcome -eq 'D') {
@@ -4193,6 +4404,11 @@ function Write-PromptDiscoveryResult {
             Write-PromptConsole ''
             Write-PromptConsole '    Closest existing apps (no local certificate for them):' -Color White
             Write-PromptCandidateTable -Candidates $Assessment.Closest -Max 3
+            $pendingClosest = @($Assessment.Closest | Where-Object { @($_.DeclaredOnly).Count -gt 0 })
+            if ($pendingClosest.Count -gt 0) {
+                Write-PromptNote 'Some of those roles are already configured and only need admin consent.'
+                Write-PromptConsentFix -AppId $pendingClosest[0].AppId -TenantId $TenantId -AuditArg $auditArg -RoleNames @($pendingClosest[0].DeclaredOnly)
+            }
         }
         Write-PromptConsole ''
         Write-PromptConsole '    Recommended: let this script create a dedicated read-only app and certificate:' -Color White
@@ -4385,7 +4601,7 @@ function Invoke-PromptAppDiscovery {
         $result.Outcome = $assessment.Outcome
         $result.Recommended = $assessment.Recommended
 
-        Write-PromptDiscoveryResult -Assessment $assessment -TenantId $tenantId -Requirements $requirements -CurrentAppId $CurrentAppId -UnidentifiedPfx $local.Unidentified.Count -HadSearchPath $hadSearchPath
+        Write-PromptDiscoveryResult -Assessment $assessment -TenantId $tenantId -Requirements $requirements -UnidentifiedPfx $local.Unidentified.Count -HadSearchPath $hadSearchPath
 
         if ($assessment.Outcome -eq 'A') {
             $rec = $assessment.Recommended
@@ -4769,7 +4985,7 @@ function Invoke-PromptAddCertificateToApp {
         if (-not $newVisible) { Write-PromptWarning -Message 'The new certificate is not visible on the app yet. Entra can take a minute; re-run -DiscoverApp to confirm.' }
         Write-PromptConsole ''
         Write-PromptConsole '    Run the report with:' -Color White
-        Write-PromptConsole "      `$env:AIPROMPT_PFX_PASSWORD = '<the certificate password you chose>'" -Color Cyan
+        Write-PromptPfxPasswordHint -Indent 6
         Write-PromptConsole "      .\ai-prompt-report.ps1 -TenantId $tenantId -ClientId $TargetAppId ``" -Color Cyan
         Write-PromptConsole "          -CertificatePath '$pfxPath' -CertificatePasswordEnvironmentVariable AIPROMPT_PFX_PASSWORD" -Color Cyan
         Write-PromptNote 'The app still needs the report''s Graph roles: check with -DiscoverApp, add with -GrantMissingPermissions -AppId <id>.'
@@ -5028,7 +5244,7 @@ function Invoke-AiPromptReportAppSetup {
         Write-PromptField -Label 'Certificate file' -Value $CertificateFile -Color Green
         Write-PromptConsole ''
         Write-PromptConsole '    Run the report with:' -Color White
-        Write-PromptConsole "      `$env:AIPROMPT_PFX_PASSWORD = '<the certificate password you chose>'" -Color Cyan
+        Write-PromptPfxPasswordHint -Indent 6
         Write-PromptConsole "      .\ai-prompt-report.ps1 -TenantId $tenantId -ClientId $($app.appId) ``" -Color Cyan
         Write-PromptConsole "          -CertificatePath '$CertificateFile' -CertificatePasswordEnvironmentVariable AIPROMPT_PFX_PASSWORD" -Color Cyan
         Write-PromptConsole ''
@@ -5037,6 +5253,71 @@ function Invoke-AiPromptReportAppSetup {
     }
     finally {
         if ($connectedHere) { try { Disconnect-MgGraph -ErrorAction Stop | Out-Null } catch { Write-Debug "Disconnect failed: $($_.Exception.Message)" } }
+    }
+}
+
+# Reads the auth mode and identity from a Connect-PromptReportGraph result.
+function Get-PromptGraphSessionSnapshot {
+    param($ConnectionResult)
+    $context = $ConnectionResult.Context
+    $authType = [string](Get-SafePropertyValue -InputObject $context -Name 'AuthType')
+    $account = [string](Get-SafePropertyValue -InputObject $context -Name 'Account')
+    $clientId = [string](Get-SafePropertyValue -InputObject $context -Name 'ClientId')
+    $scopes = @(Get-SafePropertyValue -InputObject $context -Name 'Scopes' | Where-Object { $_ } | ForEach-Object { [string]$_ })
+    $isAppOnly = ($authType -ieq 'AppOnly') -or ([string]::IsNullOrWhiteSpace($account) -and ($scopes -contains 'AiEnterpriseInteraction.Read.All'))
+    $identity = if (-not [string]::IsNullOrWhiteSpace($account)) {
+        $account
+    }
+    elseif (-not [string]::IsNullOrWhiteSpace($clientId)) {
+        "AppId:$clientId"
+    }
+    else {
+        'Active Graph Session'
+    }
+    return [pscustomobject]@{
+        Context    = $context
+        TenantId   = [string](Get-SafePropertyValue -InputObject $context -Name 'TenantId')
+        AuthType   = $authType
+        Account    = $account
+        ClientId   = $clientId
+        Scopes     = $scopes
+        IsAppOnly  = [bool]$isAppOnly
+        AuthMode   = $(if ($isAppOnly) { 'AppOnly' } else { 'Delegated' })
+        Identity   = $identity
+        Reused     = [bool]$ConnectionResult.ReusedSession
+        OpenedNew  = [bool]$ConnectionResult.OpenedNewSession
+    }
+}
+
+# Resolves an app-only client id to the service principal display name. Falls back to the app id.
+function Get-PromptConnectedApplicationName {
+    param(
+        [Parameter(Mandatory)][string]$GraphRoot,
+        [Parameter(Mandatory)][string]$AllowedHost,
+        [string]$AppClientId
+    )
+    if ([string]::IsNullOrWhiteSpace($AppClientId)) { return '' }
+    try {
+        $safeId = $AppClientId.Replace("'", "''")
+        $sp = Invoke-GraphRequestWithRetry -Uri "$GraphRoot/v1.0/servicePrincipals(appId='$safeId')?`$select=displayName" -AllowedHost $AllowedHost -MaxAttempts 2
+        $name = [string](Get-SafePropertyValue -InputObject $sp -Name 'displayName')
+        if (-not [string]::IsNullOrWhiteSpace($name)) { return $name }
+    }
+    catch {
+        Write-Debug "Could not resolve app display name for '$AppClientId': $($_.Exception.Message)"
+    }
+    return $AppClientId
+}
+
+# Stops a delegated run unless the operator confirms a metadata-only report. Default answer is No.
+function Assert-PromptDelegatedReportAllowed {
+    param([bool]$CanAsk)
+    if (-not $CanAsk) {
+        throw 'Stopped: a delegated session cannot collect prompt text, and this host is not interactive, so no metadata-only report was written. Interaction history was skipped because no app is connected. Run Disconnect-MgGraph, then .\ai-prompt-report.ps1 -DiscoverApp. Pass -SkipInteractionHistory only when you want Purview metadata and no prompt text.'
+    }
+    $continue = Read-PromptYesNo -Question 'Continue without prompt text?' -DefaultYes $false
+    if (-not $continue) {
+        throw 'Stopped: continuing without prompt text was declined. No report was written. Run -DiscoverApp to find an app and certificate, or pass -SkipInteractionHistory for a Purview metadata report.'
     }
 }
 
@@ -5202,15 +5483,37 @@ function Invoke-AiPromptReport {
         $certObject = $null
         $appSupplied = [bool]($CertThumbprint -or $CertPath -or $SecretEnvVar)
         $discoveryDone = $false
+        $discoveryOffered = $false
         $runDiscovery = [bool]$DoDiscoverApp
         $noConfirm = ($ConfirmPreference -eq 'None')
+        $canAsk = Test-PromptCanAsk -NoConfirm $noConfirm
+        $metadataOnlyAccepted = [bool]$OmitInteractionHistory
+        $noticeShown = $false
         $resolvedSearchPath = @(Resolve-PromptCertificateSearchPath -Path $CertSearchPath)
-        if (-not $runDiscovery -and -not $appSupplied -and [string]::IsNullOrWhiteSpace($AppClientId) -and -not $OmitInteractionHistory) {
-            $offerCtx = if (Get-Command Get-MgContext -ErrorAction SilentlyContinue) { Get-MgContext } else { $null }
-            if (($null -eq $offerCtx -or [string]$offerCtx.AuthType -ine 'AppOnly') -and (Test-PromptCanAsk -NoConfirm $noConfirm)) {
+        $offerCtx = if (Get-Command Get-MgContext -ErrorAction SilentlyContinue) { Get-MgContext } else { $null }
+        $offerAuth = [string](Get-SafePropertyValue -InputObject $offerCtx -Name 'AuthType')
+        $offerIsAppOnly = ($offerAuth -ieq 'AppOnly')
+        $delegatedSessionConnected = ($null -ne $offerCtx) -and -not $offerIsAppOnly -and -not [string]::IsNullOrWhiteSpace([string](Get-SafePropertyValue -InputObject $offerCtx -Name 'TenantId'))
+        $noAppLabel = 'No app - signed-in user (delegated)'
+        $delegatedMsg = 'Connected with Delegated permissions: Microsoft Graph getAllEnterpriseInteractions only supports Application permission AiEnterpriseInteraction.Read.All (and a Microsoft 365 Copilot license on queried users). No app is used for this session. Purview AI audit records are metadata only; use -ClientId, -TenantId, and -CertificateThumbprint / -CertificatePath to include verbatim prompt text. If this reused a signed-in session, run Disconnect-MgGraph and then -DiscoverApp.'
+
+        if (-not $runDiscovery -and -not $appSupplied -and [string]::IsNullOrWhiteSpace($AppClientId) -and -not $OmitInteractionHistory -and -not $offerIsAppOnly -and -not $delegatedSessionConnected) {
+            if ($canAsk) {
                 Write-PromptConsole ''
                 Write-PromptNote 'No app or certificate was supplied. Reading prompt text needs an Entra app with a certificate.'
-                $runDiscovery = Read-PromptYesNo -Question 'Look for an existing app and certificate you can use? (read-only)'
+                $lookQuestion = if ($delegatedSessionConnected) {
+                    'A signed-in (delegated) session is already connected. Disconnect it and look for an existing app and certificate? (read-only)'
+                }
+                else {
+                    'Look for an existing app and certificate you can use? (read-only)'
+                }
+                $discoveryOffered = $true
+                $runDiscovery = Read-PromptYesNo -Question $lookQuestion
+                if ($runDiscovery -and $delegatedSessionConnected) {
+                    try { Disconnect-MgGraph -ErrorAction Stop | Out-Null } catch { Write-Debug "Disconnect before discovery failed: $($_.Exception.Message)" }
+                    $delegatedSessionConnected = $false
+                    $offerCtx = $null
+                }
             }
         }
         if ($runDiscovery -and -not $appSupplied) {
@@ -5229,6 +5532,9 @@ function Invoke-AiPromptReport {
             if ($null -ne $disc.UseApp) {
                 $AppClientId = $disc.UseApp.AppId
                 $TargetTenantId = $disc.UseApp.TenantId
+                $CertThumbprint = ''
+                $CertPath = ''
+                $certObject = $null
                 if ($null -ne $disc.UseApp.Certificate) { $certObject = $disc.UseApp.Certificate } else { $CertThumbprint = $disc.UseApp.Thumbprint }
                 $appSupplied = $true
             }
@@ -5239,17 +5545,16 @@ function Invoke-AiPromptReport {
                 return
             }
         }
-
-        # [1/4] Authenticate to Microsoft Graph
-        Write-PromptHeader -Title 'Connect to Microsoft Graph and check permissions' -Step '1/4'
-        $noticeShown = $false
-        if (-not ($CertThumbprint -or $CertPath -or $SecretEnvVar -or $certObject)) {
-            $preContext = if (Get-Command Get-MgContext -ErrorAction SilentlyContinue) { Get-MgContext } else { $null }
-            if ($null -eq $preContext -or [string]$preContext.AuthType -ine 'AppOnly') {
-                Write-PromptAppPermissionNotice -Reason 'NoApp' -TenantId $TargetTenantId -ClientId $AppClientId -WarningList $reportWarnings
-                $noticeShown = $true
-            }
+        if (-not $appSupplied -and [string]::IsNullOrWhiteSpace($AppClientId) -and -not $offerIsAppOnly -and -not $delegatedSessionConnected -and -not $OmitInteractionHistory -and -not $metadataOnlyAccepted) {
+            $noticeReason = if ($delegatedSessionConnected) { 'Delegated' } else { 'NoApp' }
+            Write-PromptAppPermissionNotice -Reason $noticeReason -TenantId $TargetTenantId -ClientId $AppClientId -WarningList $reportWarnings
+            $noticeShown = $true
+            Assert-PromptDelegatedReportAllowed -CanAsk $canAsk
+            $metadataOnlyAccepted = $true
         }
+
+        $needsFreshSignIn = $appSupplied -or ($null -eq $offerCtx) -or [string]::IsNullOrWhiteSpace([string](Get-SafePropertyValue -InputObject $offerCtx -Name 'TenantId'))
+        if ($needsFreshSignIn) { Write-PromptNote 'Connecting to Microsoft Graph...' }
         $connResult = Connect-PromptReportGraph `
             -TargetTenantId $TargetTenantId `
             -AppClientId $AppClientId `
@@ -5260,33 +5565,102 @@ function Invoke-AiPromptReport {
             -GraphEnvironment $GraphEnvironment `
             -CertObject $certObject `
             -OmitPurviewAudit:$OmitPurviewAudit
-
         $graphConnectedByScript = [bool]$connResult.OpenedNewSession
-        $context = $connResult.Context
-        $activeTenantId = [string](Get-SafePropertyValue -InputObject $context -Name 'TenantId')
-        $activeAuthType = [string](Get-SafePropertyValue -InputObject $context -Name 'AuthType')
-        $activeAccount = [string](Get-SafePropertyValue -InputObject $context -Name 'Account')
-        $activeClientId = [string](Get-SafePropertyValue -InputObject $context -Name 'ClientId')
-        $activeScopes = @(Get-SafePropertyValue -InputObject $context -Name 'Scopes' | Where-Object { $_ } | ForEach-Object { [string]$_ })
+        $snap = Get-PromptGraphSessionSnapshot -ConnectionResult $connResult
 
-        $isAppOnly = ($activeAuthType -ieq 'AppOnly') -or
-            ([string]::IsNullOrWhiteSpace($activeAccount) -and ($activeScopes -contains 'AiEnterpriseInteraction.Read.All'))
-        $authModeLabel = if ($isAppOnly) { 'AppOnly' } else { 'Delegated' }
-        $identityLabel = if (-not [string]::IsNullOrWhiteSpace($activeAccount)) {
-            $activeAccount
+        if (-not $snap.IsAppOnly -and -not $OmitInteractionHistory -and -not $metadataOnlyAccepted) {
+            if ($canAsk -and -not $discoveryDone -and -not $discoveryOffered) {
+                Write-PromptConsole ''
+                $doDisc = Read-PromptYesNo -Question 'A signed-in (delegated) session is connected. Disconnect it and look for an existing app and certificate? (read-only)'
+                $discoveryOffered = $true
+                if ($doDisc) {
+                    try { Disconnect-MgGraph -ErrorAction Stop | Out-Null } catch { Write-Debug "Disconnect before discovery failed: $($_.Exception.Message)" }
+                    $graphConnectedByScript = $false
+                    $disc = Invoke-PromptAppDiscovery `
+                        -GraphRoot $graphRoot `
+                        -AllowedHost $graphHost `
+                        -GraphEnvironment $GraphEnvironment `
+                        -TargetTenantId $TargetTenantId `
+                        -WithAudit:$WithPurviewAudit `
+                        -SearchPath $resolvedSearchPath `
+                        -DeviceCode:$DeviceCode `
+                        -OfferUse `
+                        -NoConfirm:$noConfirm `
+                        -WarningList $reportWarnings
+                    $discoveryDone = $true
+                    if ($null -ne $disc.UseApp) {
+                        $AppClientId = $disc.UseApp.AppId
+                        $TargetTenantId = $disc.UseApp.TenantId
+                        $CertThumbprint = ''
+                        $CertPath = ''
+                        $SecretEnvVar = ''
+                        $certObject = $null
+                        if ($null -ne $disc.UseApp.Certificate) { $certObject = $disc.UseApp.Certificate } else { $CertThumbprint = $disc.UseApp.Thumbprint }
+                        $appSupplied = $true
+                        $connResult = Connect-PromptReportGraph `
+                            -TargetTenantId $TargetTenantId `
+                            -AppClientId $AppClientId `
+                            -CertThumbprint $CertThumbprint `
+                            -CertPath $CertPath `
+                            -CertPasswordEnvVar $CertPasswordEnvVar `
+                            -SecretEnvVar $SecretEnvVar `
+                            -GraphEnvironment $GraphEnvironment `
+                            -CertObject $certObject `
+                            -OmitPurviewAudit:$OmitPurviewAudit
+                        $graphConnectedByScript = [bool]$connResult.OpenedNewSession
+                        $snap = Get-PromptGraphSessionSnapshot -ConnectionResult $connResult
+                    }
+                }
+            }
         }
-        elseif (-not [string]::IsNullOrWhiteSpace($activeClientId)) {
-            "AppId:$activeClientId"
+
+        $activeTenantId = $snap.TenantId
+        $activeClientId = $snap.ClientId
+        $activeScopes = @($snap.Scopes)
+        $isAppOnly = $snap.IsAppOnly
+        $authModeLabel = $snap.AuthMode
+        $identityLabel = $snap.Identity
+        $rolesKnown = $isAppOnly -and ($activeScopes.Count -gt 0)
+        $hasAppInteractionScope = if ($isAppOnly) { (-not $rolesKnown) -or ($activeScopes -contains 'AiEnterpriseInteraction.Read.All') } else { $activeScopes -contains 'AiEnterpriseInteraction.Read.All' }
+        $useAudit = (-not $OmitPurviewAudit) -and ($WithPurviewAudit -or $OmitInteractionHistory -or -not $hasAppInteractionScope -or
+            (-not [string]::IsNullOrWhiteSpace($ExistingAuditQueryId)) -or (-not [string]::IsNullOrWhiteSpace($AuditKeyword)) -or $AlwaysCreateAuditQuery)
+        $willRetrievePrompts = (-not $OmitInteractionHistory) -and $hasAppInteractionScope
+        $stepTotal = 3
+        if ($willRetrievePrompts) { $stepTotal++ }
+        if ($useAudit) { $stepTotal++ }
+        $stepNumber = 1
+        if ($isAppOnly) {
+            $appDisplayLabel = Get-PromptConnectedApplicationName -GraphRoot $graphRoot -AllowedHost $graphHost -AppClientId $activeClientId
+            if ([string]::IsNullOrWhiteSpace($appDisplayLabel)) { $appDisplayLabel = $(if ($activeClientId) { $activeClientId } else { 'App-only session' }) }
         }
         else {
-            'Active Graph Session'
+            $appDisplayLabel = $noAppLabel
         }
+        $canCollectPromptText = $willRetrievePrompts
 
-        Write-PromptOk $(if ($connResult.ReusedSession) { 'Using the existing Microsoft Graph session' } else { 'Connected to Microsoft Graph' })
+        Write-PromptHeader -Title 'Connect to Microsoft Graph and check permissions' -Step ('{0}/{1}' -f $stepNumber, $stepTotal)
+        Write-PromptOk $(if ($snap.Reused) { 'Using the existing Microsoft Graph session' } else { 'Connected to Microsoft Graph' })
         Write-PromptField -Label 'Tenant ID' -Value $activeTenantId
         Write-PromptField -Label 'Signed in as' -Value "$identityLabel ($(if ($isAppOnly) { 'app-only' } else { 'delegated user' }))"
+        Write-PromptField -Label 'Authentication' -Value $authModeLabel
+        Write-PromptField -Label 'App' -Value $appDisplayLabel -Color $(if ($isAppOnly) { [System.ConsoleColor]::Green } else { [System.ConsoleColor]::Yellow })
+        Write-PromptField -Label 'Prompt text' -Value $(if ($canCollectPromptText) { 'Yes' } else { 'No' }) -Color $(if ($canCollectPromptText) { [System.ConsoleColor]::Green } else { [System.ConsoleColor]::Yellow })
+        if ($OmitInteractionHistory) {
+            Write-PromptField -Label 'Interaction history' -Value 'Skipped (-SkipInteractionHistory)'
+        }
+        elseif (-not $hasAppInteractionScope) {
+            Write-PromptField -Label 'Interaction history' -Value 'Skipped - needs app-only AiEnterpriseInteraction.Read.All' -Color Yellow
+            if (-not $isAppOnly) { Write-PromptNote $delegatedMsg }
+        }
+        if (-not $isAppOnly -and -not $OmitInteractionHistory -and -not $metadataOnlyAccepted) {
+            if (-not $noticeShown) {
+                Write-PromptAppPermissionNotice -Reason 'Delegated' -TenantId $activeTenantId -ClientId $activeClientId -WarningList $reportWarnings
+                $noticeShown = $true
+            }
+            Assert-PromptDelegatedReportAllowed -CanAsk $canAsk
+            $metadataOnlyAccepted = $true
+        }
 
-        # Discovery with an app already supplied: reuse its (read-only) context when it may read app registrations.
         if ($runDiscovery -and -not $discoveryDone) {
             $null = Invoke-PromptAppDiscovery `
                 -GraphRoot $graphRoot `
@@ -5302,9 +5676,6 @@ function Invoke-AiPromptReport {
             $discoveryDone = $true
         }
 
-        # Preflight: app-only tokens list their granted application roles in Scopes.
-        $rolesKnown = $isAppOnly -and ($activeScopes.Count -gt 0)
-        $hasAppInteractionScope = if ($isAppOnly) { (-not $rolesKnown) -or ($activeScopes -contains 'AiEnterpriseInteraction.Read.All') } else { $activeScopes -contains 'AiEnterpriseInteraction.Read.All' }
         if (-not $OmitInteractionHistory) {
             if ($hasAppInteractionScope) {
                 if ($rolesKnown) { Write-PromptOk 'Permission check: AiEnterpriseInteraction.Read.All is granted' }
@@ -5326,11 +5697,6 @@ function Invoke-AiPromptReport {
             Write-PromptWarning -WarningList $reportWarnings -Message 'The app lacks AuditLogsQuery.Read.All, so -IncludePurviewAudit will fail. Grant it, or omit -IncludePurviewAudit.'
         }
 
-        # Purview audit is no longer on the critical path: it is opt-in (-IncludePurviewAudit) and runs in the background.
-        # Delegated sessions cannot read prompt text at all, so audit metadata is the only source there.
-        $useAudit = (-not $OmitPurviewAudit) -and ($WithPurviewAudit -or $OmitInteractionHistory -or -not $hasAppInteractionScope -or
-            (-not [string]::IsNullOrWhiteSpace($ExistingAuditQueryId)) -or (-not [string]::IsNullOrWhiteSpace($AuditKeyword)) -or $AlwaysCreateAuditQuery)
-
         $purviewAuditStatus = 'Skipped'
         $purviewQueryId = ''
         $purviewLimitExceeded = $false
@@ -5344,16 +5710,26 @@ function Invoke-AiPromptReport {
         $interactionSucceededForAny = $false
         $queriedUserCount = 0
         $retrievalMethod = 'GraphInteractionHistory'
-        $phaseWatch = [System.Diagnostics.Stopwatch]::StartNew()
+        $phaseWatch = $null
 
-        # [2/4] Submit the Purview audit search (non-blocking) when requested
-        Write-PromptHeader -Title 'Purview audit search (optional extra metadata)' -Step '2/4'
+        $stepNumber++
+        if (-not $willRetrievePrompts -and -not $OmitInteractionHistory) {
+            $purviewTitle = 'Purview audit search (fallback: metadata only, no prompt text)'
+        }
+        elseif ($OmitInteractionHistory) {
+            $purviewTitle = 'Purview audit search'
+        }
+        else {
+            $purviewTitle = 'Purview audit search (optional extra metadata)'
+        }
+        Write-PromptHeader -Title $purviewTitle -Step ('{0}/{1}' -f $stepNumber, $stepTotal)
         if (-not $useAudit) {
             Write-PromptField -Label 'Purview audit' -Value $(if ($OmitPurviewAudit) { 'Skipped (-SkipPurviewAudit)' } else { 'Off - not needed to read prompts (default)' })
             if (-not $OmitPurviewAudit) { Write-PromptNote 'Add -IncludePurviewAudit for accessed files, sensitivity labels, risk flags and non-Copilot AI apps.' }
         }
         else {
             try {
+                $phaseWatch = [System.Diagnostics.Stopwatch]::StartNew()
                 $auditSubmitted = Invoke-PurviewAiAuditQuery `
                     -GraphRoot $graphRoot `
                     -AllowedHost $graphHost `
@@ -5368,9 +5744,13 @@ function Invoke-AiPromptReport {
                     -WarningList $reportWarnings `
                     -SubmitOnly
                 $purviewQueryId = $auditSubmitted.QueryId
-                $retrievalMethod = 'GraphInteractionHistory+PurviewAudit'
-                if (-not $OmitInteractionHistory -and $hasAppInteractionScope) {
+                if ($willRetrievePrompts) {
+                    $retrievalMethod = 'GraphInteractionHistory+PurviewAudit'
                     Write-PromptField -Label 'Purview audit query' -Value "Submitted ($purviewQueryId) - running in the background" -Color Green
+                }
+                else {
+                    $retrievalMethod = if ($OmitInteractionHistory) { 'PurviewAudit' } else { 'PurviewAudit (fallback)' }
+                    Write-PromptField -Label 'Purview audit query' -Value "Submitted ($purviewQueryId) - this is the report source" -Color Yellow
                 }
             }
             catch {
@@ -5382,25 +5762,17 @@ function Invoke-AiPromptReport {
                 Write-PromptWarning -Indent 4 -WarningList $reportWarnings -Message "Purview AI audit query could not be submitted: $($_.Exception.Message). Continuing with Graph AI Interaction History only."
             }
         }
-
-        # [3/4] Retrieve verbatim prompts via Graph AI Interaction History (parallel, per user)
-        Write-PromptHeader -Title 'Retrieve prompts (Graph AI Interaction History)' -Step '3/4'
+        if ($useAudit -and $null -eq $auditSubmitted) { $stepTotal-- }
 
         if ($OmitInteractionHistory) {
-            Write-PromptField -Label 'Interaction history' -Value 'Skipped (-SkipInteractionHistory)'
             $promptContentAccess = 'Skipped (-SkipInteractionHistory)'
         }
         elseif (-not $hasAppInteractionScope) {
-            # Microsoft Graph getAllEnterpriseInteractions only supports Application permission AiEnterpriseInteraction.Read.All
-            $delegatedMsg = 'Connected with Delegated permissions: Microsoft Graph getAllEnterpriseInteractions only supports Application permission AiEnterpriseInteraction.Read.All (and a Microsoft 365 Copilot license on queried users). Purview AI audit records were collected; use -ClientId, -TenantId, and -CertificateThumbprint / -CertificatePath to include verbatim prompt text.'
-            Write-PromptField -Label 'Interaction history' -Value 'Skipped - needs app-only AiEnterpriseInteraction.Read.All' -Color Yellow
-            if (-not $noticeShown) {
-                Write-PromptAppPermissionNotice -Reason 'Delegated' -TenantId $activeTenantId -ClientId $activeClientId -WarningList $reportWarnings
-                $noticeShown = $true
-            }
             $promptContentAccess = 'PurviewMetadataOnly (Delegated session; AiEnterpriseInteraction.Read.All requires App-Only auth)'
         }
         else {
+            $stepNumber++
+            Write-PromptHeader -Title 'Retrieve prompts (Graph AI Interaction History)' -Step ('{0}/{1}' -f $stepNumber, $stepTotal)
             # Target users: explicit -UserPrincipalName, otherwise every Copilot-licensed user (no wait for Purview).
             $candidateUsers = [System.Collections.Generic.List[object]]::new()
             if ($cleanTargetUsers.Count -gt 0) {
@@ -5452,6 +5824,8 @@ function Invoke-AiPromptReport {
                     # No prompt text available: fall back to audit metadata so the report is not empty.
                     $useAudit = $true
                     $retrievalMethod = 'PurviewAudit (fallback)'
+                    $stepTotal++
+                    if ($null -eq $phaseWatch) { $phaseWatch = [System.Diagnostics.Stopwatch]::StartNew() }
                     try {
                         $auditSubmitted = Invoke-PurviewAiAuditQuery -GraphRoot $graphRoot -AllowedHost $graphHost -StartUtc $startUtc -EndUtc $endUtc `
                             -UserFilters $cleanTargetUsers -Keyword $AuditKeyword -ExistingQueryId $ExistingAuditQueryId -CreateNewQuery:$AlwaysCreateAuditQuery `
@@ -5491,7 +5865,22 @@ function Invoke-AiPromptReport {
 
         # Collect the background Purview audit search (waits only for whatever time is still outstanding)
         if ($useAudit -and $null -ne $auditSubmitted) {
-            Write-PromptHeader -Title 'Purview audit search: collecting results' -Step '2/4'
+            $stepNumber++
+            if ($stepNumber -ge $stepTotal) { $stepTotal = $stepNumber + 1 }
+            $collectTitle = if ((-not $hasAppInteractionScope) -and -not $OmitInteractionHistory) {
+                'Purview audit search: collecting fallback results'
+            }
+            else {
+                'Purview audit search: collecting results'
+            }
+            Write-PromptHeader -Title $collectTitle -Step ('{0}/{1}' -f $stepNumber, $stepTotal)
+            $elapsedText = if ($null -ne $phaseWatch) {
+                '{0}s since the search was submitted' -f [Math]::Round($phaseWatch.Elapsed.TotalSeconds, 1)
+            }
+            else {
+                'not timed'
+            }
+            Write-PromptField -Label 'Elapsed' -Value $elapsedText
             try {
                 $auditResult = Invoke-PurviewAiAuditQuery `
                     -GraphRoot $graphRoot `
@@ -5559,8 +5948,10 @@ function Invoke-AiPromptReport {
             throw 'Neither Microsoft Purview Audit Logs nor Graph AI Interaction History could be accessed with the current permissions. Grant AuditLogsQuery.Read.All and/or AiEnterpriseInteraction.Read.All.'
         }
 
-        # [4/4] Correlate & write JSON + HTML summary reports
-        Write-PromptHeader -Title 'Build the report files' -Step '4/4'
+        # Correlate and write JSON + HTML summary reports
+        $stepNumber++
+        if ($stepNumber -gt $stepTotal) { $stepTotal = $stepNumber }
+        Write-PromptHeader -Title 'Build the report files' -Step ('{0}/{1}' -f $stepNumber, $stepTotal)
         $unifiedPrompts = @(
             Merge-PurviewAndInteractionPrompt `
                 -PurviewItems $purviewItems `
@@ -5572,6 +5963,7 @@ function Invoke-AiPromptReport {
 
         $finished = Get-Date
         $durationSeconds = [Math]::Max(0, [Math]::Round(($finished - $started).TotalSeconds, 1))
+        $promptTextCollectedLabel = if ($hasAppInteractionScope -and -not $OmitInteractionHistory -and $promptContentAccess -notlike 'PurviewMetadataOnly*') { 'Yes' } else { 'No' }
 
         $metadataObj = [pscustomobject][ordered]@{
             reportVersion                   = $script:AiPromptReportVersion
@@ -5583,6 +5975,8 @@ function Invoke-AiPromptReport {
             environment                     = $GraphEnvironment
             authenticationMode              = $authModeLabel
             authenticatedAs                 = $identityLabel
+            applicationName                 = $appDisplayLabel
+            promptTextCollected             = $promptTextCollectedLabel
             periodDays                      = $ReportDays
             filterStartDateTimeUtc          = $startUtc.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
             filterEndDateTimeUtc            = $endUtc.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
@@ -5652,6 +6046,9 @@ function Invoke-AiPromptReport {
         Write-PromptBanner -Title 'REPORT COMPLETE' -Color Green
         Write-PromptHeader -Title 'Summary'
         Write-PromptField -Label 'Tenant' -Value $activeTenantId
+        Write-PromptField -Label 'Authentication' -Value $authModeLabel
+        Write-PromptField -Label 'App' -Value $appDisplayLabel
+        Write-PromptField -Label 'Prompt text collected' -Value $promptTextCollectedLabel -Color $(if ($promptTextCollectedLabel -eq 'Yes') { [System.ConsoleColor]::Green } else { [System.ConsoleColor]::Yellow })
         Write-PromptField -Label 'Window starts' -Value (Format-PromptWindowTime -Utc $startUtc)
         Write-PromptField -Label 'Window ends' -Value (Format-PromptWindowTime -Utc $endUtc)
         Write-PromptField -Label 'Users queried' -Value $queriedUserCount
@@ -5708,6 +6105,8 @@ function Invoke-AiPromptReport {
                 TenantId                      = $activeTenantId
                 Environment                   = $GraphEnvironment
                 AuthenticationMode            = $authModeLabel
+                ApplicationName               = $appDisplayLabel
+                PromptTextCollected           = $promptTextCollectedLabel
                 FilterStartDateTimeUtc        = $metadataObj.filterStartDateTimeUtc
                 FilterEndDateTimeUtc          = $metadataObj.filterEndDateTimeUtc
                 PurviewAuditQueryId           = $purviewQueryId
