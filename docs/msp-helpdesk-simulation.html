@@ -1,0 +1,4289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MSP Help Desk | Dispatch Simulation &amp; Algorithm Lab</title>
+  <script>
+    (() => {
+      const param = new URLSearchParams(window.location.search).get("scoutTheme");
+      const theme =
+        param || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.setAttribute("data-theme", theme);
+    })();
+  </script>
+  <style>
+    :root {
+      color-scheme: light;
+      --cp-bg: #f7f4ef;
+      --cp-bg-elevated: #fcfbf8;
+      --cp-surface: #ffffff;
+      --cp-surface-soft: #f5f5f5;
+      --cp-border: #dedede;
+      --cp-border-strong: #919191;
+      --cp-text: #242424;
+      --cp-text-muted: #5c5c5c;
+      --cp-text-soft: #6f6f6f;
+      --cp-accent: #b11f4b;
+      --cp-accent-hover: #9a1a41;
+      --cp-accent-soft: rgba(177, 31, 75, 0.08);
+      --cp-accent-fg: #ffffff;
+      --cp-success: #16a34a;
+      --cp-danger: #dc2626;
+      --cp-warning: #f59e0b;
+      --cp-link: #0078d4;
+      --cp-chart-purple: #7c3aed;
+      --cp-chart-teal: #0d9488;
+      --cp-shadow: 0 18px 48px rgba(0, 0, 0, 0.12);
+      --cp-overlay: rgba(255, 255, 255, 0.8);
+      --cp-panel: rgba(255, 255, 255, 0.86);
+      --cp-panel-strong: rgba(255, 255, 255, 0.96);
+      --cp-sheen: rgba(255, 255, 255, 0.55);
+      --cp-highlight: rgba(177, 31, 75, 0.12);
+    }
+    html[data-theme="dark"] {
+      color-scheme: dark;
+      --cp-bg: #3d3b3a;
+      --cp-bg-elevated: #343231;
+      --cp-surface: #292929;
+      --cp-surface-soft: #2e2e2e;
+      --cp-border: #474747;
+      --cp-border-strong: #5f5f5f;
+      --cp-text: #dedede;
+      --cp-text-muted: #919191;
+      --cp-text-soft: #b0b0b0;
+      --cp-accent: #fd8ea1;
+      --cp-accent-hover: #fb7b91;
+      --cp-accent-soft: rgba(253, 142, 161, 0.14);
+      --cp-accent-fg: #1a1a1a;
+      --cp-success: #4ade80;
+      --cp-danger: #f87171;
+      --cp-warning: #fbbf24;
+      --cp-link: #4da6ff;
+      --cp-chart-purple: #c084fc;
+      --cp-chart-teal: #2dd4bf;
+      --cp-shadow: 0 18px 48px rgba(0, 0, 0, 0.32);
+      --cp-overlay: rgba(41, 41, 41, 0.88);
+      --cp-panel: rgba(41, 41, 41, 0.72);
+      --cp-panel-strong: rgba(41, 41, 41, 0.96);
+      --cp-sheen: rgba(255, 255, 255, 0.04);
+      --cp-highlight: rgba(253, 142, 161, 0.12);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--cp-bg);
+      color: var(--cp-text);
+      font-family: "Segoe UI", Aptos, Calibri, -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+    button, a, input, select, textarea { font: inherit; color: inherit; }
+    a { color: var(--cp-link); }
+    button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible, canvas:focus-visible {
+      outline: 3px solid var(--cp-accent);
+      outline-offset: 2px;
+    }
+
+    .shell {
+      max-width: 1360px;
+      margin: auto;
+      padding: 24px 28px 48px;
+    }
+    .topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      color: var(--cp-text);
+      font-weight: 700;
+      font-size: 14px;
+      letter-spacing: 0.04em;
+    }
+    .brand-mark {
+      width: 30px;
+      height: 30px;
+      display: grid;
+      place-items: center;
+      border-radius: 0.625rem;
+      background: var(--cp-accent);
+      color: var(--cp-accent-fg);
+      font-size: 15px;
+      font-weight: 800;
+    }
+    .back {
+      color: var(--cp-text-muted);
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .back:hover { color: var(--cp-accent); }
+
+    .intro {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 24px;
+      padding: 36px 0 24px;
+      flex-wrap: wrap;
+    }
+    .eyebrow, .section-label {
+      text-transform: uppercase;
+      letter-spacing: 0.14em;
+      font-size: 10px;
+      font-weight: 800;
+    }
+    .eyebrow { color: var(--cp-accent); margin: 0 0 10px; }
+    .section-label { color: var(--cp-text-soft); margin: 0; }
+    h1 {
+      margin: 0;
+      font-size: clamp(34px, 5vw, 56px);
+      letter-spacing: -0.045em;
+      line-height: 1;
+      font-weight: 700;
+    }
+    .accent-dot { color: var(--cp-accent); }
+    .intro-copy {
+      color: var(--cp-text-muted);
+      font-size: 15px;
+      max-width: 600px;
+      line-height: 1.55;
+      margin: 12px 0 0;
+    }
+    .actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .intro > .actions { max-width: 100%; align-items: flex-end; }
+
+    button {
+      min-height: 40px;
+      padding: 0 16px;
+      border: 1px solid var(--cp-border);
+      border-radius: 0.625rem;
+      cursor: pointer;
+      background: var(--cp-surface);
+      color: var(--cp-text);
+      font-weight: 700;
+      font-size: 13px;
+    }
+    button:hover:not(:disabled) { border-color: var(--cp-border-strong); }
+    button.primary {
+      background: var(--cp-accent);
+      color: var(--cp-accent-fg);
+      border-color: var(--cp-accent);
+    }
+    button.primary:hover:not(:disabled) {
+      background: var(--cp-accent-hover);
+      border-color: var(--cp-accent-hover);
+    }
+    button.subtle {
+      background: var(--cp-surface-soft);
+      font-weight: 600;
+      min-height: 32px;
+      padding: 0 12px;
+      font-size: 12px;
+    }
+    button.subtle.active-preset {
+      border-color: var(--cp-accent);
+      background: var(--cp-accent-soft);
+      color: var(--cp-accent);
+    }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    .algo-select-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      width: 268px;
+      max-width: 100%;
+      min-width: 0;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--cp-text);
+    }
+    .algo-select-wrap select {
+      width: 100%;
+      min-width: 0;
+      min-height: 40px;
+      border: 1px solid var(--cp-border-strong);
+      border-radius: 0.625rem;
+      background: var(--cp-surface);
+      color: var(--cp-text);
+      font-weight: 600;
+      font-size: 14px;
+      padding: 8px 10px;
+      cursor: pointer;
+    }
+    .algo-select-wrap select:hover { border-color: var(--cp-accent); }
+
+    .dashboard {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 316px;
+      grid-template-areas: "simulation telemetry" "comparison telemetry";
+      grid-template-rows: min-content auto;
+      gap: 16px;
+      align-items: start;
+    }
+    .card {
+      background: var(--cp-surface);
+      border: 1px solid var(--cp-border);
+      border-radius: 16px;
+      min-width: 0;
+    }
+    .field-card { grid-area: simulation; overflow: hidden; display: flex; flex-direction: column; }
+    #benchmark-section { grid-area: comparison; min-width: 0; margin-top: 0; }
+    .side-card { grid-area: telemetry; padding: 20px; display: flex; flex-direction: column; }
+
+    .field-top {
+      display: flex;
+      justify-content: space-between;
+      gap: 16px;
+      align-items: center;
+      padding: 18px 22px;
+      flex-wrap: wrap;
+    }
+    .field-title { font-size: 16px; font-weight: 700; }
+    .field-subtitle { margin-top: 3px; font-size: 12px; color: var(--cp-text-muted); }
+    .status-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .swarm-pill {
+      display: none;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--cp-accent-soft);
+      border: 1px solid var(--cp-accent);
+      color: var(--cp-accent);
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .swarm-pill[data-active="true"] { display: inline-flex; }
+    .status {
+      display: inline-flex;
+      gap: 8px;
+      align-items: center;
+      white-space: nowrap;
+      color: var(--cp-text-muted);
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .status-dot, .legend-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      display: inline-block;
+      flex: none;
+      background: var(--cp-success);
+    }
+    .status[data-state="paused"] .status-dot { background: var(--cp-warning); }
+    .status[data-state="ended"] .status-dot { background: var(--cp-accent); }
+
+    .canvas-wrap {
+      position: relative;
+      overflow-x: auto;
+      overflow-y: auto;
+      max-height: 620px;
+      background: var(--cp-bg-elevated);
+      border-top: 1px solid var(--cp-border);
+      border-bottom: 1px solid var(--cp-border);
+    }
+    #desk-canvas {
+      display: block;
+      width: 100%;
+      min-width: 720px;
+      cursor: crosshair;
+    }
+    .ticket-tooltip {
+      position: absolute;
+      z-index: 20;
+      pointer-events: none;
+      display: none;
+      min-width: 220px;
+      max-width: 280px;
+      padding: 10px 12px;
+      border-radius: 0.625rem;
+      border: 1px solid var(--cp-border-strong);
+      background: var(--cp-panel-strong);
+      color: var(--cp-text);
+      box-shadow: var(--cp-shadow);
+      font-size: 12px;
+      line-height: 1.45;
+    }
+    .ticket-tooltip[data-visible="true"] { display: block; }
+    .ticket-tooltip strong { display: block; font-size: 13px; margin-bottom: 4px; }
+    .ticket-tooltip .tt-row { display: flex; justify-content: space-between; gap: 10px; color: var(--cp-text-muted); }
+    .ticket-tooltip .tt-row span:last-child { color: var(--cp-text); font-weight: 600; font-family: Consolas, "Courier New", Courier, monospace; }
+
+    .field-footer {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 12px 22px;
+      color: var(--cp-text-muted);
+      font-size: 12px;
+    }
+    .legend {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .legend-dot.warn { background: var(--cp-warning); }
+    .legend-dot.breach { background: var(--cp-danger); }
+    .legend-dot.incident { background: var(--cp-accent); }
+    .legend-dot.handoff { background: var(--cp-link); }
+
+    .surge-bar {
+      border-top: 1px solid var(--cp-border);
+      padding: 14px 22px;
+      display: flex;
+      align-items: flex-end;
+      gap: 12px;
+      flex-wrap: wrap;
+      background: var(--cp-bg-elevated);
+    }
+    .surge-bar .control { min-width: 130px; flex: 1 1 130px; }
+    .surge-bar .surge-status {
+      flex: 2 1 220px;
+      margin: 0;
+      font-size: 12px;
+      color: var(--cp-text-muted);
+      line-height: 1.45;
+    }
+
+    .open-tickets-panel {
+      border-top: 1px solid var(--cp-border);
+      padding: 12px 22px 16px;
+    }
+    .open-tickets-panel summary {
+      cursor: pointer;
+      font-weight: 700;
+      font-size: 13px;
+      color: var(--cp-text);
+    }
+    .filter-row {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin: 10px 0;
+    }
+    .filter-row button.subtle[aria-pressed="true"] {
+      border-color: var(--cp-accent);
+      background: var(--cp-accent-soft);
+      color: var(--cp-accent);
+    }
+
+    .control {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      color: var(--cp-text-muted);
+      font-size: 12px;
+      font-weight: 700;
+      min-width: 0;
+    }
+    .control input, .control select, .control textarea {
+      min-width: 0;
+      width: 100%;
+      height: 38px;
+      padding: 0 10px;
+      border: 1px solid var(--cp-border-strong);
+      border-radius: 0.625rem;
+      background: var(--cp-surface);
+      color: var(--cp-text);
+      font-weight: 600;
+      font-size: 13px;
+    }
+    .control textarea {
+      height: auto;
+      min-height: 92px;
+      padding: 10px;
+      font-family: Consolas, "Courier New", Courier, monospace;
+      font-size: 12px;
+      resize: vertical;
+    }
+    .control.checkbox {
+      flex-direction: row;
+      align-items: center;
+      gap: 8px;
+      padding-top: 22px;
+      color: var(--cp-text);
+    }
+    .control.checkbox input {
+      width: 18px;
+      height: 18px;
+      margin: 0;
+      accent-color: var(--cp-accent);
+    }
+
+    /* Telemetry sidebar */
+    .elapsed-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 8px;
+      margin: 8px 0 2px;
+    }
+    .elapsed-number {
+      font-size: 26px;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      font-variant-numeric: tabular-nums;
+      font-family: Consolas, "Courier New", Courier, monospace;
+    }
+    .hours-badge {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--cp-border);
+      background: var(--cp-surface-soft);
+      color: var(--cp-text-muted);
+    }
+    .hours-badge[data-open="true"] {
+      border-color: var(--cp-success);
+      color: var(--cp-success);
+    }
+    .hours-badge[data-oncall="true"] {
+      border-color: var(--cp-warning);
+      color: var(--cp-warning);
+    }
+    .small {
+      color: var(--cp-text-muted);
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    .progress {
+      height: 6px;
+      background: var(--cp-surface-soft);
+      border-radius: 0.625rem;
+      margin: 10px 0 14px;
+      overflow: hidden;
+    }
+    .progress span {
+      display: block;
+      height: 100%;
+      width: 0%;
+      background: var(--cp-accent);
+      border-radius: inherit;
+    }
+
+    .frustration-card {
+      --frustration-color: var(--cp-success);
+      border: 2px solid var(--frustration-color);
+      border-radius: 0.625rem;
+      background: var(--cp-bg-elevated);
+      padding: 14px;
+      margin-bottom: 14px;
+    }
+    .frustration-card[data-level="moderate"] { --frustration-color: var(--cp-warning); }
+    .frustration-card[data-level="high"] { --frustration-color: var(--cp-accent); }
+    .frustration-card[data-level="severe"] { --frustration-color: var(--cp-danger); }
+    .frustration-card[data-level="none"] { --frustration-color: var(--cp-text-muted); }
+    .frustration-card h2 { font-size: 14px; margin: 0; }
+    .frustration-score { display: flex; align-items: baseline; gap: 6px; margin-top: 6px; }
+    .frustration-score strong { font: 700 32px Consolas, "Courier New", Courier, monospace; color: var(--frustration-color); }
+    .frustration-score span { color: var(--cp-text-muted); font-size: 13px; }
+    .frustration-level { font-size: 12px; font-weight: 700; color: var(--frustration-color); }
+    .frustration-card .progress { margin: 8px 0; }
+    .frustration-card .progress span { background: var(--frustration-color); }
+    .frustration-breakdown { margin: 10px 0 6px; font-size: 12px; }
+    .frustration-breakdown div { display: flex; justify-content: space-between; gap: 8px; padding: 5px 0; border-top: 1px solid var(--cp-border); }
+    .frustration-breakdown dt { color: var(--cp-text-muted); }
+    .frustration-breakdown dd { margin: 0; text-align: right; font-weight: 700; font-family: Consolas, "Courier New", Courier, monospace; }
+
+    .stats { border-top: 1px solid var(--cp-border); }
+    .stat {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid var(--cp-border);
+      padding: 9px 0;
+      font-size: 13px;
+      color: var(--cp-text-muted);
+      gap: 8px;
+    }
+    .stat strong {
+      color: var(--cp-text);
+      font-size: 15px;
+      font-variant-numeric: tabular-nums;
+      font-family: Consolas, "Courier New", Courier, monospace;
+      text-align: right;
+    }
+    .stat strong.highlight { color: var(--cp-accent); }
+    .stat strong.danger-text { color: var(--cp-danger); }
+
+    .roster-heading { font-size: 14px; margin: 16px 0 4px; }
+    .tech-pills {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 8px;
+      margin-top: 10px;
+      max-height: 410px;
+      overflow-y: auto;
+      padding-right: 2px;
+    }
+    .tech-pill {
+      display: grid;
+      gap: 5px;
+      padding: 9px 10px;
+      border: 1px solid var(--cp-border);
+      border-radius: 0.625rem;
+      background: var(--cp-surface-soft);
+      font-size: 11px;
+    }
+    .tech-pill[data-service="offline"] { border-color: var(--cp-danger); opacity: 0.85; }
+    .tech-pill[data-service="draining"] { border-color: var(--cp-warning); }
+    .tech-pill[data-burnout="true"] { border-color: var(--cp-accent); }
+    .tech-pill-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+    }
+    .tech-pill-title { font-weight: 700; font-size: 12px; color: var(--cp-text); }
+    .tier-badge {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--cp-surface);
+      border: 1px solid var(--cp-border-strong);
+      font-family: Consolas, "Courier New", Courier, monospace;
+      font-size: 10px;
+      font-weight: 700;
+      margin-left: 4px;
+    }
+    .burnout-badge {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--cp-accent-soft);
+      color: var(--cp-accent);
+      font-size: 10px;
+      font-weight: 700;
+    }
+    .tech-pill-meta {
+      color: var(--cp-text-muted);
+      font-family: Consolas, "Courier New", Courier, monospace;
+      line-height: 1.4;
+    }
+    .tech-pill-skills {
+      color: var(--cp-text-soft);
+      font-size: 11px;
+    }
+    .tech-pill-actions {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-top: 2px;
+    }
+    .tech-pill button.subtle { min-height: 28px; padding: 0 10px; font-size: 11px; }
+
+    .side-foot {
+      margin-top: auto;
+      padding-top: 14px;
+      border-top: 1px solid var(--cp-border);
+    }
+    .side-foot p { margin: 4px 0 0; }
+    .world-seed { overflow-wrap: anywhere; }
+
+    /* Benchmark & Verdict */
+    .section-block {
+      margin-top: 16px;
+      padding: 22px;
+    }
+    .section-header-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+    .section-heading { font-size: 18px; font-weight: 700; margin: 0 0 4px; }
+    .rank-select-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--cp-text-muted);
+    }
+    .rank-select-wrap select {
+      min-height: 36px;
+      padding: 4px 10px;
+      border: 1px solid var(--cp-border-strong);
+      border-radius: 0.625rem;
+      background: var(--cp-surface);
+      color: var(--cp-text);
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .verdict-card {
+      border: 1px solid var(--cp-accent);
+      background: var(--cp-accent-soft);
+      border-radius: 16px;
+      padding: 18px 20px;
+      margin-bottom: 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 18px;
+      flex-wrap: wrap;
+    }
+    .verdict-kicker {
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      font-size: 10px;
+      font-weight: 800;
+      color: var(--cp-accent);
+      margin: 0 0 4px;
+    }
+    .verdict-title {
+      margin: 0 0 6px;
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .verdict-body {
+      margin: 0;
+      font-size: 13px;
+      color: var(--cp-text);
+      max-width: 680px;
+      line-height: 1.5;
+    }
+    .verdict-kpis {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      align-items: stretch;
+    }
+    .verdict-metric {
+      background: var(--cp-surface);
+      border: 1px solid var(--cp-border);
+      border-radius: 0.625rem;
+      padding: 9px 12px;
+      min-width: 112px;
+    }
+    .verdict-metric span {
+      display: block;
+      font-size: 11px;
+      color: var(--cp-text-muted);
+      font-weight: 600;
+    }
+    .verdict-metric strong {
+      display: block;
+      font-size: 17px;
+      margin-top: 2px;
+      font-family: Consolas, "Courier New", Courier, monospace;
+      color: var(--cp-text);
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--cp-border);
+      border-radius: 0.625rem;
+    }
+    table.benchmark-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    table.benchmark-table th,
+    table.benchmark-table td {
+      padding: 8px 8px;
+      text-align: left;
+      border-bottom: 1px solid var(--cp-border);
+      white-space: nowrap;
+    }
+    table.benchmark-table th {
+      background: var(--cp-surface-soft);
+      color: var(--cp-text-muted);
+      font-size: 10.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      font-weight: 700;
+    }
+    #benchmark-section table.benchmark-table th:nth-child(2),
+    #benchmark-section table.benchmark-table td:nth-child(2) {
+      position: sticky;
+      left: 0;
+      z-index: 2;
+      background: var(--cp-surface);
+      border-right: 1px solid var(--cp-border);
+      box-shadow: 2px 0 6px -2px rgba(0, 0, 0, 0.14);
+    }
+    #benchmark-section table.benchmark-table th:nth-child(2) {
+      background: var(--cp-surface-soft);
+      z-index: 3;
+    }
+    #benchmark-section table.benchmark-table tr.winner-row td:nth-child(2) {
+      background: var(--cp-bg-elevated);
+    }
+    table.benchmark-table tr:last-child td { border-bottom: none; }
+    table.benchmark-table tr.winner-row { background: var(--cp-accent-soft); }
+    table.benchmark-table tr.active-row td:first-child { box-shadow: inset 3px 0 0 var(--cp-accent); }
+    .num {
+      font-family: Consolas, "Courier New", Courier, monospace;
+      font-variant-numeric: tabular-nums;
+      text-align: right;
+    }
+    .rank-badge {
+      display: inline-grid;
+      place-items: center;
+      min-width: 24px;
+      height: 24px;
+      padding: 0 6px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 800;
+      font-family: Consolas, "Courier New", Courier, monospace;
+      background: var(--cp-surface-soft);
+      border: 1px solid var(--cp-border);
+      color: var(--cp-text-muted);
+    }
+    .rank-badge.rank-1 {
+      background: var(--cp-accent);
+      border-color: var(--cp-accent);
+      color: var(--cp-accent-fg);
+    }
+    table.benchmark-table td.algo-name-cell {
+      white-space: normal;
+      min-width: 195px;
+      max-width: 225px;
+    }
+    table.benchmark-table td.algo-name-cell strong { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+    table.benchmark-table td.algo-name-cell span { display: block; font-size: 11px; color: var(--cp-text-muted); margin-top: 2px; line-height: 1.35; }
+    .algo-swatch {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      display: inline-block;
+      background: var(--swatch-color);
+      flex: none;
+    }
+    .bar-cell { min-width: 100px; }
+    .bar-track {
+      height: 7px;
+      background: var(--cp-surface-soft);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: 4px;
+    }
+    .bar-fill { height: 100%; background: var(--cp-link); border-radius: inherit; }
+    .winner-row .bar-fill { background: var(--cp-accent); }
+
+    /* Charts */
+    .chart-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+      margin-top: 18px;
+    }
+    .chart-card {
+      border: 1px solid var(--cp-border);
+      border-radius: 0.625rem;
+      padding: 14px;
+      background: var(--cp-bg-elevated);
+      min-width: 0;
+    }
+    .chart-card h3 { font-size: 13px; margin: 0 0 4px; }
+    .chart-card p { margin: 0; }
+    .chart-card canvas {
+      display: block;
+      width: 100%;
+      height: auto;
+      margin-top: 10px;
+    }
+    .chart-canvas-wrap {
+      position: relative;
+      margin-top: 10px;
+    }
+    .chart-canvas-wrap canvas {
+      margin-top: 0;
+      cursor: crosshair;
+    }
+    .chart-tooltip {
+      position: absolute;
+      z-index: 15;
+      pointer-events: none;
+      display: none;
+      min-width: 155px;
+      padding: 8px 10px;
+      border-radius: 0.5rem;
+      border: 1px solid var(--cp-border-strong);
+      background: var(--cp-panel-strong);
+      color: var(--cp-text);
+      box-shadow: var(--cp-shadow);
+      font-size: 11px;
+      line-height: 1.45;
+    }
+    .chart-tooltip[data-visible="true"] { display: block; }
+    .chart-tooltip strong { display: block; margin-bottom: 4px; font-family: Consolas, monospace; font-size: 11px; color: var(--cp-accent); }
+    .chart-tooltip .ct-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+    .chart-tooltip .ct-name { display: inline-flex; align-items: center; gap: 5px; color: var(--cp-text-muted); }
+    .chart-tooltip .ct-val { font-family: Consolas, monospace; font-weight: 700; color: var(--cp-text); }
+    .chart-key {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 12px;
+      list-style: none;
+      margin: 10px 0 0;
+      padding: 0;
+      color: var(--cp-text-muted);
+      font-size: 11px;
+    }
+    .chart-key li { display: inline-flex; align-items: center; gap: 5px; }
+    .chart-swatch { width: 13px; height: 3px; display: inline-block; background: var(--swatch-color); }
+
+    /* Settings & Presets */
+    .presets {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+    .settings-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .settings-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-top: 16px;
+    }
+    .tier-helper {
+      margin: 8px 0 0;
+      font-size: 12px;
+      color: var(--cp-text-muted);
+    }
+    .notice { color: var(--cp-danger); font-size: 13px; font-weight: 700; margin: 10px 0 0; }
+    .csv-badge {
+      display: none;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: var(--cp-accent-soft);
+      border: 1px solid var(--cp-accent);
+      color: var(--cp-accent);
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .csv-badge[data-active="true"] { display: inline-flex; }
+
+    /* CSV Import collapsible */
+    details.csv-card summary {
+      cursor: pointer;
+      font-weight: 700;
+      font-size: 16px;
+      list-style: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+    details.csv-card summary::-webkit-details-marker { display: none; }
+    .csv-body { margin-top: 16px; display: grid; gap: 14px; }
+    .csv-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 16px; }
+    .csv-summary-box {
+      border: 1px solid var(--cp-border);
+      border-radius: 0.625rem;
+      background: var(--cp-bg-elevated);
+      padding: 14px;
+      font-size: 12px;
+    }
+    .csv-summary-box h3 { font-size: 13px; margin: 0 0 8px; }
+    .csv-summary-box ul { margin: 6px 0 0; padding-left: 18px; color: var(--cp-text-muted); line-height: 1.6; }
+
+    /* Notes */
+    .notes {
+      margin-top: 16px;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 22px;
+      padding: 22px;
+    }
+    .note-number {
+      color: var(--cp-accent);
+      font: 700 11px Consolas, "Courier New", Courier, monospace;
+    }
+    .note-title { font-weight: 700; font-size: 14px; margin: 8px 0 5px; }
+    .note-copy { color: var(--cp-text-muted); font-size: 12px; line-height: 1.6; margin: 0; }
+    .disclaimer-bar {
+      grid-column: 1 / -1;
+      border-top: 1px solid var(--cp-border);
+      padding-top: 14px;
+      font-size: 12px;
+      color: var(--cp-text-muted);
+      line-height: 1.55;
+    }
+
+    /* CIAOPS footer */
+    .ciaops-footer {
+      margin-top: 16px;
+      display: grid;
+      gap: 8px;
+      border: 1px solid var(--cp-border);
+      border-radius: 16px;
+      background: var(--cp-surface);
+      padding: 14px 18px;
+    }
+    .ciaops-footer-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .ciaops-footer-title {
+      margin: 0;
+      font-size: 0.84rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--cp-text);
+    }
+    .ciaops-footer-links { display: flex; flex-wrap: wrap; gap: 6px; }
+    .ciaops-footer-link {
+      display: inline-flex;
+      align-items: center;
+      border: 1px solid var(--cp-border-strong);
+      border-radius: 999px;
+      padding: 3px 10px;
+      font-size: 0.74rem;
+      color: var(--cp-link);
+      background: var(--cp-surface);
+      text-decoration: none;
+    }
+    .ciaops-footer-link:hover { border-color: var(--cp-link); background: var(--cp-accent-soft); }
+    .ciaops-footer-copy {
+      margin: 0;
+      border-top: 1px dashed var(--cp-border);
+      padding-top: 8px;
+      font-size: 0.76rem;
+      line-height: 1.35;
+      color: var(--cp-text-soft);
+    }
+    .ciaops-footer-version { margin: 0; font-size: 0.72rem; color: var(--cp-text-muted); }
+
+    /* Quick-start visual guide, strategy explainer, live narrator & takeaways */
+    details.guide-card {
+      margin-bottom: 16px;
+      padding: 14px 20px;
+    }
+    details.guide-card summary {
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      font-weight: 700;
+      font-size: 14px;
+    }
+    details.guide-card summary::-webkit-details-marker { display: none; }
+    .guide-toggle-hint {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--cp-text-muted);
+    }
+    .guide-steps {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 14px;
+    }
+    .guide-step {
+      border: 1px solid var(--cp-border);
+      border-radius: 0.625rem;
+      background: var(--cp-bg-elevated);
+      padding: 11px 12px;
+    }
+    .guide-step-num {
+      display: inline-block;
+      font: 700 10px Consolas, monospace;
+      color: var(--cp-accent);
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      margin-bottom: 4px;
+    }
+    .guide-step > strong { display: block; font-size: 13px; margin-bottom: 4px; }
+    .guide-step p strong { color: var(--cp-text); font-weight: 700; }
+    .guide-step p { margin: 0; font-size: 11.5px; line-height: 1.45; color: var(--cp-text-muted); }
+
+    .card-anatomy {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: 0.625rem;
+      border: 1px dashed var(--cp-border-strong);
+      background: var(--cp-surface-soft);
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+      font-size: 11.5px;
+      color: var(--cp-text-muted);
+    }
+    .mini-card-demo {
+      display: inline-flex;
+      flex-direction: column;
+      gap: 3px;
+      padding: 6px 10px 6px 12px;
+      border-radius: 6px;
+      border: 1.5px solid var(--cp-success);
+      border-left: 5px solid var(--cp-success);
+      background: var(--cp-surface);
+      font-family: Consolas, monospace;
+      font-size: 10.5px;
+      color: var(--cp-text);
+      min-width: 148px;
+    }
+    .mini-card-demo .mc-top { display: flex; align-items: center; gap: 6px; font-weight: 700; }
+    .mini-card-demo .mc-pill { background: var(--cp-danger); color: var(--cp-accent-fg); padding: 0 5px; border-radius: 3px; font-size: 9px; }
+    .mini-card-demo .mc-bar { height: 3px; border-radius: 2px; background: var(--cp-surface-soft); overflow: hidden; margin-top: 2px; }
+    .mini-card-demo .mc-bar span { display: block; width: 65%; height: 100%; background: var(--cp-link); }
+    .anatomy-items { display: flex; gap: 10px 16px; flex-wrap: wrap; flex: 1; }
+    .anatomy-items span strong { color: var(--cp-text); }
+
+    .strategy-strip {
+      border-top: 1px solid var(--cp-border);
+      padding: 10px 22px;
+      background: var(--cp-bg-elevated);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 12px;
+    }
+    .strategy-rule { color: var(--cp-text); line-height: 1.45; flex: 1 1 320px; }
+    .strategy-rule strong { color: var(--cp-accent); }
+    .speed-pills { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+    .speed-pills span { font-size: 11px; font-weight: 700; color: var(--cp-text-muted); margin-right: 4px; }
+    .speed-pills button.subtle { min-height: 26px; padding: 0 9px; font-size: 11px; }
+    .speed-pills button.subtle[aria-pressed="true"] {
+      border-color: var(--cp-accent);
+      background: var(--cp-accent-soft);
+      color: var(--cp-accent);
+    }
+
+    .live-narrator {
+      border-top: 1px solid var(--cp-border);
+      padding: 11px 22px;
+      background: var(--cp-surface);
+      display: grid;
+      gap: 6px;
+    }
+    .narrator-headline {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      font-size: 12.5px;
+      line-height: 1.45;
+      color: var(--cp-text);
+    }
+    .narrator-tag {
+      font: 700 10px Consolas, monospace;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--cp-accent-soft);
+      color: var(--cp-accent);
+      flex: none;
+    }
+    .event-feed {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px 12px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      font-size: 11px;
+      color: var(--cp-text-muted);
+    }
+    .event-feed li { display: inline-flex; align-items: center; gap: 5px; }
+    .event-feed time { font-family: Consolas, monospace; color: var(--cp-text-soft); font-weight: 700; }
+
+    .takeaways {
+      margin: 0 0 16px;
+      padding: 12px 16px;
+      border: 1px solid var(--cp-border);
+      border-radius: 0.625rem;
+      background: var(--cp-bg-elevated);
+    }
+    .takeaways-title {
+      margin: 0 0 6px;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--cp-text-soft);
+    }
+    .takeaways ul {
+      margin: 0;
+      padding-left: 18px;
+      display: grid;
+      gap: 5px;
+      font-size: 12.5px;
+      line-height: 1.45;
+      color: var(--cp-text);
+    }
+    .hint-th { text-decoration: underline dotted var(--cp-border-strong); text-underline-offset: 3px; cursor: help; }
+    .stat-label { display: flex; flex-direction: column; gap: 1px; }
+    .stat-sub { font-size: 10.5px; color: var(--cp-text-soft); font-weight: 400; }
+
+    @media (max-width: 980px) {
+      .guide-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .dashboard {
+        grid-template-columns: 1fr;
+        grid-template-areas: "simulation" "telemetry" "comparison";
+        grid-template-rows: auto auto auto;
+      }
+      .settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .notes { grid-template-columns: 1fr; }
+      .csv-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 640px) {
+      .shell { padding: 16px 14px 32px; }
+      .guide-steps { grid-template-columns: 1fr; }
+      .chart-grid { grid-template-columns: 1fr; }
+      .settings-grid { grid-template-columns: 1fr; }
+      .intro > .actions, .algo-select-wrap { width: 100%; }
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true">H</span> MSP HELPDESK LAB</a>
+      <div class="topbar-right">
+        <button id="theme-toggle" type="button" class="subtle" aria-label="Toggle light or dark theme">Switch theme</button>
+        <a class="back" href="index.html">← Office365 Docs hub</a>
+      </div>
+    </header>
+
+    <section class="intro">
+      <div>
+        <p class="eyebrow">Service operations &amp; dispatch optimisation</p>
+        <h1>MSP help desk<span class="accent-dot">.</span></h1>
+        <p class="intro-copy">Model realistic ticket arrivals, skill tiers, WIP limits, context switching, and sudden incident surges—then benchmark seven help desk dispatch strategies head-to-head on identical seeded traffic.</p>
+      </div>
+      <div class="actions">
+        <label class="algo-select-wrap" for="algorithm">
+          <span>Live strategy</span>
+          <select id="algorithm"></select>
+        </label>
+        <button id="pause" type="button">Pause</button>
+        <button id="restart" type="button">↻ Restart</button>
+        <button id="benchmark" class="primary" type="button">Find Best Strategy</button>
+      </div>
+    </section>
+
+    <details class="card guide-card" id="quick-guide" open>
+      <summary>
+        <span>How this simulation works (30-second guide)</span>
+        <span class="guide-toggle-hint">Click to collapse / expand</span>
+      </summary>
+      <div class="guide-steps">
+        <div class="guide-step">
+          <span class="guide-step-num">Step 1 · Queue</span>
+          <strong>Tickets arrive on the left</strong>
+          <p>Clients log P1 (critical) to P4 (low) requests during business hours (08:00–17:30), plus sudden <strong>incident surges</strong> like outages or Patch Tuesday.</p>
+        </div>
+        <div class="guide-step">
+          <span class="guide-step-num">Step 2 · Dispatch</span>
+          <strong>A strategy assigns each ticket</strong>
+          <p>The chosen <strong>Live strategy</strong> decides which waiting ticket moves first and which L1, L2, or L3 technician gets it.</p>
+        </div>
+        <div class="guide-step">
+          <span class="guide-step-num">Step 3 · Work</span>
+          <strong>Techs juggle WIP &amp; skills</strong>
+          <p>Working multiple tickets splits focus and adds context-switch drag. Unfamiliar categories run 28% slower; complex tickets escalate with a 15m handoff.</p>
+        </div>
+        <div class="guide-step">
+          <span class="guide-step-num">Step 4 · Compare</span>
+          <strong>All 7 rules face the same day</strong>
+          <p>The benchmark below replays the <strong>exact same tickets</strong> through all 7 strategies so you can compare SLA breaches, wait times, and client frustration fairly.</p>
+        </div>
+      </div>
+      <div class="card-anatomy" aria-label="How to read a ticket card">
+        <div class="mini-card-demo" aria-hidden="true">
+          <div class="mc-top"><span class="mc-pill">P1</span><span>#14 M365 C2★</span></div>
+          <div style="color:var(--cp-text-muted);font-size:9.5px;">SLA 35/120m</div>
+          <div class="mc-bar"><span></span></div>
+        </div>
+        <div class="anatomy-items">
+          <span><strong>P1–P4:</strong> Urgency (P1 = 15m response target)</span>
+          <span><strong>M365 / Pwd / Net:</strong> Issue category</span>
+          <span><strong>★:</strong> Premium client (half SLA time)</span>
+          <span><strong>Wait / SLA 35/120m:</strong> Elapsed vs SLA limit</span>
+          <span><strong>Border colour:</strong> Green OK · Amber ≥75% · Red breached</span>
+          <span><strong>Blue bar:</strong> Work completed by tech</span>
+        </div>
+      </div>
+    </details>
+
+    <div class="dashboard">
+      <section class="card field-card" aria-labelledby="desk-heading">
+        <div class="field-top">
+          <div>
+            <div class="field-title" id="desk-heading">Help desk floor</div>
+            <div class="field-subtitle" id="desk-subtitle">Hover any ticket card to inspect its client, category, effort and SLA clock.</div>
+          </div>
+          <div class="status-group">
+            <span class="swarm-pill" id="swarm-pill" data-active="false" role="status">Swarm mode active</span>
+            <div id="status" class="status" data-state="running" role="status">
+              <span class="status-dot"></span>
+              <span id="status-text">Simulation running</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="strategy-strip">
+          <div class="strategy-rule" id="strategy-rule"><strong>Active rule:</strong> Loading strategy explanation...</div>
+          <div class="speed-pills" role="group" aria-label="Quick playback speed">
+            <span>Speed</span>
+            <button type="button" class="subtle speed-pill" data-speed="15" aria-pressed="false">Slow</button>
+            <button type="button" class="subtle speed-pill" data-speed="45" aria-pressed="true">Normal</button>
+            <button type="button" class="subtle speed-pill" data-speed="120" aria-pressed="false">Fast</button>
+            <button type="button" class="subtle speed-pill" data-speed="360" aria-pressed="false">Rapid</button>
+          </div>
+        </div>
+
+        <div class="canvas-wrap" id="canvas-wrap">
+          <canvas id="desk-canvas" width="960" height="440" tabindex="0" aria-label="Animated help desk board showing backlog queue on the left and horizontal technician lanes on the right"></canvas>
+          <div id="ticket-tooltip" class="ticket-tooltip" role="tooltip" data-visible="false"></div>
+        </div>
+
+        <div class="live-narrator" aria-live="polite">
+          <div class="narrator-headline">
+            <span class="narrator-tag" id="narrator-tag">Live</span>
+            <span id="narrator-text">Starting shift at Mon 08:00. Watching tickets arrive and get assigned to technicians.</span>
+          </div>
+          <ul class="event-feed" id="event-feed" aria-label="Recent simulation milestones"></ul>
+        </div>
+
+        <div class="field-footer">
+          <div class="legend">
+            <span class="legend-item"><span class="legend-dot"></span> Within SLA</span>
+            <span class="legend-item"><span class="legend-dot warn"></span> ≥75% SLA used</span>
+            <span class="legend-item"><span class="legend-dot breach"></span> SLA breached</span>
+            <span class="legend-item"><span class="legend-dot incident"></span> Incident surge ticket</span>
+            <span class="legend-item"><span class="legend-dot handoff"></span> Escalated / Handoff</span>
+            <span class="legend-item"><strong>★</strong> Premium client</span>
+          </div>
+          <span id="canvas-hint">Hover or use ←/→ on board to inspect · Space pauses/resumes.</span>
+        </div>
+
+        <div class="surge-bar" aria-label="Trigger an incident surge now">
+          <label class="control">Incident type
+            <select id="manual-type">
+              <option value="m365">M365 service outage</option>
+              <option value="patch">Patch Tuesday fallout</option>
+              <option value="phishing">Phishing wave</option>
+              <option value="site">Single-client site outage</option>
+            </select>
+          </label>
+          <label class="control">Tickets (5–80)
+            <input id="manual-size" type="number" min="5" max="80" step="1" value="30">
+          </label>
+          <label class="control">Spread (min)
+            <input id="manual-duration" type="number" min="1" max="240" step="1" value="35">
+          </label>
+          <button id="trigger" class="primary" type="button">Trigger incident now</button>
+          <p class="surge-status" id="surge-status" role="status">Scheduled incidents run automatically. Trigger an extra surge at any time.</p>
+        </div>
+
+        <details class="open-tickets-panel">
+          <summary>Open tickets &amp; live SLA clocks (<span id="open-count-badge">0</span>)</summary>
+          <div class="filter-row" role="group" aria-label="Filter open tickets">
+            <button type="button" class="subtle ticket-filter" data-filter="all" aria-pressed="true">All open</button>
+            <button type="button" class="subtle ticket-filter" data-filter="urgent" aria-pressed="false">P1 &amp; P2</button>
+            <button type="button" class="subtle ticket-filter" data-filter="breached" aria-pressed="false">Breached</button>
+            <button type="button" class="subtle ticket-filter" data-filter="backlog" aria-pressed="false">Backlog only</button>
+            <button type="button" class="subtle ticket-filter" data-filter="active" aria-pressed="false">In progress</button>
+          </div>
+          <div class="table-wrap">
+            <table class="benchmark-table">
+              <thead>
+                <tr>
+                  <th>Ticket</th>
+                  <th>Client</th>
+                  <th>Category</th>
+                  <th>Priority</th>
+                  <th>Tier / State</th>
+                  <th>SLA clock</th>
+                  <th class="num">Frustration</th>
+                </tr>
+              </thead>
+              <tbody id="open-tickets"></tbody>
+            </table>
+          </div>
+        </details>
+      </section>
+
+      <aside class="card side-card" aria-label="Live simulation telemetry">
+        <p class="section-label">Simulated clock</p>
+        <div class="elapsed-row">
+          <div class="elapsed-number" id="clock">Mon 08:00</div>
+          <span class="hours-badge" id="hours-badge" data-open="true">Business hrs</span>
+        </div>
+        <div class="small" id="run-label">Running: Skills-based routing</div>
+        <div class="progress" id="progress" role="progressbar" aria-label="Simulation run progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <span></span>
+        </div>
+
+        <section class="frustration-card" id="frustration-card" data-level="none" aria-labelledby="frustration-heading">
+          <h2 id="frustration-heading">Client frustration now</h2>
+          <div class="frustration-score"><strong id="frustration">—</strong><span>/ 100</span></div>
+          <div class="frustration-level" id="frustration-level">No open tickets</div>
+          <div class="progress" id="frustration-meter" role="meter" aria-label="Average frustration of open tickets" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <span id="frustration-fill"></span>
+          </div>
+          <dl class="frustration-breakdown">
+            <div><dt>Open tickets scoring 50+</dt><dd id="high-frustration">—</dd></div>
+            <div><dt>Run avg (all tickets)</dt><dd id="run-frustration">—</dd></div>
+            <div><dt>All tickets scoring 50+</dt><dd id="run-high-frustration">—</dd></div>
+          </dl>
+          <p class="small" style="margin:0;">Lower is better. High = 50+. Scales faster for P1s, Premium clients, escalations &amp; reopens.</p>
+        </section>
+
+        <div class="stats">
+          <div class="stat"><span class="stat-label"><span>Backlog queued</span><span class="stat-sub">Waiting for an available tech</span></span><strong class="highlight" id="backlog">0</strong></div>
+          <div class="stat"><span class="stat-label"><span>P1s open</span><span class="stat-sub">Critical tickets (15m SLA)</span></span><strong id="p1">0</strong></div>
+          <div class="stat"><span class="stat-label"><span>SLA breaches so far</span><span class="stat-sub">Missed response or resolution</span></span><strong id="breaches">0 (—)</strong></div>
+          <div class="stat"><span class="stat-label"><span>Tech utilisation</span><span class="stat-sub">% of working minutes busy</span></span><strong id="utilisation">0.0%</strong></div>
+          <div class="stat"><span class="stat-label"><span>Avg concurrent / Burnout</span><span class="stat-sub">Tickets per tech / % overloaded</span></span><strong id="burnout">0.00 / 0.0%</strong></div>
+          <div class="stat"><span class="stat-label"><span>Resolved / Esc. / Reopen</span><span class="stat-sub">Closed / handed off / returned</span></span><strong id="counts">0 / 0 / 0</strong></div>
+        </div>
+
+        <h2 class="roster-heading">Technician roster &amp; OOO controls</h2>
+        <p class="small" style="margin:0 0 4px;" id="roster-summary">All technicians available. Set a tech OOO to test resilience—replayed in benchmarks.</p>
+        <div id="tech-list" class="tech-pills" aria-label="Per-technician load and out-of-office controls"></div>
+
+        <div class="side-foot">
+          <p class="small world-seed">Seed: <strong id="active-seed">small-msp</strong></p>
+          <p class="small" id="scenario-summary"></p>
+        </div>
+      </aside>
+
+      <section class="card section-block" id="benchmark-section" aria-labelledby="benchmark-heading">
+        <div class="section-header-row">
+          <div>
+            <h2 class="section-heading" id="benchmark-heading">Best Algorithm Benchmark</h2>
+            <p class="small" id="benchmark-subtitle">All seven dispatch strategies run headless on the exact same seeded clients, arrivals, effort, escalations, reopens, and technician OOO events.</p>
+          </div>
+          <div class="actions">
+            <label class="rank-select-wrap" for="rank-mode">
+              <span>Rank by</span>
+              <select id="rank-mode">
+                <option value="balanced" selected>Balanced SLA &amp; Frustration</option>
+                <option value="breach">Lowest Overall Breach %</option>
+                <option value="p1p2">Lowest P1/P2 Breach %</option>
+                <option value="frustration">Lowest Client Frustration</option>
+                <option value="resolved">Most Tickets Resolved</option>
+              </select>
+            </label>
+            <button id="watch-winner" class="primary" type="button">Watch Winner Live</button>
+            <button id="rerun" type="button">Re-run Comparison</button>
+            <button id="export-csv" type="button" class="subtle">Export CSV</button>
+          </div>
+        </div>
+
+        <div class="verdict-card" id="verdict-card" role="region" aria-live="polite">
+          <div>
+            <p class="verdict-kicker" id="verdict-kicker">Best strategy for this scenario</p>
+            <h3 class="verdict-title" id="winner">Computing benchmark...</h3>
+            <p class="verdict-body" id="reason">Running all seven help desk strategies on identical traffic.</p>
+          </div>
+          <div class="verdict-kpis">
+            <div class="verdict-metric"><span>SLA breach %</span><strong id="v-breach">—</strong></div>
+            <div class="verdict-metric"><span>Resolved</span><strong id="v-resolved">—</strong></div>
+            <div class="verdict-metric"><span>Avg / P95 resp</span><strong id="v-resp">—</strong></div>
+            <div class="verdict-metric"><span>Avg frustration</span><strong id="v-frust">—</strong></div>
+            <div class="verdict-metric"><span>vs FIFO baseline</span><strong id="v-gain">—</strong></div>
+          </div>
+        </div>
+
+        <div class="takeaways" id="takeaways-box" aria-live="polite">
+          <p class="takeaways-title">Plain-English takeaways from this benchmark</p>
+          <ul id="takeaways-list"></ul>
+        </div>
+
+        <div class="table-wrap">
+          <table class="benchmark-table">
+            <thead>
+              <tr>
+                <th>Rank</th>
+                <th>Strategy</th>
+                <th class="num"><span class="hint-th" title="Total tickets finished before the end of the simulated run.">Resolved</span></th>
+                <th class="bar-cell"><span class="hint-th" title="Percentage of all arrived tickets that met both response and resolution SLA targets.">SLA Met</span></th>
+                <th class="num"><span class="hint-th" title="Tickets still waiting unassigned in the queue when the shift ends.">Backlog</span></th>
+                <th class="num"><span class="hint-th" title="Percentage of arrived tickets that missed either response or resolution SLA.">Breach %</span></th>
+                <th class="num"><span class="hint-th" title="SLA breach percentage broken down by priority: P1 (critical) / P2 (high) / P3 (normal) / P4 (low).">P1 / P2 / P3 / P4</span></th>
+                <th class="num"><span class="hint-th" title="Average and 95th-percentile time until a technician first picked up the ticket (SLA clock minutes).">Avg / P95 Resp</span></th>
+                <th class="num"><span class="hint-th" title="Average and 95th-percentile time from ticket creation until resolution (SLA clock minutes).">Avg / P95 Res</span></th>
+                <th class="num"><span class="hint-th" title="Average client frustration score (0–100, lower is better) and % of tickets that reached high frustration (50+).">Frust (≥50%)</span></th>
+                <th class="num"><span class="hint-th" title="Team busy time % / % of working time spent over WIP limit or above 3 context switches per hour.">Util / Burnout</span></th>
+                <th class="num"><span class="hint-th" title="Average tickets resolved per technician per working day.">Tix/Tech/Day</span></th>
+                <th class="num"><span class="hint-th" title="Total tier escalations / tickets that reopened 60 minutes after resolution.">Esc / Reop</span></th>
+                <th>Live</th>
+              </tr>
+            </thead>
+            <tbody id="ranking"></tbody>
+          </table>
+        </div>
+
+        <div class="chart-grid">
+          <article class="chart-card">
+            <h3>Cumulative tickets resolved</h3>
+            <p class="small">Higher line = faster sustained ticket clearance. Hover chart to compare at any minute.</p>
+            <div class="chart-canvas-wrap">
+              <canvas id="resolved-chart" width="440" height="190" role="img" aria-label="Cumulative resolved tickets per strategy over time"></canvas>
+              <div id="resolved-tooltip" class="chart-tooltip" role="tooltip" data-visible="false"></div>
+            </div>
+            <ul id="chart-key" class="chart-key"></ul>
+          </article>
+          <article class="chart-card">
+            <h3>Backlog &amp; incident spikes</h3>
+            <p class="small">Lower line = faster surge recovery. Dashed vertical lines mark incidents; hover to inspect.</p>
+            <div class="chart-canvas-wrap">
+              <canvas id="backlog-chart" width="440" height="190" role="img" aria-label="Backlog over time by strategy, with incident markers"></canvas>
+              <div id="backlog-tooltip" class="chart-tooltip" role="tooltip" data-visible="false"></div>
+            </div>
+            <ul id="backlog-chart-key" class="chart-key"></ul>
+          </article>
+          <article class="chart-card">
+            <h3>First response: average vs P95</h3>
+            <p class="small">Solid bar = average response; outlined bar = 95th percentile (SLA minutes).</p>
+            <canvas id="wait-chart" width="440" height="215" role="img" aria-label="Average and P95 first-response time by strategy"></canvas>
+          </article>
+          <article class="chart-card">
+            <h3>SLA breach % by priority</h3>
+            <p class="small">Lower bars = better SLA compliance across P1–P4 (colour matches legend).</p>
+            <canvas id="sla-chart" width="440" height="215" role="img" aria-label="Percentage of tickets breached by priority and strategy"></canvas>
+            <ul id="sla-chart-key" class="chart-key"></ul>
+          </article>
+        </div>
+      </section>
+    </div>
+
+    <form class="card section-block" id="settings-form" novalidate>
+      <div class="section-header-row" style="margin-bottom:12px;">
+        <div>
+          <h2 class="section-heading" id="settings-heading">Configure the help desk &amp; workload</h2>
+          <p class="small" style="margin:0;">Adjust team structure, WIP, client mix, arrival shape, and incident surges, then apply to re-run both the live floor and the benchmark.</p>
+        </div>
+        <span class="csv-badge" id="csv-active-badge" data-active="false">Using CSV-fitted distributions</span>
+      </div>
+
+      <div class="presets" aria-label="Quick scenario presets">
+        <button type="button" class="subtle" data-preset="small">Small MSP (4 techs · 12 clients)</button>
+        <button type="button" class="subtle" data-preset="growing">Growing MSP (10 techs · 30 clients)</button>
+        <button type="button" class="subtle" data-preset="outage">M365 Outage Day (8 techs · 80-ticket surge)</button>
+        <button type="button" class="subtle" data-preset="stress">Understaffed Stress Test (3 techs · 3 incidents)</button>
+      </div>
+
+      <div class="settings-grid">
+        <label class="control">Technicians (1–25)
+          <input id="techs" type="number" min="1" max="25" step="1" required>
+        </label>
+        <label class="control">L1 technicians
+          <input id="l1" type="number" min="0" max="25" step="1" required>
+        </label>
+        <label class="control">L2 technicians
+          <input id="l2" type="number" min="0" max="25" step="1" required>
+        </label>
+        <label class="control">L3 technicians
+          <input id="l3" type="number" min="0" max="25" step="1" required>
+        </label>
+        <label class="control">WIP limit per tech (1–4)
+          <input id="wip" type="number" min="1" max="4" step="1" required>
+        </label>
+        <label class="control">Context-switch penalty (% / extra)
+          <input id="penalty" type="number" min="0" max="100" step="1" required>
+        </label>
+        <label class="control">Clients (3–40)
+          <input id="clients" type="number" min="3" max="40" step="1" required>
+        </label>
+        <label class="control">Background arrival rate (tix/hr)
+          <input id="rate" type="number" min="0" max="100" step="0.5" required>
+        </label>
+        <label class="control">Arrival day shape
+          <select id="shape">
+            <option value="flat">Flat across business hours</option>
+            <option value="monday">Monday-morning peak</option>
+            <option value="double">Morning + after-lunch double peak</option>
+          </select>
+        </label>
+        <label class="control">Scheduled incidents (0–6)
+          <input id="incidents" type="number" min="0" max="6" step="1" required>
+        </label>
+        <label class="control">Scheduled incident type
+          <select id="incidentType">
+            <option value="m365">M365 service outage</option>
+            <option value="patch">Patch Tuesday fallout</option>
+            <option value="phishing">Phishing wave</option>
+            <option value="site">Single-client site outage</option>
+            <option value="mixed">Mixed incident types</option>
+          </select>
+        </label>
+        <label class="control">Tickets per incident (5–80)
+          <input id="incidentSize" type="number" min="5" max="80" step="1" required>
+        </label>
+        <label class="control">Incident arrival spread (min)
+          <input id="incidentDuration" type="number" min="1" max="240" step="1" required>
+        </label>
+        <label class="control">Escalation probability (%)
+          <input id="escalation" type="number" min="0" max="100" step="1" required>
+        </label>
+        <label class="control">Reopen probability (%)
+          <input id="reopen" type="number" min="0" max="100" step="1" required>
+        </label>
+        <label class="control">Run duration (working days, 1–5)
+          <input id="days" type="number" min="1" max="5" step="1" required>
+        </label>
+        <label class="control">Playback speed
+          <select id="speed">
+            <option value="15">15 min / sec (Slow)</option>
+            <option value="45">45 min / sec (Normal)</option>
+            <option value="120">2 hours / sec (Fast)</option>
+            <option value="360">6 hours / sec (Rapid)</option>
+            <option value="1080">18 hours / sec (Turbo)</option>
+          </select>
+        </label>
+        <label class="control">Scenario seed
+          <input id="seed" type="text" maxlength="80" required>
+        </label>
+        <label class="control checkbox">
+          <input id="oncall" type="checkbox">
+          <span>After-hours on-call (P1 only)</span>
+        </label>
+      </div>
+      <p class="tier-helper" id="tier-helper">Tier mix sum: 4 / 4 technicians (changing Technicians auto-balances tiers).</p>
+      <p id="error" class="notice" role="alert"></p>
+
+      <div class="settings-actions">
+        <button id="apply" type="submit" class="primary">Apply &amp; Run Benchmark</button>
+        <button id="random-seed" type="button">Random Seed &amp; Run</button>
+        <button id="copy-link" type="button" class="subtle">Copy Scenario Link</button>
+        <span id="share-status" class="small" role="status"></span>
+        <p class="small" style="margin:0;">Playback speed updates live immediately. Applying settings clears manual surges and OOO events.</p>
+      </div>
+    </form>
+
+    <details class="card section-block csv-card" id="csv-section">
+      <summary>
+        <span>Use my own data — Import ticket history CSV</span>
+        <span class="small">Expand to fit arrival rates &amp; effort distributions from real PSA exports</span>
+      </summary>
+      <div class="csv-body">
+        <p class="small" style="margin:0;">Import a CSV exported from ConnectWise, HaloPSA, Autotask, or Datto (processed 100% locally in your browser; nothing is uploaded). Expected columns: <code>created_time</code>, <code>priority</code> (P1–P4 or 1–4), <code>category</code>, and <code>minutes_worked</code>.</p>
+        <div class="csv-grid">
+          <div style="display:grid; gap:10px;">
+            <label class="control">Upload CSV file
+              <input id="csv-file" type="file" accept=".csv,text/csv">
+            </label>
+            <label class="control">Or paste CSV rows
+              <textarea id="csv-text" placeholder="created_time,priority,category,minutes_worked&#10;2026-03-02 08:12,P2,M365/Email,28&#10;2026-03-02 08:35,P3,Password/Account,12"></textarea>
+            </label>
+            <div class="actions">
+              <button id="csv-fit" type="button" class="primary">Fit &amp; Apply CSV</button>
+              <button id="csv-sample" type="button" class="subtle">Load Sample CSV</button>
+              <button id="csv-clear" type="button" class="subtle">Clear CSV (Use Synthetic)</button>
+            </div>
+            <p id="csv-status" class="small" role="status" style="margin:0;">No CSV imported. Using built-in synthetic MSP distributions.</p>
+          </div>
+          <div class="csv-summary-box" id="csv-summary">
+            <h3>Fitted distribution summary</h3>
+            <p class="small" style="margin:0;">Load or paste a CSV to inspect fitted arrival rate, priority split, category mix, and per-category lognormal effort parameters.</p>
+          </div>
+        </div>
+      </div>
+    </details>
+
+    <section class="card notes" aria-label="How to read this simulation">
+      <div>
+        <span class="note-number">01 / CLOCKS, SLAS &amp; EFFORT</span>
+        <p class="note-title">Business hours, lognormal effort &amp; reopens</p>
+        <p class="note-copy">Each fixed tick represents 1 minute across Monday–Friday, 08:00–17:30 (9.5 working hours/day). Ticket effort follows a per-category lognormal distribution (mostly quick fixes with a long tail of complex issues). Standard SLA targets are P1 15m/4h, P2 1h/8h, P3 4h/2d, P4 8h/5d; Premium clients get half those targets. Enabling after-hours on-call keeps P1 clocks running 24/7 with after-hours coverage. Escalated tickets incur a 15-minute handoff delay; reopened tickets return 60 minutes post-resolution as a new SLA cycle.</p>
+      </div>
+      <div>
+        <span class="note-number">02 / SKILLS, CONTEXT SWITCHING &amp; BURNOUT</span>
+        <p class="note-title">Why strategy changes outcomes</p>
+        <p class="note-copy">Working on <em>N</em> tickets simultaneously splits effort by <em>N</em> and adds the context-switch penalty per extra ticket. Skill-matched technicians work at 100% speed (+8% for familiar clients in Client Pods); unfamiliar categories incur a 28% slowdown. During Surge Swarming, a shared incident runbook removes unfamiliarity friction on incident tickets (+18% war-room speed), though emergency +1 WIP overflow increases burnout risk. Self-service cherry-picking looks strong on raw ticket count by grabbing short P4s, but starves P1s and spikes frustration.</p>
+      </div>
+      <div>
+        <span class="note-number">03 / BENCHMARK FAIRNESS &amp; RANKING</span>
+        <p class="note-title">Same seed, different policies</p>
+        <p class="note-copy">Every strategy processes the exact same clients, arrivals, effort draws, escalation triggers, reopen flags, incidents, and OOO events. By default, strategies are ranked on <strong>Balanced SLA &amp; Frustration</strong> (heavily penalising P1/P2 breaches alongside overall SLA breach % and client frustration), or you can switch the ranking selector to compare pure SLA breach %, critical breaches, frustration, or raw volume.</p>
+      </div>
+      <div class="disclaimer-bar">
+        <strong>Illustrative model notice:</strong> Results are synthetic and illustrative—not a calibrated prediction for any specific MSP. Real-world help desk performance also depends on vendor hold times, customer responsiveness, RMM/PSA automation, documentation maturity, and shift schedules.
+      </div>
+    </section>
+
+    <section class="ciaops-footer" aria-label="CIAOPS footer branding">
+      <div class="ciaops-footer-head">
+        <p class="ciaops-footer-title">CIAOPS</p>
+        <nav class="ciaops-footer-links" aria-label="CIAOPS contact and training links">
+          <a class="ciaops-footer-link" href="mailto:director@ciaops.com">Contact</a>
+          <a class="ciaops-footer-link" href="https://www.ciaopspatron.com/" target="_blank" rel="noopener noreferrer">Training and Resources</a>
+          <a class="ciaops-footer-link" href="https://blog.ciaops.com/" target="_blank" rel="noopener noreferrer">Blog</a>
+          <a class="ciaops-footer-link" href="https://github.com/directorcia/Office365" target="_blank" rel="noopener noreferrer">Scripts</a>
+        </nav>
+      </div>
+      <p class="ciaops-footer-copy">Copyright © <span id="ciaopsYear"></span> CIAOPS. All rights reserved.</p>
+      <p class="ciaops-footer-version" id="footerVersion">Version: loading...</p>
+    </section>
+  </main>
+<script>
+(() => {
+  "use strict";
+
+  // =========================================================================
+  // 1. CONSTANTS, STRATEGIES & PRESETS
+  // =========================================================================
+  const FIXED_DT = 1;            // 1 simulated minute per deterministic tick
+  const WORK_START = 480;        // 08:00
+  const WORK_END = 1050;         // 17:30
+  const WORK_DAY = WORK_END - WORK_START; // 570 working minutes (9.5h)
+  const SAMPLE_INTERVAL = 20;    // minutes between chart points
+  const HIGH_FRUSTRATION = 50;
+
+  const CATEGORIES = [
+    { id: 0, name: "Password/Account", short: "Pwd", median: 14, sigma: 0.62, weight: 0.24 },
+    { id: 1, name: "M365/Email", short: "M365", median: 24, sigma: 0.72, weight: 0.22 },
+    { id: 2, name: "Endpoint", short: "Endp", median: 32, sigma: 0.74, weight: 0.20 },
+    { id: 3, name: "Network", short: "Net", median: 48, sigma: 0.78, weight: 0.12 },
+    { id: 4, name: "Security", short: "Sec", median: 50, sigma: 0.76, weight: 0.10 },
+    { id: 5, name: "Line-of-business app", short: "LOB", median: 42, sigma: 0.75, weight: 0.12 }
+  ];
+
+  // Standard SLA targets [firstResponseMinutes, resolutionMinutes] for P1..P4
+  // Premium clients receive 50% of these targets.
+  const SLA_TARGETS = [
+    [15, 240],    // P1: 15 min / 4 h
+    [60, 480],    // P2: 1 h / 8 h
+    [240, 1140],  // P3: 4 h / 2 business days
+    [480, 2850]   // P4: 8 h / 5 business days
+  ];
+
+  const PRIORITY_WEIGHTS_DEFAULT = [0.04, 0.16, 0.44, 0.36];
+  const INCIDENT_TYPES = ["m365", "patch", "phishing", "site"];
+  const INCIDENT_LABELS = {
+    m365: "M365 service outage",
+    patch: "Patch Tuesday fallout",
+    phishing: "Phishing wave",
+    site: "Single-client site outage"
+  };
+
+  const TECH_NAMES = [
+    "Alex", "Sam", "Jordan", "Priya", "Liam", "Maya", "Chris", "Elena",
+    "Noah", "Tessa", "Marcus", "Chloe", "Devon", "Hannah", "Omar",
+    "Grace", "Lucas", "Zoe", "Ben", "Aisha", "Ryan", "Nadia", "Owen", "Kira", "Leo"
+  ];
+  const CLIENT_NAMES = [
+    "Acme Legal", "Northstar Health", "Harbor Freight", "Crestview Accounting",
+    "Redwood Dental", "Bayside Builders", "Apex Logistics", "Summit Wealth",
+    "Metro Real Estate", "Clearwater Vet", "Beacon Design", "Oakridge Mfg",
+    "Horizon Retail", "Pacific Solar", "Vanguard Arch", "Keystone Print",
+    "Silverline Auto", "Brightpath Edu", "Cascade Foods", "Ironworks Eng",
+    "Pinnacle Media", "Bluewater Marine", "Granite Civil", "Veridian Bio",
+    "Evergreen Care", "Westgate Law", "Lumen Optics", "Atlas Telecom",
+    "Cobalt Security", "Riverbend Farm", "Starlight Events", "Cedar Clinic",
+    "Maple Advisory", "Quarry Mining", "Driftwood Hotel", "Skyline Aviation",
+    "Pulse Fitness", "Aurora Energy", "Monarch Travel", "Sterling Metals"
+  ];
+
+  const ALGORITHMS = [
+    {
+      id: "swarm",
+      name: "Surge Swarming",
+      short: "Swarm",
+      desc: "Skills routing normally; mobilises all eligible techs when backlog or P1s surge",
+      rule: "Routes by skill match & SLA urgency during normal load. When backlog hits 16+, 3+ P1s open, or 8+ incident tickets queue up, switches to all-hands Swarm Mode with a shared incident runbook.",
+      colorVar: "--cp-accent"
+    },
+    {
+      id: "skills",
+      name: "Skills-Based Routing",
+      short: "Skills",
+      desc: "Matches category + tier to best-fit free tech, weighted by SLA time remaining",
+      rule: "Picks the most urgent salvageable ticket first (protecting P1/P2 and Premium SLAs) and assigns it to the lowest-tier technician whose skills match the ticket category.",
+      colorVar: "--cp-success"
+    },
+    {
+      id: "priority",
+      name: "Strict Priority",
+      short: "Priority",
+      desc: "Always serves P1 → P4, oldest first, without category matching",
+      rule: "Strictly works P1s before P2s, then P3s and P4s (oldest first within each priority). Assigns the next free technician without checking category skills.",
+      colorVar: "--cp-link"
+    },
+    {
+      id: "pods",
+      name: "Client Pods",
+      short: "Pods",
+      desc: "Fixed client groups (+8% familiarity speed); overflows only to idle techs",
+      rule: "Dedicates small technician pods to specific clients (+8% speed from client familiarity). Only borrows a tech from another pod if that tech is completely idle.",
+      colorVar: "--cp-warning"
+    },
+    {
+      id: "tiered",
+      name: "Tiered Escalation",
+      short: "Tiered",
+      desc: "All tickets start at L1 and escalate on wait timeout or complexity",
+      rule: "Every ticket starts at L1 triage (or lowest available tier). Complex issues or tickets waiting 45+ business minutes escalate upward with a 15-minute handoff.",
+      colorVar: "--cp-chart-purple"
+    },
+    {
+      id: "self",
+      name: "Self-Service Board",
+      short: "Self-Service",
+      desc: "Techs self-pick shortest tickets (cherry-picking), starving hard/urgent work",
+      rule: "No dispatcher — technicians grab the shortest, easiest tickets from the board first. Boosts raw ticket count, but leaves complex and urgent P1/P2 tickets waiting.",
+      colorVar: "--cp-chart-teal"
+    },
+    {
+      id: "fifo",
+      name: "FIFO Baseline",
+      short: "FIFO",
+      desc: "Oldest queued ticket first to any available tech meeting the tier",
+      rule: "First-In, First-Out: strictly serves the oldest ticket in the queue regardless of priority or skill match — used as the baseline to measure smarter strategies against.",
+      colorVar: "--cp-danger"
+    }
+  ];
+
+  const BASE_CFG = {
+    wip: 2, penalty: 15, shape: "double", incidents: 1, incidentType: "patch",
+    incidentSize: 25, incidentDuration: 45, escalation: 15, reopen: 5,
+    days: 1, speed: 45, oncall: false
+  };
+
+  const PRESETS = {
+    small: {
+      ...BASE_CFG, techs: 4, l1: 3, l2: 1, l3: 0, clients: 12, rate: 6,
+      incidents: 1, incidentType: "patch", incidentSize: 22, incidentDuration: 40,
+      days: 1, seed: "small-msp-01"
+    },
+    growing: {
+      ...BASE_CFG, techs: 10, l1: 6, l2: 3, l3: 1, clients: 30, rate: 18,
+      incidents: 2, incidentType: "mixed", incidentSize: 32, incidentDuration: 45,
+      days: 2, seed: "growing-msp-02"
+    },
+    outage: {
+      ...BASE_CFG, techs: 8, l1: 5, l2: 2, l3: 1, clients: 25, rate: 12,
+      incidents: 1, incidentType: "m365", incidentSize: 80, incidentDuration: 40,
+      days: 1, seed: "m365-outage-day"
+    },
+    stress: {
+      ...BASE_CFG, techs: 3, l1: 2, l2: 1, l3: 0, clients: 25, rate: 15,
+      incidents: 3, incidentType: "mixed", incidentSize: 30, incidentDuration: 35,
+      days: 2, seed: "understaffed-stress"
+    }
+  };
+
+  // =========================================================================
+  // 2. SEEDED PRNG (xfnv1a + mulberry32) & TIME/MATH HELPERS
+  // =========================================================================
+  function hashSeed(str) {
+    let h = 2166136261 >>> 0;
+    const text = String(str || "seed");
+    for (let i = 0; i < text.length; i++) {
+      h ^= text.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  }
+
+  function mulberry32(seed) {
+    let a = seed || 1;
+    return () => {
+      a |= 0;
+      a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  const rngFor = (seedStr) => mulberry32(hashSeed(seedStr));
+  const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+  const mean = (arr) => arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null;
+  function percentile(arr, p) {
+    if (!arr.length) return null;
+    const sorted = [...arr].sort((a, b) => a - b);
+    return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * p) - 1))];
+  }
+  const fmt = (v, digits = 1) => v === null || v === undefined || Number.isNaN(v) ? "—" : v.toFixed(digits);
+  const fmtMin = (v) => {
+    if (v === null || v === undefined) return "—";
+    if (v >= 120) return `${(v / 60).toFixed(1)}h`;
+    return `${Math.round(v)}m`;
+  };
+
+  const endTime = (cfg) => (cfg.days - 1) * 1440 + WORK_DAY;
+  const isWorking = (t) => {
+    const mod = ((WORK_START + Math.floor(t)) % 1440 + 1440) % 1440;
+    return mod >= WORK_START && mod < WORK_END;
+  };
+
+  function businessMinutes(start, end) {
+    const cum = (t) => {
+      const x = Math.max(0, t);
+      return Math.floor(x / 1440) * WORK_DAY + Math.min(WORK_DAY, x % 1440);
+    };
+    return Math.max(0, cum(end) - cum(start));
+  }
+
+  function handoffReady(ticket, time, cfg) {
+    if (ticket.priority === 1 && cfg.oncall) return time + 15;
+    let ready = time;
+    for (let m = 0; m < 15; ready++) {
+      if (isWorking(ready)) m++;
+    }
+    return ready;
+  }
+
+  function slaMinutes(ticket, now, cfg) {
+    if (ticket.priority === 1 && cfg.oncall) return Math.max(0, now - ticket.created);
+    return businessMinutes(ticket.created, now);
+  }
+
+  function formatClock(t) {
+    const total = WORK_START + Math.floor(t);
+    const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    const dayIdx = Math.floor(total / 1440);
+    const mins = total % 1440;
+    const hh = String(Math.floor(mins / 60)).padStart(2, "0");
+    const mm = String(mins % 60).padStart(2, "0");
+    return `${days[dayIdx] || `D${dayIdx + 1}`} ${hh}:${mm}`;
+  }
+
+  function weightedPick(rng, weights) {
+    const total = weights.reduce((a, b) => a + b, 0);
+    let r = rng() * total;
+    for (let i = 0; i < weights.length; i++) {
+      r -= weights[i];
+      if (r <= 0) return i;
+    }
+    return weights.length - 1;
+  }
+
+  function lognormalSample(rng, median, sigma = 0.72) {
+    const u1 = Math.max(rng(), 1e-10);
+    const u2 = rng();
+    const z = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+    return clamp(Math.round(median * Math.exp(sigma * z)), 4, 480);
+  }
+
+  function slaTargetFor(ticket, clients) {
+    const mult = clients[ticket.client].plan === "Premium" ? 0.5 : 1;
+    const base = SLA_TARGETS[ticket.priority - 1];
+    return [Math.round(base[0] * mult), Math.round(base[1] * mult)];
+  }
+
+  function hasBreached(ticket, now, cfg, clients) {
+    const [respTgt, resTgt] = slaTargetFor(ticket, clients);
+    const endT = ticket.finished === null ? now : ticket.finished;
+    const elapsed = slaMinutes(ticket, endT, cfg);
+    const respElapsed = ticket.responded === null ? elapsed : slaMinutes(ticket, ticket.responded, cfg);
+    return respElapsed > respTgt || elapsed > resTgt;
+  }
+
+  function ticketFrustration(ticket, now, cfg, clients) {
+    const evalTime = ticket.finished === null ? now : ticket.finished;
+    const elapsed = slaMinutes(ticket, evalTime, cfg);
+    const [respTgt, resTgt] = slaTargetFor(ticket, clients);
+    const respElapsed = ticket.responded === null ? elapsed : slaMinutes(ticket, ticket.responded, cfg);
+    const respRatio = respElapsed / Math.max(1, respTgt);
+    const resRatio = elapsed / Math.max(1, resTgt);
+    const effectiveRatio = ticket.responded === null ? respRatio : Math.max(respRatio * 0.65, resRatio);
+
+    const prioMult = [1.65, 1.25, 1.0, 0.8][ticket.priority - 1];
+    const planMult = clients[ticket.client].plan === "Premium" ? 1.25 : 1.0;
+    const frictionBump = (ticket.escalated ? 8 : 0) + (ticket.cycle > 1 ? 12 : 0);
+    return clamp(effectiveRatio * 42 * prioMult * planMult + frictionBump, 0, 100);
+  }
+
+  function frustrationLevel(score) {
+    if (score === null) return { key: "none", label: "No open tickets" };
+    if (score < 25) return { key: "low", label: "Low — Clients calm" };
+    if (score < 50) return { key: "moderate", label: "Moderate — Watch queues" };
+    if (score < 75) return { key: "high", label: "High — SLA stress" };
+    return { key: "severe", label: "Severe — Escalation risk" };
+  }
+
+  // =========================================================================
+  // 3. CSV IMPORTER & DISTRIBUTION FITTER ("Use my own data")
+  // =========================================================================
+  let fittedCsvModel = null;
+
+  function mapCategoryName(raw) {
+    const s = String(raw || "").toLowerCase();
+    if (/pass|acct|account|login|mfa|lock|reset/.test(s)) return 0;
+    if (/m365|365|email|mail|exchange|outlook|teams|sharepoint|onedrive/.test(s)) return 1;
+    if (/endp|laptop|desktop|workstation|patch|print|windows|mac|device/.test(s)) return 2;
+    if (/net|vpn|wifi|firewall|switch|wan|dns|internet|router/.test(s)) return 3;
+    if (/sec|phish|malware|virus|edr|alert|breach|spam|siem/.test(s)) return 4;
+    if (/lob|erp|crm|line|app|sql|sage|xero|quickbooks|software/.test(s)) return 5;
+    return 2; // default Endpoint
+  }
+
+  function parsePriorityValue(raw) {
+    const m = String(raw || "").match(/[1-4]/);
+    if (m) return Number(m[0]);
+    const s = String(raw || "").toLowerCase();
+    if (/crit|emerg|urg/.test(s)) return 1;
+    if (/high/.test(s)) return 2;
+    if (/med|norm/.test(s)) return 3;
+    return 4;
+  }
+
+  function parseCsvLine(line) {
+    const cells = [];
+    let cur = "", inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQuotes && line[i + 1] === '"') { cur += '"'; i++; }
+        else inQuotes = !inQuotes;
+      } else if (ch === "," && !inQuotes) {
+        cells.push(cur.trim()); cur = "";
+      } else {
+        cur += ch;
+      }
+    }
+    cells.push(cur.trim());
+    return cells;
+  }
+
+  function fitCsvText(csvText) {
+    const lines = String(csvText || "").split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    if (lines.length < 2) throw new Error("Provide a header row plus at least one data row.");
+    const headers = parseCsvLine(lines[0]).map(h => h.toLowerCase().replace(/[^a-z0-9]/g, ""));
+    const colTime = headers.findIndex(h => /created|time|date|opened/.test(h));
+    const colPrio = headers.findIndex(h => /prio|sev|urgency/.test(h));
+    const colCat = headers.findIndex(h => /cat|type|queue|board/.test(h));
+    const colMin = headers.findIndex(h => /min|effort|worked|duration|hours/.test(h));
+    if (colPrio < 0 || colCat < 0 || colMin < 0) {
+      throw new Error("CSV needs columns for priority, category, and minutes_worked (plus created_time for arrival rate).");
+    }
+
+    const catCounts = Array(CATEGORIES.length).fill(0);
+    const prioCounts = [0, 0, 0, 0];
+    const catEfforts = CATEGORIES.map(() => []);
+    const timestamps = [];
+    let validRows = 0, skipped = 0;
+
+    for (let i = 1; i < lines.length; i++) {
+      const cols = parseCsvLine(lines[i]);
+      const minsRaw = parseFloat(cols[colMin]);
+      if (!Number.isFinite(minsRaw) || minsRaw <= 0) { skipped++; continue; }
+      const mins = /hour/.test(headers[colMin]) ? minsRaw * 60 : minsRaw;
+      const prio = parsePriorityValue(cols[colPrio]);
+      const cat = mapCategoryName(cols[colCat]);
+      catCounts[cat]++;
+      prioCounts[prio - 1]++;
+      catEfforts[cat].push(clamp(mins, 3, 480));
+      if (colTime >= 0 && cols[colTime]) {
+        const dt = Date.parse(cols[colTime].replace(" ", "T"));
+        if (!Number.isNaN(dt)) timestamps.push(dt);
+      }
+      validRows++;
+    }
+
+    if (validRows < 3) throw new Error("At least 3 valid ticket rows are required to fit distributions.");
+
+    // Fit per-category lognormal parameters (median = exp(mu), sigma = std(ln(x)))
+    const effortParams = CATEGORIES.map((cat, idx) => {
+      const samples = catEfforts[idx];
+      if (samples.length < 2) return { median: cat.median, sigma: cat.sigma, count: samples.length };
+      const logs = samples.map(v => Math.log(v));
+      const mu = mean(logs);
+      const variance = logs.reduce((s, x) => s + (x - mu) ** 2, 0) / logs.length;
+      const sigma = clamp(Math.sqrt(variance), 0.25, 1.15);
+      return { median: clamp(Math.round(Math.exp(mu)), 4, 240), sigma, count: samples.length };
+    });
+
+    // Estimate arrival rate in tickets/working hour from timestamps
+    let fittedRate = null;
+    if (timestamps.length >= 2) {
+      timestamps.sort((a, b) => a - b);
+      const spanHours = (timestamps[timestamps.length - 1] - timestamps[0]) / 3600000;
+      const uniqueDays = new Set(timestamps.map(ts => new Date(ts).toISOString().slice(0, 10))).size;
+      const workingHours = spanHours <= 12 ? Math.max(1, spanHours) : uniqueDays * (WORK_DAY / 60);
+      fittedRate = clamp(Math.round((validRows / workingHours) * 2) / 2, 1, 90);
+    }
+
+    return {
+      validRows,
+      skipped,
+      fittedRate,
+      categoryWeights: catCounts.map(c => (c + 0.5) / (validRows + CATEGORIES.length * 0.5)),
+      priorityWeights: prioCounts.map(c => (c + 0.25) / (validRows + 1)),
+      effortParams
+    };
+  }
+
+  function generateSampleCsv() {
+    const rows = ["created_time,priority,category,minutes_worked"];
+    const r = rngFor("sample-msp-csv-2026");
+    const baseMs = Date.UTC(2026, 2, 2, 8, 0, 0);
+    for (let day = 0; day < 3; day++) {
+      for (let i = 0; i < 42; i++) {
+        const minOffset = Math.floor(r() * WORK_DAY);
+        const ts = new Date(baseMs + day * 86400000 + minOffset * 60000);
+        const stamp = ts.toISOString().slice(0, 16).replace("T", " ");
+        const cat = weightedPick(r, [0.28, 0.25, 0.18, 0.10, 0.08, 0.11]);
+        const prio = weightedPick(r, [0.05, 0.18, 0.45, 0.32]) + 1;
+        const mins = lognormalSample(r, CATEGORIES[cat].median * 1.05, CATEGORIES[cat].sigma);
+        rows.push(`${stamp},P${prio},${CATEGORIES[cat].name},${mins}`);
+      }
+    }
+    return rows.join("\n");
+  }
+
+  // =========================================================================
+  // 4. DETERMINISTIC SCENARIO GENERATOR
+  // =========================================================================
+  function generateScenario(cfg, manualIncidents = [], techServiceEvents = [], csvModel = null) {
+    const rng = rngFor(cfg.seed);
+    const end = endTime(cfg);
+    const podCount = Math.max(1, Math.min(4, Math.floor(cfg.techs / 2) || 1));
+
+    const clients = Array.from({ length: cfg.clients }, (_, id) => ({
+      id,
+      name: CLIENT_NAMES[id % CLIENT_NAMES.length],
+      plan: rng() < 0.30 ? "Premium" : "Standard",
+      weight: 0.55 + rng() * 1.9,
+      pod: id % podCount
+    }));
+
+    // Build technician roster with balanced tier distribution across pods
+    const techs = Array.from({ length: cfg.techs }, (_, id) => {
+      const tier = id < cfg.l1 ? 1 : id < cfg.l1 + cfg.l2 ? 2 : 3;
+      const skills = tier === 3
+        ? CATEGORIES.map(c => c.id)
+        : tier === 2
+          ? CATEGORIES.map(c => c.id).filter(c => c !== (id % CATEGORIES.length))
+          : [id % 6, (id + 1) % 6, (id + 3) % 6].sort((a, b) => a - b);
+      return {
+        id,
+        name: TECH_NAMES[id % TECH_NAMES.length],
+        tier,
+        pod: id % podCount,
+        skills
+      };
+    });
+
+    const incidents = Array.from({ length: cfg.incidents }, (_, i) => {
+      const workingOffset = cfg.incidents === 1
+        ? Math.min(150, Math.floor(WORK_DAY * 0.28))
+        : Math.floor(((i + 1) * cfg.days * WORK_DAY) / (cfg.incidents + 1));
+      const time = Math.floor(workingOffset / WORK_DAY) * 1440 + (workingOffset % WORK_DAY);
+      const type = cfg.incidentType === "mixed" ? INCIDENT_TYPES[i % INCIDENT_TYPES.length] : cfg.incidentType;
+      return {
+        time,
+        type,
+        size: cfg.incidentSize,
+        duration: cfg.incidentDuration,
+        key: `scheduled-${i}`,
+        manual: false
+      };
+    }).concat(manualIncidents.map(m => ({ ...m, manual: true })));
+
+    const catWeights = csvModel ? csvModel.categoryWeights : CATEGORIES.map(c => c.weight);
+    const prioWeights = csvModel ? csvModel.priorityWeights : PRIORITY_WEIGHTS_DEFAULT;
+    const effortModel = csvModel ? csvModel.effortParams : CATEGORIES.map(c => ({ median: c.median, sigma: c.sigma }));
+    const presentTiers = [];
+    if (cfg.l1 > 0) presentTiers.push(1);
+    if (cfg.l2 > 0) presentTiers.push(2);
+    if (cfg.l3 > 0) presentTiers.push(3);
+    if (!presentTiers.length) presentTiers.push(1);
+    const minTeamTier = presentTiers[0];
+    const maxTeamTier = presentTiers[presentTiers.length - 1];
+
+    let nextId = 1;
+    function makeTicket(r, created, category, priority, client, incident, incidentType = null) {
+      const ep = effortModel[category];
+      const effort = lognormalSample(r, ep.median, ep.sigma);
+      let requiredTier = 1;
+      if (category === 4) requiredTier = r() < 0.20 ? 3 : 2;
+      else if (category === 3 || category === 5) requiredTier = r() < 0.35 ? 2 : 1;
+      else requiredTier = r() < 0.12 ? 2 : 1;
+      // Snap requiredTier onto an available tier in the team so teams without L1/L2/L3 never deadlock
+      requiredTier = clamp(requiredTier, minTeamTier, maxTeamTier);
+      if (!presentTiers.includes(requiredTier)) {
+        requiredTier = presentTiers.find(t => t >= requiredTier) ?? maxTeamTier;
+      }
+
+      return {
+        id: nextId++,
+        created,
+        category,
+        priority,
+        client,
+        effort,
+        requiredTier,
+        escalate: r() * 100 < cfg.escalation,
+        reopen: r() * 100 < cfg.reopen,
+        incident,
+        incidentType
+      };
+    }
+
+    const clientWeights = clients.map(c => c.weight);
+    const arrivals = [];
+
+    for (let time = 0; time < end; time++) {
+      if (!isWorking(time)) continue;
+      const minInDay = time % 1440;
+      let shapeMult = 1.0;
+      if (cfg.shape === "monday") {
+        shapeMult = (time < 1440 && minInDay < 180) ? 2.1 : (time < 1440 ? 1.15 : 0.92);
+      } else if (cfg.shape === "double") {
+        shapeMult = (minInDay < 150 || (minInDay >= 290 && minInDay < 420)) ? 1.48 : 0.68;
+      }
+      const lambda = (cfg.rate * shapeMult) / 60;
+      if (lambda <= 0) continue;
+      // Exact Poisson draw (Knuth)
+      const L = Math.exp(-lambda);
+      let k = 0, p = 1;
+      do { k++; p *= rng(); } while (p > L);
+      const count = k - 1;
+      for (let i = 0; i < count; i++) {
+        const category = weightedPick(rng, catWeights);
+        const priority = weightedPick(rng, prioWeights) + 1;
+        const client = weightedPick(rng, clientWeights);
+        arrivals.push(makeTicket(rng, time, category, priority, client, false));
+      }
+    }
+
+    for (const surge of incidents) {
+      const r = rngFor(`${cfg.seed}|${surge.key}`);
+      const siteClient = Math.floor(r() * clients.length);
+      for (let i = 0; i < surge.size; i++) {
+        const time = surge.time + Math.floor(r() * Math.max(1, surge.duration));
+        if (time >= end) continue;
+        const category = surge.type === "m365" ? 1 : surge.type === "patch" ? 2 : surge.type === "phishing" ? 4 : 3;
+        const pr = r();
+        const priority = surge.type === "site"
+          ? (pr < 0.55 ? 1 : 2)
+          : surge.type === "phishing"
+            ? (pr < 0.28 ? 1 : 2)
+            : surge.type === "m365"
+              ? (pr < 0.12 ? 1 : pr < 0.84 ? 2 : 3)
+              : (pr < 0.72 ? 2 : 3);
+        const client = surge.type === "site"
+          ? siteClient
+          : surge.type === "m365"
+            ? i % clients.length
+            : weightedPick(r, clientWeights);
+        arrivals.push(makeTicket(r, time, category, priority, client, true, surge.type));
+      }
+    }
+
+    arrivals.sort((a, b) => a.created - b.created || a.id - b.id);
+    const serviceEvents = techServiceEvents
+      .map((e, idx) => ({ ...e, seq: e.seq ?? idx }))
+      .sort((a, b) => a.time - b.time || a.seq - b.seq || a.techId - b.techId);
+
+    return { clients, techs, arrivals, incidents, serviceEvents, podCount, presentTiers };
+  }
+
+  // =========================================================================
+  // 5. HELPDESK SIMULATION ENGINE
+  // =========================================================================
+  class HelpdeskSimulation {
+    constructor(cfg, scenario, algorithmId, { trackEvents = false } = {}) {
+      this.config = cfg;
+      this.scenario = scenario;
+      this.algorithmId = algorithmId;
+      this.trackEvents = trackEvents;
+      this.time = 0;
+      this.arrivalIdx = 0;
+      this.serviceIdx = 0;
+      this.tickets = [];
+      this.queue = [];
+      this.pendingReopens = [];
+      this.techs = scenario.techs.map(t => ({
+        ...t,
+        active: [],
+        online: true,
+        busy: 0,
+        available: 0,
+        concurrentSum: 0,
+        burnoutMins: 0,
+        switches: [],
+        resolved: 0
+      }));
+      this.resolved = 0;
+      this.escalations = 0;
+      this.reopens = 0;
+      this.swarmActive = false;
+      this.events = [];
+      this.seenIncidents = new Set();
+      this.loggedFirstBreach = false;
+      this.samples = [{ time: 0, resolved: 0, backlog: 0 }];
+      this.done = false;
+    }
+
+    recordEvent(text) {
+      if (!this.trackEvents) return;
+      this.events.push({ time: this.time, text });
+      if (this.events.length > 30) this.events.shift();
+    }
+
+    setTechOnline(techId, online) {
+      const tech = this.techs[techId];
+      if (tech) {
+        tech.online = online;
+        this.recordEvent(`${tech.name} ${online ? "returned online" : "went Out of Office"}`);
+      }
+    }
+
+    nextTierAbove(tier) {
+      return this.scenario.presentTiers.find(x => x > tier) ?? tier;
+    }
+
+    addTicket(source, reopened = false) {
+      const effort = reopened ? Math.max(4, Math.round(source.effort * 0.35)) : source.effort;
+      const startTier = this.algorithmId === "tiered" ? this.scenario.presentTiers[0] : source.requiredTier;
+      const t = {
+        ...source,
+        cycle: reopened ? 2 : 1,
+        effort,
+        remaining: effort,
+        responded: null,
+        finished: null,
+        tech: null,
+        ready: source.created,
+        escalated: false,
+        tier: startTier,
+        assignedAt: null
+      };
+      this.tickets.push(t);
+      this.queue.push(t);
+      if (reopened) this.reopens++;
+    }
+
+    canWorkTicket(ticket, time) {
+      return isWorking(time) || (this.config.oncall && ticket.priority === 1);
+    }
+
+    isSwarmTriggered() {
+      if (this.algorithmId !== "swarm") return false;
+      const openP1 = this.tickets.filter(t => t.finished === null && t.priority === 1).length;
+      const queuedIncidents = this.queue.filter(t => t.incident).length;
+      return this.queue.length >= 16 || openP1 >= 3 || queuedIncidents >= 8;
+    }
+
+    ticketScore(t, swarm) {
+      if (this.algorithmId === "fifo") return t.created;
+      if (this.algorithmId === "priority" || this.algorithmId === "tiered") {
+        return t.priority * 1e6 + t.created;
+      }
+      if (this.algorithmId === "self") {
+        // Cherry-picking: strongly prefers shortest remaining effort regardless of SLA
+        return t.remaining * 100 + t.created * 0.001;
+      }
+      // Skills, Pods, Swarm: SLA-salvage triage weighted by priority & Premium plan.
+      // Salvageable tickets approaching breach take priority over already-breached P3/P4s
+      // to prevent cascading SLA death spirals during surges, while aging prevents starvation.
+      const [respTgt, resTgt] = slaTargetFor(t, this.scenario.clients);
+      const elapsed = slaMinutes(t, this.time, this.config);
+      const targetMin = t.responded === null ? respTgt : resTgt;
+      const remainingSlack = targetMin - elapsed;
+      const alreadyBreached = remainingSlack < 0;
+      const salvageSlack = alreadyBreached
+        ? (t.priority <= 2 ? remainingSlack : 160 + Math.max(-140, remainingSlack * 0.25))
+        : remainingSlack;
+      const prioBoost = [0, -260, -95, -20, 0][t.priority];
+      const premBoost = this.scenario.clients[t.client].plan === "Premium" ? -30 : 0;
+      const swarmBoost = swarm ? (t.priority === 1 ? -50000 : t.incident ? -15000 : 0) : 0;
+      return salvageSlack + prioBoost + premBoost + swarmBoost;
+    }
+
+    dispatch() {
+      const working = isWorking(this.time);
+      if (!working && !this.config.oncall) {
+        this.swarmActive = false;
+        return;
+      }
+
+      const prevSwarm = this.swarmActive;
+      const swarm = this.isSwarmTriggered();
+      this.swarmActive = swarm;
+      if (this.trackEvents && swarm !== prevSwarm) {
+        this.recordEvent(swarm
+          ? `Swarm Mode ON (queue ${this.queue.length}, all hands on incidents)`
+          : "Swarm Mode cleared — back to normal skills routing");
+      }
+
+      const readyTickets = this.queue
+        .filter(t => t.ready <= this.time && this.canWorkTicket(t, this.time))
+        .map(t => ({ ticket: t, score: this.ticketScore(t, swarm) }))
+        .sort((a, b) => a.score - b.score || a.ticket.created - b.ticket.created || a.ticket.id - b.ticket.id);
+
+      if (!readyTickets.length) return;
+
+      for (const { ticket: t } of readyTickets) {
+        // Allow +1 emergency WIP overflow for urgent P1 tickets to model real-world overload/burnout
+        const waitingLongP1 = t.priority === 1 && slaMinutes(t, this.time, this.config) >= 5;
+        const allowOverflow = (swarm && t.priority === 1) || (this.algorithmId !== "self" && waitingLongP1);
+        const cap = (tech) => allowOverflow ? this.config.wip + 1 : this.config.wip;
+
+        const hasOnlineExactTier = this.algorithmId === "tiered" &&
+          this.techs.some(tech => tech.online && tech.tier === t.tier);
+
+        let eligible = this.techs.filter(tech => {
+          if (!tech.online) return false;
+          if (tech.active.length >= cap(tech)) return false;
+          if (this.algorithmId === "tiered" && hasOnlineExactTier) return tech.tier === t.tier;
+          return tech.tier >= t.tier;
+        });
+        if (!eligible.length) continue;
+
+        // Prefer techs within standard WIP before using emergency overflow
+        const underWip = eligible.filter(tech => tech.active.length < this.config.wip);
+        if (underWip.length) eligible = underWip;
+
+        if (this.algorithmId === "pods") {
+          const clientPod = this.scenario.clients[t.client].pod;
+          const ownPod = eligible.filter(tech => tech.pod === clientPod);
+          if (ownPod.length) {
+            eligible = ownPod;
+          } else {
+            // Overflow to other pods ONLY when an other-pod tech is idle
+            const idleOther = eligible.filter(tech => tech.active.length === 0);
+            if (!idleOther.length) continue;
+            eligible = idleOther;
+          }
+        }
+
+        // Rank candidate techs (even during swarm, prefer skilled techs before generalists)
+        const preferSkill = ["skills", "pods", "swarm"].includes(this.algorithmId);
+        eligible.sort((a, b) => {
+          if (preferSkill) {
+            const aSk = a.skills.includes(t.category) ? 0 : 1;
+            const bSk = b.skills.includes(t.category) ? 0 : 1;
+            if (aSk !== bSk) return aSk - bSk;
+          }
+          // Prefer lowest sufficient tier (keep L2/L3 free for harder tickets), then lowest active load
+          if (a.tier !== b.tier) return a.tier - b.tier;
+          if (a.active.length !== b.active.length) return a.active.length - b.active.length;
+          return a.id - b.id;
+        });
+
+        const tech = eligible[0];
+        const qIdx = this.queue.indexOf(t);
+        if (qIdx >= 0) this.queue.splice(qIdx, 1);
+
+        t.tech = tech.id;
+        t.assignedAt = this.time;
+        if (t.responded === null) t.responded = this.time;
+        tech.active.push(t);
+        tech.switches.push(this.time);
+      }
+    }
+
+    step() {
+      if (this.done) return;
+
+      // Apply scheduled technician OOO / restore events
+      while (this.serviceIdx < this.scenario.serviceEvents.length && this.scenario.serviceEvents[this.serviceIdx].time <= this.time) {
+        const ev = this.scenario.serviceEvents[this.serviceIdx++];
+        this.setTechOnline(ev.techId, ev.online);
+      }
+
+      // Log incident surge starts for live narration
+      if (this.trackEvents) {
+        for (const inc of this.scenario.incidents) {
+          if (!this.seenIncidents.has(inc.key) && this.time >= inc.time) {
+            this.seenIncidents.add(inc.key);
+            this.recordEvent(`Surge started: ${INCIDENT_LABELS[inc.type] || inc.type} (+${inc.size} tickets)`);
+          }
+        }
+      }
+
+      // Inject ticket arrivals
+      while (this.arrivalIdx < this.scenario.arrivals.length && this.scenario.arrivals[this.arrivalIdx].created <= this.time) {
+        this.addTicket(this.scenario.arrivals[this.arrivalIdx++], false);
+      }
+
+      // Inject reopened tickets
+      if (this.pendingReopens.length) {
+        const ready = [];
+        const stillPending = [];
+        for (const t of this.pendingReopens) {
+          if (t.created <= this.time) ready.push(t);
+          else stillPending.push(t);
+        }
+        this.pendingReopens = stillPending;
+        ready.forEach(t => this.addTicket(t, true));
+      }
+
+      // Tiered escalation: escalate tickets waiting >= 45 business minutes at the entry tier
+      const entryTier = this.scenario.presentTiers[0];
+      const maxTeamTier = this.scenario.presentTiers[this.scenario.presentTiers.length - 1];
+      if (this.algorithmId === "tiered" && maxTeamTier > entryTier) {
+        for (const t of this.queue) {
+          if (!t.escalated && t.tier === entryTier && businessMinutes(t.created, this.time) >= 45) {
+            t.tier = this.nextTierAbove(t.tier);
+            t.escalated = true;
+            t.ready = handoffReady(t, this.time, this.config);
+            this.escalations++;
+          }
+        }
+      }
+
+      this.dispatch();
+
+      const working = isWorking(this.time);
+      for (const tech of this.techs) {
+        tech.switches = tech.switches.filter(ts => ts > this.time - 60);
+        const workable = tech.active.filter(t => this.canWorkTicket(t, this.time));
+        const isAvailNow = (working && tech.online) || (this.config.oncall && workable.length > 0);
+        if (isAvailNow) {
+          tech.available++;
+          tech.concurrentSum += workable.length;
+          if (workable.length > 0) tech.busy++;
+          if (workable.length > this.config.wip || tech.switches.length > 3) {
+            tech.burnoutMins++;
+          }
+        }
+
+        if (!workable.length) continue;
+        const baseSplit = 1 / (workable.length * (1 + (this.config.penalty / 100) * (workable.length - 1)));
+
+        for (const t of [...workable]) {
+          // Skill match gives 1.0x speed; unfamiliar category incurs 28% slowdown.
+          // Client Pods earn +8% familiarity on their own pod; Swarm mode uses a shared incident runbook (+18%).
+          let effMult = tech.skills.includes(t.category) ? 1.0 : 0.72;
+          if (this.algorithmId === "pods" && this.scenario.clients[t.client].pod === tech.pod) {
+            effMult *= 1.08;
+          }
+          if (this.algorithmId === "swarm" && this.swarmActive && t.incident) {
+            effMult = Math.max(effMult, 1.0) * 1.18;
+          }
+          t.remaining -= baseSplit * effMult;
+
+          // Mid-work escalation check
+          const needsTierEsc = this.algorithmId === "tiered" && t.tier < t.requiredTier && t.remaining <= t.effort * 0.80;
+          const randomEsc = !t.escalated && t.escalate && t.remaining <= t.effort * 0.60;
+          if ((needsTierEsc || randomEsc) && t.remaining > 0 && t.tier < maxTeamTier) {
+            const nextTier = this.nextTierAbove(t.tier);
+            t.tier = Math.max(nextTier, t.requiredTier);
+            t.escalated = true;
+            t.ready = handoffReady(t, this.time + 1, this.config);
+            t.tech = null;
+            const idx = tech.active.indexOf(t);
+            if (idx >= 0) tech.active.splice(idx, 1);
+            this.queue.push(t);
+            this.escalations++;
+            continue;
+          }
+
+          if (t.remaining <= 0) {
+            t.remaining = 0;
+            t.finished = this.time + 1;
+            t.tech = null;
+            const idx = tech.active.indexOf(t);
+            if (idx >= 0) tech.active.splice(idx, 1);
+            tech.resolved++;
+            this.resolved++;
+            if (t.reopen && t.cycle === 1 && t.finished + 60 < endTime(this.config)) {
+              this.pendingReopens.push({ ...t, created: t.finished + 60, reopen: false });
+            }
+          }
+        }
+      }
+
+      this.time += FIXED_DT;
+      if (this.trackEvents && !this.loggedFirstBreach) {
+        const firstBreached = this.tickets.find(t => hasBreached(t, this.time, this.config, this.scenario.clients));
+        if (firstBreached) {
+          this.loggedFirstBreach = true;
+          this.recordEvent(`First SLA breach: #${firstBreached.id} (P${firstBreached.priority} ${CATEGORIES[firstBreached.category].short})`);
+        }
+      }
+      if (this.time % SAMPLE_INTERVAL === 0 || this.time >= endTime(this.config)) {
+        this.samples.push({ time: this.time, resolved: this.resolved, backlog: this.queue.length });
+      }
+      if (this.time >= endTime(this.config)) {
+        this.done = true;
+        this.recordEvent(`Shift ended: ${this.resolved} resolved, ${this.queue.length} queued`);
+      }
+    }
+
+    summary() {
+      const cfg = this.config;
+      const clients = this.scenario.clients;
+      const responses = this.tickets.filter(t => t.responded !== null).map(t => slaMinutes(t, t.responded, cfg));
+      const resolutions = this.tickets.filter(t => t.finished !== null).map(t => slaMinutes(t, t.finished, cfg));
+      const breachedFlags = this.tickets.map(t => hasBreached(t, this.time, cfg, clients));
+      const breachCount = breachedFlags.filter(Boolean).length;
+      const breachPct = this.tickets.length ? (100 * breachCount) / this.tickets.length : null;
+
+      const byPriority = [1, 2, 3, 4].map(p => {
+        const group = this.tickets.filter(t => t.priority === p);
+        if (!group.length) return null;
+        return (100 * group.filter(t => hasBreached(t, this.time, cfg, clients)).length) / group.length;
+      });
+
+      const p1p2Group = this.tickets.filter(t => t.priority <= 2);
+      const p1p2BreachPct = p1p2Group.length
+        ? (100 * p1p2Group.filter(t => hasBreached(t, this.time, cfg, clients)).length) / p1p2Group.length
+        : 0;
+
+      const allFrust = this.tickets.map(t => ticketFrustration(t, this.time, cfg, clients));
+      const avgFrustration = mean(allFrust);
+      const highFrustPct = allFrust.length ? (100 * allFrust.filter(f => f >= HIGH_FRUSTRATION).length) / allFrust.length : 0;
+
+      const totalAvail = this.techs.reduce((s, t) => s + t.available, 0);
+      const totalBusy = this.techs.reduce((s, t) => s + t.busy, 0);
+      const totalConc = this.techs.reduce((s, t) => s + t.concurrentSum, 0);
+      const totalBurnout = this.techs.reduce((s, t) => s + t.burnoutMins, 0);
+
+      // Composite score (lower is better): heavily protects P1/P2 SLAs alongside overall breach % and frustration
+      const p1Penalty = (byPriority[0] ?? 0) * 0.70 + (byPriority[1] ?? 0) * 0.30;
+      const compositeScore = (breachPct ?? 0) * 0.50 + p1Penalty + (avgFrustration ?? 0) * 0.40;
+
+      return {
+        totalTickets: this.tickets.length,
+        resolved: this.resolved,
+        backlog: this.queue.length,
+        breachCount,
+        breachPct,
+        p1p2BreachPct,
+        byPriority,
+        avgWait: mean(responses),
+        p95Wait: percentile(responses, 0.95),
+        avgResolution: mean(resolutions),
+        p95Resolution: percentile(resolutions, 0.95),
+        avgFrustration,
+        highFrustPct,
+        utilisation: totalAvail ? (100 * totalBusy) / totalAvail : 0,
+        avgConcurrent: totalAvail ? totalConc / totalAvail : 0,
+        burnoutPct: totalAvail ? (100 * totalBurnout) / totalAvail : 0,
+        perTechDay: this.resolved / Math.max(1, this.techs.length) / Math.max(1, cfg.days),
+        escalations: this.escalations,
+        reopens: this.reopens,
+        compositeScore,
+        samples: this.samples
+      };
+    }
+  }
+
+  // =========================================================================
+  // 6. HEADLESS BENCHMARK SUITE & RANKING
+  // =========================================================================
+  function sortBenchmarkResults(results, rankMode) {
+    const copy = [...results];
+    copy.sort((a, b) => {
+      if (rankMode === "breach") {
+        return (a.breachPct ?? 0) - (b.breachPct ?? 0) || b.resolved - a.resolved || (a.avgFrustration ?? 0) - (b.avgFrustration ?? 0);
+      }
+      if (rankMode === "p1p2") {
+        return a.p1p2BreachPct - b.p1p2BreachPct || (a.breachPct ?? 0) - (b.breachPct ?? 0) || (a.avgFrustration ?? 0) - (b.avgFrustration ?? 0);
+      }
+      if (rankMode === "frustration") {
+        return (a.avgFrustration ?? 0) - (b.avgFrustration ?? 0) || (a.breachPct ?? 0) - (b.breachPct ?? 0) || b.resolved - a.resolved;
+      }
+      if (rankMode === "resolved") {
+        return b.resolved - a.resolved || (a.breachPct ?? 0) - (b.breachPct ?? 0) || (a.avgFrustration ?? 0) - (b.avgFrustration ?? 0);
+      }
+      // Default: "balanced"
+      return a.compositeScore - b.compositeScore || (a.breachPct ?? 0) - (b.breachPct ?? 0) || b.resolved - a.resolved;
+    });
+    return copy;
+  }
+
+  function runBenchmarkSuite(cfg, manualIncidents = [], techServiceEvents = [], csvModel = null, rankMode = "balanced") {
+    const scenario = generateScenario(cfg, manualIncidents, techServiceEvents, csvModel);
+    const raw = ALGORITHMS.map(meta => {
+      const sim = new HelpdeskSimulation(cfg, scenario, meta.id);
+      while (!sim.done) sim.step();
+      return { meta, ...sim.summary() };
+    });
+    return { scenario, results: sortBenchmarkResults(raw, rankMode), rawResults: raw };
+  }
+
+  // =========================================================================
+  // 7. CANVAS & CHART RENDERING (Theme-driven, Zero Hardcoded Colors)
+  // =========================================================================
+  const $ = (id) => document.getElementById(id);
+
+  function getThemeColors() {
+    const s = getComputedStyle(document.documentElement);
+    const get = (name) => s.getPropertyValue(name).trim() || "#888888";
+    return {
+      bg: get("--cp-bg"),
+      bgElevated: get("--cp-bg-elevated"),
+      surface: get("--cp-surface"),
+      surfaceSoft: get("--cp-surface-soft"),
+      border: get("--cp-border"),
+      borderStrong: get("--cp-border-strong"),
+      text: get("--cp-text"),
+      textMuted: get("--cp-text-muted"),
+      textSoft: get("--cp-text-soft"),
+      accent: get("--cp-accent"),
+      accentSoft: get("--cp-accent-soft"),
+      accentFg: get("--cp-accent-fg"),
+      success: get("--cp-success"),
+      danger: get("--cp-danger"),
+      warning: get("--cp-warning"),
+      link: get("--cp-link")
+    };
+  }
+
+  function sizeCanvas(canvas, width, height) {
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    canvas.style.aspectRatio = `${width} / ${height}`;
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    return ctx;
+  }
+
+  function roundRectPath(ctx, x, y, w, h, r) {
+    const rad = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + rad, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rad);
+    ctx.arcTo(x + w, y + h, x, y + h, rad);
+    ctx.arcTo(x, y + h, x, y, rad);
+    ctx.arcTo(x, y, x + w, y, rad);
+    ctx.closePath();
+  }
+
+  let cardHitboxes = [];
+  let animationStarts = new Map();
+  let hoveredCardKey = null;
+  let keyboardCardIdx = -1;
+  const lineChartHover = { resolved: null, backlog: null };
+
+  function drawDesk() {
+    if (!liveSim) return;
+    const c = getThemeColors();
+    const compact = liveSim.techs.length > 10;
+    const rowH = compact ? 48 : 60;
+    const headerH = 44;
+    const W = 960;
+    const H = Math.max(320, headerH + liveSim.techs.length * rowH + 16);
+    const ctx = sizeCanvas($("desk-canvas"), W, H);
+
+    cardHitboxes = [];
+
+    // Background
+    ctx.fillStyle = c.bgElevated;
+    ctx.fillRect(0, 0, W, H);
+
+    // Column headers
+    const backlogW = 248;
+    const lanesX = backlogW + 14;
+    const lanesW = W - lanesX - 10;
+
+    ctx.fillStyle = c.surface;
+    ctx.fillRect(0, 0, W, headerH - 4);
+    ctx.strokeStyle = c.border;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, headerH - 4);
+    ctx.lineTo(W, headerH - 4);
+    ctx.stroke();
+
+    ctx.font = "700 12px 'Segoe UI', sans-serif";
+    ctx.fillStyle = c.text;
+    ctx.textAlign = "left";
+    ctx.fillText(`1. BACKLOG (${liveSim.queue.length}) →`, 14, 25);
+
+    // Visual backlog severity meter bar
+    const meterW = 68;
+    const meterFill = clamp(liveSim.queue.length / 40, 0, 1);
+    ctx.fillStyle = c.surfaceSoft;
+    roundRectPath(ctx, backlogW - meterW - 6, 15, meterW, 10, 4);
+    ctx.fill();
+    ctx.fillStyle = liveSim.queue.length >= 20 ? c.danger : liveSim.queue.length >= 10 ? c.warning : c.success;
+    if (meterFill > 0) {
+      roundRectPath(ctx, backlogW - meterW - 6, 15, Math.max(6, meterW * meterFill), 10, 4);
+      ctx.fill();
+    }
+
+    ctx.fillStyle = c.text;
+    ctx.fillText(`2. TECHNICIAN LANES (${liveSim.techs.length})`, lanesX + 4, 25);
+    ctx.font = "600 10.5px 'Segoe UI', sans-serif";
+    ctx.fillStyle = c.textMuted;
+    ctx.fillText("· Blue bar = work progress", lanesX + 168, 25);
+
+    // Business hours / Swarm status on right of header
+    ctx.textAlign = "right";
+    ctx.font = "700 11px Consolas, monospace";
+    const working = isWorking(liveSim.time);
+    const hdrStatus = liveSim.swarmActive
+      ? "SWARM ACTIVE · ALL HANDS"
+      : working
+        ? `${formatClock(liveSim.time)} · OPEN`
+        : config.oncall
+          ? `${formatClock(liveSim.time)} · P1 ON-CALL`
+          : `${formatClock(liveSim.time)} · AFTER HOURS`;
+    ctx.fillStyle = liveSim.swarmActive ? c.accent : working ? c.success : c.warning;
+    ctx.fillText(hdrStatus, W - 14, 25);
+    ctx.textAlign = "left";
+
+    // Backlog container
+    ctx.fillStyle = c.surface;
+    roundRectPath(ctx, 10, headerH + 4, backlogW - 10, H - headerH - 14, 8);
+    ctx.fill();
+    ctx.strokeStyle = c.border;
+    ctx.stroke();
+
+    const drawCard = (t, x, y, w, h, isLane) => {
+      const [respTgt, resTgt] = slaTargetFor(t, liveSim.scenario.clients);
+      const elapsed = slaMinutes(t, liveSim.time, config);
+      const tgt = t.responded === null ? respTgt : resTgt;
+      const slaRatio = elapsed / Math.max(1, tgt);
+      const breached = hasBreached(t, liveSim.time, config, liveSim.scenario.clients);
+      const slaColor = breached ? c.danger : slaRatio >= 0.75 ? c.warning : c.success;
+      const inHandoff = t.tech === null && t.ready > liveSim.time;
+      const client = liveSim.scenario.clients[t.client];
+      const cardKey = `${t.id}:${t.cycle}`;
+      const isFocused = hoveredCardKey === cardKey;
+
+      // Card body
+      ctx.fillStyle = isFocused ? c.surfaceSoft : c.surface;
+      roundRectPath(ctx, x, y, w, h, 6);
+      ctx.fill();
+      ctx.strokeStyle = isFocused ? c.accent : (inHandoff ? c.link : slaColor);
+      ctx.lineWidth = isFocused ? 2.4 : (breached || t.priority === 1 ? 2 : 1.5);
+      ctx.stroke();
+
+      // Left SLA colour strip
+      ctx.fillStyle = inHandoff ? c.link : slaColor;
+      roundRectPath(ctx, x, y, 4, h, 2);
+      ctx.fill();
+
+      // Priority pill
+      const pillW = 22;
+      ctx.fillStyle = t.priority === 1 ? c.danger : t.priority === 2 ? c.warning : c.surfaceSoft;
+      roundRectPath(ctx, x + 7, y + 4, pillW, 13, 3);
+      ctx.fill();
+      ctx.font = "700 9px Consolas, monospace";
+      ctx.fillStyle = t.priority <= 2 ? c.accentFg : c.text;
+      ctx.textAlign = "center";
+      ctx.fillText(`P${t.priority}`, x + 7 + pillW / 2, y + 13.5);
+      ctx.textAlign = "left";
+
+      // Ticket ID + Category tag
+      ctx.fillStyle = c.text;
+      ctx.font = "700 10px 'Segoe UI', sans-serif";
+      const premStar = client.plan === "Premium" ? "★" : "";
+      const catShort = CATEGORIES[t.category].short;
+      const label = isLane ? `#${t.id} ${catShort} C${t.client + 1}${premStar}` : `#${t.id} ${catShort}${premStar}`;
+      ctx.fillText(label, x + 33, y + 13.5, w - 46);
+
+      // Incident dot / handoff marker
+      if (t.incident) {
+        ctx.fillStyle = c.accent;
+        ctx.beginPath();
+        ctx.arc(x + w - 8, y + 10, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Second row: SLA clock & work progress
+      ctx.font = "600 9.5px Consolas, monospace";
+      ctx.fillStyle = breached ? c.danger : c.textMuted;
+      const clockLabel = inHandoff
+        ? `Handoff → L${t.tier}`
+        : t.responded === null
+          ? `Wait ${Math.floor(elapsed)}/${tgt}m`
+          : `SLA ${Math.floor(elapsed)}/${tgt}m`;
+      ctx.fillText(clockLabel, x + 8, y + (h > 36 ? 28 : 25), w - 16);
+
+      if (isLane && h >= 36) {
+        // Work progress bar inside lane card
+        const doneFrac = clamp(1 - t.remaining / Math.max(1, t.effort), 0, 1);
+        const barX = x + 8, barY = y + h - 7, barW = w - 16;
+        ctx.fillStyle = c.surfaceSoft;
+        roundRectPath(ctx, barX, barY, barW, 3.5, 2);
+        ctx.fill();
+        ctx.fillStyle = c.link;
+        if (doneFrac > 0) {
+          roundRectPath(ctx, barX, barY, Math.max(3, barW * doneFrac), 3.5, 2);
+          ctx.fill();
+        }
+      } else {
+        // SLA progress bar at bottom of backlog card
+        const barX = x + 8, barY = y + h - 5, barW = w - 16;
+        ctx.fillStyle = c.surfaceSoft;
+        ctx.fillRect(barX, barY, barW, 2.5);
+        ctx.fillStyle = slaColor;
+        ctx.fillRect(barX, barY, barW * clamp(slaRatio, 0, 1), 2.5);
+      }
+
+      cardHitboxes.push({ x, y, w, h, ticket: t, key: cardKey });
+    };
+
+    // Draw backlog cards (2 columns inside backlog pane)
+    const bCardW = 108, bCardH = 33, bGap = 5;
+    const maxRows = Math.max(1, Math.floor((H - headerH - 36) / (bCardH + bGap)));
+    const maxVisibleBacklog = maxRows * 2;
+    liveSim.queue.slice(0, maxVisibleBacklog).forEach((t, idx) => {
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+      const bx = 16 + col * (bCardW + 6);
+      const by = headerH + 12 + row * (bCardH + bGap);
+      drawCard(t, bx, by, bCardW, bCardH, false);
+    });
+    if (liveSim.queue.length > maxVisibleBacklog) {
+      ctx.fillStyle = c.accent;
+      ctx.font = "700 11px Consolas, monospace";
+      ctx.fillText(`+${liveSim.queue.length - maxVisibleBacklog} more queued`, 18, H - 15);
+    } else if (liveSim.queue.length === 0) {
+      ctx.fillStyle = c.textMuted;
+      ctx.font = "600 12px 'Segoe UI', sans-serif";
+      ctx.fillText("Queue clear", 84, headerH + 54);
+    }
+
+    // Draw technician lanes
+    const nowPerf = performance.now();
+    const labelW = 148;
+    const slotAreaX = lanesX + labelW;
+    const slotAreaW = lanesW - labelW - 10;
+
+    liveSim.techs.forEach((tech, idx) => {
+      const y = headerH + 4 + idx * rowH;
+      const laneH = rowH - 6;
+      const overloaded = tech.active.length > config.wip || tech.switches.length > 3;
+
+      ctx.fillStyle = c.surface;
+      roundRectPath(ctx, lanesX, y, lanesW, laneH, 8);
+      ctx.fill();
+      ctx.strokeStyle = !tech.online ? c.danger : overloaded ? c.accent : c.border;
+      ctx.lineWidth = !tech.online || overloaded ? 1.5 : 1;
+      ctx.stroke();
+
+      // Tech label & tier badge
+      ctx.fillStyle = tech.online ? c.text : c.textMuted;
+      ctx.font = "700 12px 'Segoe UI', sans-serif";
+      ctx.fillText(`${tech.name}`, lanesX + 10, y + (compact ? 17 : 21), 84);
+
+      // Tier pill
+      ctx.fillStyle = tech.tier === 3 ? c.accentSoft : c.surfaceSoft;
+      roundRectPath(ctx, lanesX + 96, y + (compact ? 6 : 9), 26, 15, 4);
+      ctx.fill();
+      ctx.strokeStyle = c.borderStrong;
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+      ctx.fillStyle = tech.tier === 3 ? c.accent : c.text;
+      ctx.font = "700 9.5px Consolas, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText(`L${tech.tier}`, lanesX + 109, y + (compact ? 16.5 : 19.5));
+      ctx.textAlign = "left";
+
+      // Load / OOO / Pod subtitle
+      const utilPct = tech.available ? Math.round((100 * tech.busy) / tech.available) : 0;
+      ctx.font = "600 10px Consolas, monospace";
+      ctx.fillStyle = !tech.online ? c.danger : overloaded ? c.accent : c.textMuted;
+      const subText = !tech.online
+        ? (tech.active.length ? `OOO (drain ${tech.active.length})` : "OOO · offline")
+        : liveSim.algorithmId === "pods"
+          ? `Pod ${tech.pod + 1} · ${tech.active.length}/${config.wip} · ${utilPct}%`
+          : `${tech.active.length}/${config.wip} WIP · ${utilPct}%`;
+      ctx.fillText(subText, lanesX + 10, y + (compact ? 33 : 39), labelW - 16);
+
+      // Subtle vertical divider between label and cards
+      ctx.strokeStyle = c.border;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(slotAreaX - 6, y + 6);
+      ctx.lineTo(slotAreaX - 6, y + laneH - 6);
+      ctx.stroke();
+
+      // Active ticket cards with smooth ease-out entry clipped to lane slot area
+      const maxSlots = Math.max(config.wip, tech.active.length);
+      const slotGap = 8;
+      const cardW = Math.min(156, Math.floor((slotAreaW - (maxSlots - 1) * slotGap) / maxSlots));
+      const cardH = laneH - 12;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(slotAreaX - 2, y + 2, slotAreaW + 6, laneH - 4);
+      ctx.clip();
+      tech.active.forEach((t, j) => {
+        const destX = slotAreaX + j * (cardW + slotGap);
+        const key = `${t.id}:${t.cycle}:${t.assignedAt}`;
+        if (!animationStarts.has(key)) animationStarts.set(key, nowPerf);
+        const rawT = (paused || liveSim.done) ? 1 : clamp((nowPerf - animationStarts.get(key)) / 260, 0, 1);
+        const eased = 1 - Math.pow(1 - rawT, 3);
+        const startX = Math.max(slotAreaX - 24, destX - 48);
+        const curX = startX + (destX - startX) * eased;
+        ctx.globalAlpha = 0.35 + 0.65 * eased;
+        drawCard(t, curX, y + 6, cardW, cardH, true);
+      });
+      ctx.restore();
+    });
+  }
+
+  function populateLegend(keyEl, results, c) {
+    if (!keyEl) return;
+    keyEl.replaceChildren(...results.map(r => {
+      const li = document.createElement("li");
+      const sw = document.createElement("span");
+      sw.className = "chart-swatch";
+      sw.style.setProperty("--swatch-color", getComputedStyle(document.documentElement).getPropertyValue(r.meta.colorVar).trim());
+      li.append(sw, document.createTextNode(r.meta.short));
+      return li;
+    }));
+  }
+
+  function drawMultiLineChart(canvas, keyEl, results, field) {
+    const W = 440, H = 190;
+    const ctx = sizeCanvas(canvas, W, H);
+    const c = getThemeColors();
+    const pad = { top: 14, right: 14, bottom: 26, left: 40 };
+    const pw = W - pad.left - pad.right;
+    const ph = H - pad.top - pad.bottom;
+
+    ctx.fillStyle = c.surface;
+    ctx.fillRect(0, 0, W, H);
+
+    const maxX = Math.max(1, ...results.flatMap(r => r.samples.map(p => p.time)));
+    const maxY = Math.max(5, Math.ceil(Math.max(...results.flatMap(r => r.samples.map(p => p[field]))) * 1.12));
+
+    // Gridlines
+    ctx.strokeStyle = c.border;
+    ctx.lineWidth = 0.75;
+    ctx.font = "600 9.5px Consolas, monospace";
+    ctx.fillStyle = c.textMuted;
+    ctx.textAlign = "right";
+    for (let i = 0; i <= 3; i++) {
+      const frac = i / 3;
+      const y = pad.top + ph * (1 - frac);
+      ctx.beginPath();
+      ctx.moveTo(pad.left, y);
+      ctx.lineTo(W - pad.right, y);
+      ctx.stroke();
+      ctx.fillText(String(Math.round(maxY * frac)), pad.left - 5, y + 3);
+    }
+
+    // X-axis ticks
+    ctx.textAlign = "left";
+    ctx.fillText(formatClock(0), pad.left, H - 7);
+    ctx.textAlign = "center";
+    ctx.fillText(formatClock(maxX * 0.5), pad.left + pw * 0.5, H - 7);
+    ctx.textAlign = "right";
+    ctx.fillText(formatClock(maxX), W - pad.right, H - 7);
+
+    // Incident surge markers
+    if (lastBenchmark && lastBenchmark.scenario.incidents.length) {
+      ctx.save();
+      ctx.strokeStyle = c.accent;
+      ctx.globalAlpha = 0.45;
+      ctx.setLineDash([3, 3]);
+      ctx.lineWidth = 1.2;
+      for (const inc of lastBenchmark.scenario.incidents) {
+        const x = pad.left + (inc.time / maxX) * pw;
+        ctx.beginPath();
+        ctx.moveTo(x, pad.top);
+        ctx.lineTo(x, pad.top + ph);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Draw series worst-to-best so rank #1 is always on top
+    const styles = getComputedStyle(document.documentElement);
+    for (let i = results.length - 1; i >= 0; i--) {
+      const r = results[i];
+      ctx.strokeStyle = styles.getPropertyValue(r.meta.colorVar).trim() || c.text;
+      ctx.lineWidth = i === 0 ? 2.6 : 1.4;
+      ctx.beginPath();
+      r.samples.forEach((pt, idx) => {
+        const x = pad.left + (pt.time / maxX) * pw;
+        const y = pad.top + ph * (1 - pt[field] / maxY);
+        if (idx === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+    }
+
+    // Optional hover crosshair & data points
+    const hoverSampleIdx = lineChartHover[field];
+    if (hoverSampleIdx !== null && results.length && results[0].samples[hoverSampleIdx]) {
+      const sampleTime = results[0].samples[hoverSampleIdx].time;
+      const hx = pad.left + (sampleTime / maxX) * pw;
+      ctx.save();
+      ctx.strokeStyle = c.textSoft;
+      ctx.setLineDash([2, 2]);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(hx, pad.top);
+      ctx.lineTo(hx, pad.top + ph);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      for (const r of results) {
+        const pt = r.samples[hoverSampleIdx];
+        if (!pt) continue;
+        const hy = pad.top + ph * (1 - pt[field] / maxY);
+        ctx.fillStyle = styles.getPropertyValue(r.meta.colorVar).trim() || c.text;
+        ctx.beginPath();
+        ctx.arc(hx, hy, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    populateLegend(keyEl, results, c);
+  }
+
+  function wireLineChartHover(canvasId, tooltipId, keyId, field) {
+    const canvas = $(canvasId);
+    const tip = $(tooltipId);
+    const padLeft = 40, padRight = 14, W = 440;
+    const pw = W - padLeft - padRight;
+
+    const clearHover = () => {
+      if (lineChartHover[field] !== null) {
+        lineChartHover[field] = null;
+        tip.dataset.visible = "false";
+        if (lastBenchmark) drawMultiLineChart(canvas, $(keyId), lastBenchmark.results, field);
+      }
+    };
+
+    canvas.addEventListener("mousemove", e => {
+      if (!lastBenchmark || !lastBenchmark.results.length) return;
+      const results = lastBenchmark.results;
+      const samples = results[0].samples;
+      if (!samples || !samples.length) return;
+
+      const rect = canvas.getBoundingClientRect();
+      const lx = ((e.clientX - rect.left) / rect.width) * W;
+      if (lx < padLeft - 6 || lx > W - padRight + 6) { clearHover(); return; }
+
+      const maxX = Math.max(1, samples[samples.length - 1].time);
+      const targetTime = clamp(((lx - padLeft) / pw) * maxX, 0, maxX);
+      let bestIdx = 0, bestDiff = Infinity;
+      for (let i = 0; i < samples.length; i++) {
+        const d = Math.abs(samples[i].time - targetTime);
+        if (d < bestDiff) { bestDiff = d; bestIdx = i; }
+      }
+
+      if (lineChartHover[field] !== bestIdx) {
+        lineChartHover[field] = bestIdx;
+        drawMultiLineChart(canvas, $(keyId), results, field);
+      }
+
+      const styles = getComputedStyle(document.documentElement);
+      const tVal = samples[bestIdx].time;
+      const rankedAtT = results
+        .map(r => ({ meta: r.meta, val: r.samples[bestIdx] ? r.samples[bestIdx][field] : 0 }))
+        .sort((a, b) => field === "resolved" ? b.val - a.val : a.val - b.val);
+
+      tip.replaceChildren();
+      const hdr = document.createElement("strong");
+      hdr.textContent = `${formatClock(tVal)} · ${field === "resolved" ? "Resolved" : "Backlog"}`;
+      tip.append(hdr);
+      for (const item of rankedAtT) {
+        const row = document.createElement("div");
+        row.className = "ct-row";
+        const name = document.createElement("span");
+        name.className = "ct-name";
+        const sw = document.createElement("span");
+        sw.className = "algo-swatch";
+        sw.style.setProperty("--swatch-color", styles.getPropertyValue(item.meta.colorVar).trim());
+        name.append(sw, document.createTextNode(item.meta.short));
+        const val = document.createElement("span");
+        val.className = "ct-val";
+        val.textContent = String(item.val);
+        row.append(name, val);
+        tip.append(row);
+      }
+      tip.dataset.visible = "true";
+      const wrap = canvas.parentElement;
+      const tipW = tip.offsetWidth || 160;
+      const relX = e.clientX - rect.left;
+      const placeLeft = relX > rect.width * 0.56 ? Math.max(6, relX - tipW - 12) : Math.min(rect.width - tipW - 6, relX + 12);
+      tip.style.left = `${Math.max(4, placeLeft)}px`;
+      tip.style.top = "8px";
+    });
+    canvas.addEventListener("mouseleave", clearHover);
+  }
+
+  function drawWaitBarChart(canvas, results) {
+    const W = 440, H = 215;
+    const ctx = sizeCanvas(canvas, W, H);
+    const c = getThemeColors();
+    const styles = getComputedStyle(document.documentElement);
+    const pad = { top: 10, right: 64, bottom: 20, left: 88 };
+    const pw = W - pad.left - pad.right;
+    const ph = H - pad.top - pad.bottom;
+
+    ctx.fillStyle = c.surface;
+    ctx.fillRect(0, 0, W, H);
+
+    const maxWait = Math.max(10, ...results.map(r => r.p95Wait ?? 0));
+    const rowH = ph / results.length;
+
+    results.forEach((r, idx) => {
+      const y = pad.top + idx * rowH;
+      const barY = y + rowH * 0.18;
+      const barH = Math.max(8, rowH * 0.60);
+
+      ctx.font = "600 10.5px 'Segoe UI', sans-serif";
+      ctx.fillStyle = idx === 0 ? c.accent : c.text;
+      ctx.textAlign = "right";
+      ctx.fillText(r.meta.short, pad.left - 8, y + rowH * 0.62);
+
+      if (r.p95Wait === null) {
+        ctx.textAlign = "left";
+        ctx.fillStyle = c.textMuted;
+        ctx.fillText("—", pad.left + 4, y + rowH * 0.62);
+        return;
+      }
+
+      const p95W = (r.p95Wait / maxWait) * pw;
+      ctx.fillStyle = c.surfaceSoft;
+      ctx.strokeStyle = c.borderStrong;
+      ctx.lineWidth = 1;
+      ctx.fillRect(pad.left, barY, p95W, barH);
+      ctx.strokeRect(pad.left, barY, p95W, barH);
+
+      const avgW = ((r.avgWait ?? 0) / maxWait) * pw;
+      ctx.fillStyle = styles.getPropertyValue(r.meta.colorVar).trim() || c.link;
+      ctx.fillRect(pad.left, barY, avgW, barH);
+
+      ctx.font = "600 9.5px Consolas, monospace";
+      ctx.fillStyle = c.textMuted;
+      ctx.textAlign = "left";
+      ctx.fillText(`${Math.round(r.avgWait)}/${Math.round(r.p95Wait)}m`, pad.left + p95W + 5, y + rowH * 0.62);
+    });
+
+    ctx.font = "600 9.5px Consolas, monospace";
+    ctx.fillStyle = c.textMuted;
+    ctx.textAlign = "left";
+    ctx.fillText("0m", pad.left, H - 5);
+    ctx.textAlign = "right";
+    ctx.fillText(`${Math.round(maxWait)}m`, pad.left + pw, H - 5);
+  }
+
+  function drawSlaChart(canvas, keyEl, results) {
+    const W = 440, H = 215;
+    const ctx = sizeCanvas(canvas, W, H);
+    const c = getThemeColors();
+    const styles = getComputedStyle(document.documentElement);
+    const pad = { top: 14, right: 14, bottom: 26, left: 40 };
+    const pw = W - pad.left - pad.right;
+    const ph = H - pad.top - pad.bottom;
+
+    ctx.fillStyle = c.surface;
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.font = "600 9.5px Consolas, monospace";
+    ctx.fillStyle = c.textMuted;
+    ctx.strokeStyle = c.border;
+    ctx.lineWidth = 0.75;
+    ctx.textAlign = "right";
+    [0, 25, 50, 75, 100].forEach(v => {
+      const y = pad.top + ph * (1 - v / 100);
+      ctx.beginPath();
+      ctx.moveTo(pad.left, y);
+      ctx.lineTo(W - pad.right, y);
+      ctx.stroke();
+      ctx.fillText(`${v}%`, pad.left - 5, y + 3);
+    });
+
+    const groupW = pw / 4;
+    const barGap = 2;
+    const barW = Math.max(6, Math.floor((groupW - 18 - (results.length - 1) * barGap) / results.length));
+
+    results.forEach((r, sIdx) => {
+      const fill = styles.getPropertyValue(r.meta.colorVar).trim() || c.accent;
+      r.byPriority.forEach((val, pIdx) => {
+        if (val === null) return;
+        const groupStart = pad.left + pIdx * groupW + 9;
+        const x = groupStart + sIdx * (barW + barGap);
+        const h = (val / 100) * ph;
+        ctx.fillStyle = fill;
+        ctx.fillRect(x, pad.top + ph - h, barW, Math.max(val > 0 ? 2 : 0, h));
+      });
+    });
+
+    ctx.textAlign = "center";
+    ctx.font = "700 11px 'Segoe UI', sans-serif";
+    ctx.fillStyle = c.text;
+    for (let p = 0; p < 4; p++) {
+      ctx.fillText(`P${p + 1}`, pad.left + (p + 0.5) * groupW, H - 8);
+    }
+
+    populateLegend(keyEl, results, c);
+  }
+
+  // =========================================================================
+  // 8. LIVE STATE, UI RENDERING & INTERACTIVITY
+  // =========================================================================
+  let config = null;
+  let liveSim = null;
+  let lastBenchmark = null;
+  let manualIncidents = [];
+  let techServiceEvents = [];
+  let techServiceSeq = 0;
+  let activeTicketFilter = "all";
+  let activePresetKey = "small";
+  let paused = false;
+  let accumulator = 0;
+  let lastFrame = null;
+  let lastDomRender = 0;
+  let techControlRows = [];
+
+  function renderBenchmark(bench) {
+    lastBenchmark = bench;
+    const results = bench.results;
+    const winner = results[0];
+    const fifo = results.find(r => r.meta.id === "fifo") || results[results.length - 1];
+    const empty = bench.scenario.arrivals.length === 0;
+    const rankMode = $("rank-mode").value;
+
+    $("watch-winner").disabled = empty;
+
+    if (empty) {
+      $("winner").textContent = "No tickets to compare";
+      $("reason").textContent = "Increase the arrival rate or schedule an incident to compare strategies.";
+      $("v-breach").textContent = "—";
+      $("v-resolved").textContent = "0";
+      $("v-resp").textContent = "—";
+      $("v-frust").textContent = "—";
+      $("v-gain").textContent = "—";
+    } else {
+      $("winner").textContent = winner.meta.name;
+      const breachDiff = (fifo.breachPct ?? 0) - (winner.breachPct ?? 0);
+      const frustDiff = (fifo.avgFrustration ?? 0) - (winner.avgFrustration ?? 0);
+      const rankLabel = $("rank-mode").selectedOptions[0].textContent;
+      $("reason").textContent =
+        `${winner.meta.desc}. Achieved ${fmt(winner.breachPct)}% SLA breaches, ${fmt(winner.avgFrustration)}/100 frustration, and ${winner.resolved} resolved (ranked by ${rankLabel}).`;
+      $("v-breach").textContent = `${fmt(winner.breachPct)}%`;
+      $("v-resolved").textContent = String(winner.resolved);
+      $("v-resp").textContent = `${fmtMin(winner.avgWait)} / ${fmtMin(winner.p95Wait)}`;
+      $("v-frust").textContent = `${fmt(winner.avgFrustration)} / 100`;
+      const p1p2Diff = (fifo.p1p2BreachPct ?? 0) - (winner.p1p2BreachPct ?? 0);
+      const resDiff = winner.resolved - fifo.resolved;
+      if (winner.meta.id === "fifo") {
+        $("v-gain").textContent = "Baseline";
+      } else if (rankMode === "resolved") {
+        $("v-gain").textContent = `${resDiff >= 0 ? "+" : ""}${resDiff} resolved`;
+      } else if (rankMode === "p1p2") {
+        $("v-gain").textContent = `${p1p2Diff >= 0 ? "-" : "+"}${Math.abs(p1p2Diff).toFixed(1)}pp P1/P2`;
+      } else if (rankMode === "frustration") {
+        $("v-gain").textContent = `${frustDiff >= 0 ? "-" : "+"}${Math.abs(frustDiff).toFixed(1)} frust`;
+      } else if (breachDiff >= 0) {
+        $("v-gain").textContent = `-${breachDiff.toFixed(1)}pp breach`;
+      } else if (p1p2Diff > 0) {
+        $("v-gain").textContent = `-${p1p2Diff.toFixed(1)}pp P1/P2`;
+      } else {
+        $("v-gain").textContent = `${frustDiff >= 0 ? "-" : "+"}${Math.abs(frustDiff).toFixed(1)} frust`;
+      }
+      $("v-gain").title = `vs FIFO: breach ${breachDiff >= 0 ? "-" : "+"}${Math.abs(breachDiff).toFixed(1)}pp, P1/P2 ${p1p2Diff >= 0 ? "-" : "+"}${Math.abs(p1p2Diff).toFixed(1)}pp, frustration ${frustDiff >= 0 ? "-" : "+"}${Math.abs(frustDiff).toFixed(1)} pts`;
+    }
+
+    // Plain-English takeaways comparing the strategies on this exact scenario
+    const takeawaysList = $("takeaways-list");
+    if (takeawaysList) {
+      takeawaysList.replaceChildren();
+      if (empty) {
+        const li = document.createElement("li");
+        li.textContent = "Add tickets or an incident surge below to see how the 7 dispatch strategies compare.";
+        takeawaysList.append(li);
+      } else {
+        const bullets = [];
+        const breachSaved = (fifo.breachPct ?? 0) - (winner.breachPct ?? 0);
+        const frustSaved = (fifo.avgFrustration ?? 0) - (winner.avgFrustration ?? 0);
+        if (winner.meta.id !== "fifo") {
+          bullets.push(
+            `Why ${winner.meta.name} won: compared with plain first-in-first-out (FIFO), it changed SLA breaches by ${breachSaved >= 0 ? `-${breachSaved.toFixed(1)}` : `+${Math.abs(breachSaved).toFixed(1)}`} percentage points (${fmt(winner.breachPct)}% vs ${fmt(fifo.breachPct)}%) and kept client frustration ${frustSaved >= 0 ? `${frustSaved.toFixed(1)} points lower` : `${Math.abs(frustSaved).toFixed(1)} points higher`}.`
+          );
+        } else {
+          bullets.push(`FIFO Baseline led on this light or uniform workload (${fmt(fifo.breachPct)}% breaches, ${fifo.resolved} resolved).`);
+        }
+
+        const selfRow = results.find(r => r.meta.id === "self");
+        if (selfRow && selfRow.meta.id !== winner.meta.id) {
+          const selfP1 = selfRow.byPriority[0];
+          const winP1 = winner.byPriority[0];
+          if (selfRow.resolved > winner.resolved) {
+            bullets.push(
+              `The cherry-picking trade-off: Self-Service Board closed the most tickets (${selfRow.resolved} vs ${winner.resolved}) by grabbing quick low-priority jobs, but let ${selfP1 !== null ? `${Math.round(selfP1)}% of critical P1s` : `${fmt(selfRow.p1p2BreachPct)}% of P1/P2s`} breach SLA${winP1 !== null ? ` (vs ${Math.round(winP1)}% for ${winner.meta.short})` : ""}.`
+            );
+          } else {
+            bullets.push(
+              `Priority protection: ${winner.meta.name} held P1/P2 breaches to ${fmt(winner.p1p2BreachPct)}% while FIFO missed ${fmt(fifo.p1p2BreachPct)}% of urgent P1/P2 tickets.`
+            );
+          }
+        }
+
+        const utilMsg = winner.utilisation >= 92
+          ? `Team capacity is stretched (${winner.utilisation.toFixed(0)}% busy, ${winner.burnoutPct.toFixed(1)}% burnout time, ${winner.backlog} still queued at shift end). Try adding a technician or switching presets below to test headroom.`
+          : `Team stayed comfortable at ${winner.utilisation.toFixed(0)}% utilisation (${winner.burnoutPct.toFixed(1)}% burnout time) with ${winner.backlog} ticket${winner.backlog === 1 ? "" : "s"} remaining in backlog.`;
+        bullets.push(`Workload check: ${utilMsg}`);
+
+        for (const text of bullets) {
+          const li = document.createElement("li");
+          li.textContent = text;
+          takeawaysList.append(li);
+        }
+      }
+    }
+
+    const styles = getComputedStyle(document.documentElement);
+    const liveAlgoId = $("algorithm").value;
+
+    const rows = results.map((r, i) => {
+      const tr = document.createElement("tr");
+      if (i === 0 && !empty) tr.classList.add("winner-row");
+      if (r.meta.id === liveAlgoId) tr.classList.add("active-row");
+
+      const slaMetPct = r.breachPct === null ? 0 : Math.max(0, 100 - r.breachPct);
+      const swatchColor = styles.getPropertyValue(r.meta.colorVar).trim();
+
+      const tdRank = document.createElement("td");
+      const badge = document.createElement("span");
+      badge.className = `rank-badge${i === 0 ? " rank-1" : ""}`;
+      badge.textContent = `#${i + 1}`;
+      tdRank.append(badge);
+
+      const tdName = document.createElement("td");
+      tdName.className = "algo-name-cell";
+      const strong = document.createElement("strong");
+      const sw = document.createElement("span");
+      sw.className = "algo-swatch";
+      sw.style.setProperty("--swatch-color", swatchColor);
+      strong.append(sw, document.createTextNode(r.meta.name));
+      const desc = document.createElement("span");
+      desc.textContent = r.meta.desc;
+      tdName.append(strong, desc);
+
+      const tdResolved = document.createElement("td");
+      tdResolved.className = "num";
+      tdResolved.textContent = String(r.resolved);
+
+      const tdBar = document.createElement("td");
+      tdBar.className = "bar-cell";
+      const barTxt = document.createElement("div");
+      barTxt.className = "num";
+      barTxt.style.textAlign = "left";
+      barTxt.textContent = r.breachPct === null ? "—" : `${slaMetPct.toFixed(0)}%`;
+      const track = document.createElement("div");
+      track.className = "bar-track";
+      const fill = document.createElement("div");
+      fill.className = "bar-fill";
+      fill.style.width = `${slaMetPct}%`;
+      track.append(fill);
+      tdBar.append(barTxt, track);
+
+      const numCells = [
+        String(r.backlog),
+        r.breachPct === null ? "—" : `${r.breachPct.toFixed(1)}%`,
+        r.byPriority.map(v => v === null ? "—" : `${Math.round(v)}%`).join(" / "),
+        `${fmtMin(r.avgWait)} / ${fmtMin(r.p95Wait)}`,
+        `${fmtMin(r.avgResolution)} / ${fmtMin(r.p95Resolution)}`,
+        r.avgFrustration === null ? "—" : `${r.avgFrustration.toFixed(1)} (${Math.round(r.highFrustPct)}%)`,
+        `${r.utilisation.toFixed(0)}% / ${r.burnoutPct.toFixed(1)}%`,
+        r.perTechDay.toFixed(1),
+        `${r.escalations} / ${r.reopens}`
+      ].map(text => {
+        const td = document.createElement("td");
+        td.className = "num";
+        td.textContent = text;
+        return td;
+      });
+
+      const tdWatch = document.createElement("td");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "subtle";
+      btn.textContent = r.meta.id === liveAlgoId ? "Watching" : "Watch";
+      btn.disabled = r.meta.id === liveAlgoId;
+      btn.addEventListener("click", () => {
+        $("algorithm").value = r.meta.id;
+        paused = false;
+        $("pause").textContent = "Pause";
+        restartLive();
+        renderBenchmark(lastBenchmark);
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      });
+      tdWatch.append(btn);
+
+      tr.append(tdRank, tdName, tdResolved, tdBar, ...numCells, tdWatch);
+      return tr;
+    });
+
+    $("ranking").replaceChildren(...rows);
+
+    drawMultiLineChart($("resolved-chart"), $("chart-key"), results, "resolved");
+    drawMultiLineChart($("backlog-chart"), $("backlog-chart-key"), results, "backlog");
+    drawWaitBarChart($("wait-chart"), results);
+    drawSlaChart($("sla-chart"), $("sla-chart-key"), results);
+  }
+
+  function buildTechControls() {
+    techControlRows = liveSim.techs.map(tech => {
+      const card = document.createElement("div");
+      card.className = "tech-pill";
+
+      const head = document.createElement("div");
+      head.className = "tech-pill-head";
+      const title = document.createElement("span");
+      title.className = "tech-pill-title";
+      const badge = document.createElement("span");
+      badge.className = "burnout-badge";
+      badge.style.display = "none";
+      head.append(title, badge);
+
+      const meta = document.createElement("div");
+      meta.className = "tech-pill-meta";
+
+      const skills = document.createElement("div");
+      skills.className = "tech-pill-skills";
+      skills.textContent = `Skills: ${tech.skills.map(i => CATEGORIES[i].short).join(", ")}`;
+
+      const foot = document.createElement("div");
+      foot.className = "tech-pill-actions";
+      const stateTxt = document.createElement("span");
+      stateTxt.className = "small";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "subtle";
+      btn.addEventListener("click", () => {
+        if (!liveSim || liveSim.done) return;
+        const nextOnline = !tech.online;
+        liveSim.setTechOnline(tech.id, nextOnline);
+        // Collapse duplicate same-minute toggles for the same tech and preserve sequence order
+        techServiceEvents = techServiceEvents.filter(ev => !(ev.techId === tech.id && ev.time === liveSim.time));
+        techServiceEvents.push({ time: liveSim.time, techId: tech.id, online: nextOnline, seq: ++techServiceSeq });
+        $("roster-summary").textContent =
+          `${tech.name} marked ${nextOnline ? "available" : "OOO (draining)"} at ${formatClock(liveSim.time)} (${techServiceEvents.length} OOO event${techServiceEvents.length === 1 ? "" : "s"} synced to benchmark).`;
+        rerunBenchmark();
+        renderLive();
+      });
+      foot.append(stateTxt, btn);
+
+      card.append(head, meta, skills, foot);
+      return { techId: tech.id, card, title, badge, meta, stateTxt, btn };
+    });
+    $("tech-list").replaceChildren(...techControlRows.map(r => r.card));
+  }
+
+  function renderLive() {
+    if (!liveSim) return;
+    const s = liveSim.summary();
+    const open = liveSim.tickets.filter(t => t.finished === null);
+    const working = isWorking(liveSim.time);
+
+    $("clock").textContent = formatClock(liveSim.time);
+    const hb = $("hours-badge");
+    hb.dataset.open = String(working);
+    hb.dataset.oncall = String(!working && config.oncall);
+    hb.textContent = working ? "Business hrs" : config.oncall ? "P1 On-call" : "After hours";
+
+    const algoMeta = ALGORITHMS.find(a => a.id === liveSim.algorithmId);
+    $("run-label").textContent = `${algoMeta.name} · ends ${formatClock(endTime(config))}`;
+    const ruleEl = $("strategy-rule");
+    if (ruleEl && algoMeta) {
+      ruleEl.replaceChildren();
+      const strong = document.createElement("strong");
+      strong.textContent = `${algoMeta.name}: `;
+      ruleEl.append(strong, document.createTextNode(algoMeta.rule));
+    }
+
+    // Live plain-English narrator + recent milestones
+    const narratorTag = $("narrator-tag");
+    const narratorText = $("narrator-text");
+    const eventFeed = $("event-feed");
+    if (narratorTag && narratorText) {
+      const activeTotal = liveSim.techs.reduce((sum, tech) => sum + tech.active.length, 0);
+      const p1Now = open.filter(t => t.priority === 1).length;
+      const offlineNow = liveSim.techs.filter(tech => !tech.online).length;
+      if (liveSim.done) {
+        narratorTag.textContent = "Finished";
+        narratorText.textContent = `Shift ended at ${formatClock(liveSim.time)}: ${algoMeta.name} resolved ${s.resolved} of ${s.totalTickets} tickets with ${s.breachCount} SLA breach${s.breachCount === 1 ? "" : "es"} (${fmt(s.breachPct)}%). Compare all 7 strategies in the Benchmark below.`;
+      } else if (paused) {
+        narratorTag.textContent = "Paused";
+        narratorText.textContent = `Paused at ${formatClock(liveSim.time)} — ${activeTotal} ticket${activeTotal === 1 ? "" : "s"} in progress, ${liveSim.queue.length} waiting in backlog. Hover any card to inspect its SLA clock, or press Space to resume.`;
+      } else if (liveSim.swarmActive) {
+        narratorTag.textContent = "Swarming";
+        narratorText.textContent = `Surge detected! ${liveSim.queue.length} tickets queued${p1Now ? ` (${p1Now} critical P1${p1Now === 1 ? "" : "s"})` : ""}. All available techs are swarming incident tickets with a shared runbook.`;
+      } else if (!working) {
+        narratorTag.textContent = config.oncall ? "On-Call" : "After Hours";
+        narratorText.textContent = config.oncall
+          ? `After business hours — on-call coverage is handling P1 tickets only (${p1Now} P1 open); P2–P4 SLA clocks are paused until 08:00.`
+          : `After business hours (17:30–08:00) — all SLA clocks are paused until the desk reopens tomorrow morning.`;
+      } else if (liveSim.queue.length >= 12) {
+        narratorTag.textContent = "Busy Queue";
+        narratorText.textContent = `Queue pressure building: ${liveSim.queue.length} tickets waiting while techs work ${activeTotal} active ticket${activeTotal === 1 ? "" : "s"}${offlineNow ? ` (${offlineNow} tech OOO)` : ""}. ${s.breachCount ? `${s.breachCount} SLA breach${s.breachCount === 1 ? "" : "es"} so far.` : "All SLAs still intact so far."}`;
+      } else {
+        narratorTag.textContent = "Live";
+        narratorText.textContent = `Steady flow: techs are working ${activeTotal} ticket${activeTotal === 1 ? "" : "s"} with ${liveSim.queue.length} waiting in backlog and ${s.resolved} resolved so far${p1Now ? ` (${p1Now} urgent P1 active)` : ""}.`;
+      }
+    }
+    if (eventFeed) {
+      const recent = liveSim.events.slice(-4).reverse();
+      eventFeed.replaceChildren(...recent.map(ev => {
+        const li = document.createElement("li");
+        const tm = document.createElement("time");
+        tm.textContent = formatClock(ev.time);
+        li.append(tm, document.createTextNode(ev.text));
+        return li;
+      }));
+    }
+    const pct = clamp((100 * liveSim.time) / endTime(config), 0, 100);
+    $("progress").setAttribute("aria-valuenow", String(Math.round(pct)));
+    $("progress").firstElementChild.style.width = `${pct}%`;
+
+    const st = $("status");
+    st.dataset.state = liveSim.done ? "ended" : paused ? "paused" : "running";
+    $("status-text").textContent = liveSim.done ? "Run complete" : paused ? "Paused" : "Simulation running";
+    $("swarm-pill").dataset.active = String(liveSim.swarmActive);
+
+    $("desk-heading").textContent = `${config.techs}-Tech Help Desk (${config.l1} L1 · ${config.l2} L2 · ${config.l3} L3) · ${config.clients} Clients`;
+    $("desk-subtitle").textContent = `${liveSim.scenario.arrivals.length} scheduled tickets · ${liveSim.scenario.incidents.length} incident surge(s) · hover any card to inspect`;
+
+    // Frustration card
+    const openFrust = open.map(t => ticketFrustration(t, liveSim.time, config, liveSim.scenario.clients));
+    const curFrust = mean(openFrust);
+    const lvl = frustrationLevel(curFrust);
+    $("frustration-card").dataset.level = lvl.key;
+    $("frustration").textContent = curFrust === null ? "—" : curFrust.toFixed(1);
+    $("frustration-level").textContent = lvl.label;
+    $("frustration-meter").setAttribute("aria-valuenow", String(Math.round(curFrust ?? 0)));
+    $("frustration-fill").style.width = `${curFrust ?? 0}%`;
+
+    const openHighCount = openFrust.filter(v => v >= HIGH_FRUSTRATION).length;
+    $("high-frustration").textContent = open.length
+      ? `${openHighCount} / ${open.length} (${Math.round((100 * openHighCount) / open.length)}%)`
+      : "—";
+    $("run-frustration").textContent = s.avgFrustration === null ? "—" : `${s.avgFrustration.toFixed(1)} / 100`;
+    $("run-high-frustration").textContent = s.totalTickets ? `${s.highFrustPct.toFixed(1)}%` : "—";
+
+    // Core KPIs
+    $("backlog").textContent = String(liveSim.queue.length);
+    const p1Open = open.filter(t => t.priority === 1).length;
+    $("p1").textContent = String(p1Open);
+    $("p1").className = p1Open > 0 ? "danger-text" : "";
+    $("breaches").textContent = s.breachPct === null ? "0 (—)" : `${s.breachCount} (${s.breachPct.toFixed(1)}%)`;
+    $("utilisation").textContent = `${s.utilisation.toFixed(1)}%`;
+    $("burnout").textContent = `${s.avgConcurrent.toFixed(2)} / ${s.burnoutPct.toFixed(1)}%`;
+    $("counts").textContent = `${s.resolved} / ${s.escalations} / ${s.reopens}`;
+
+    // Update technician pills
+    const elapsedDays = Math.max(0.05, businessMinutes(0, liveSim.time) / WORK_DAY);
+    for (const row of techControlRows) {
+      const tech = liveSim.techs[row.techId];
+      const util = tech.available ? Math.round((100 * tech.busy) / tech.available) : 0;
+      const avgConc = tech.available ? (tech.concurrentSum / tech.available).toFixed(2) : "0.00";
+      const burn = tech.available ? ((100 * tech.burnoutMins) / tech.available).toFixed(0) : "0";
+      const overloadedNow = tech.active.length > config.wip || tech.switches.length > 3;
+
+      row.card.dataset.service = tech.online ? "online" : (tech.active.length ? "draining" : "offline");
+      row.card.dataset.burnout = String(overloadedNow);
+      row.title.innerHTML = `${tech.name}<span class="tier-badge">L${tech.tier}</span>`;
+      if (overloadedNow) {
+        row.badge.style.display = "inline-block";
+        row.badge.textContent = tech.active.length > config.wip ? "Over WIP" : `${tech.switches.length} sw/h`;
+      } else {
+        row.badge.style.display = "none";
+      }
+      row.meta.textContent =
+        `${tech.active.length}/${config.wip} active · ${util}% util · ${avgConc} conc · ${burn}% burnout · ${tech.resolved} res (${(tech.resolved / elapsedDays).toFixed(1)}/d)`;
+      row.stateTxt.textContent = !tech.online
+        ? (tech.active.length ? "Draining current tickets" : "Out of office")
+        : liveSim.algorithmId === "pods"
+          ? `Pod ${tech.pod + 1}`
+          : "Available";
+      row.btn.textContent = tech.online ? "Set OOO" : "Restore";
+      row.btn.disabled = liveSim.done;
+    }
+
+    // Open tickets table (filtered)
+    $("open-count-badge").textContent = String(open.length);
+    let filtered = open;
+    if (activeTicketFilter === "urgent") filtered = open.filter(t => t.priority <= 2);
+    else if (activeTicketFilter === "breached") filtered = open.filter(t => hasBreached(t, liveSim.time, config, liveSim.scenario.clients));
+    else if (activeTicketFilter === "backlog") filtered = open.filter(t => t.tech === null);
+    else if (activeTicketFilter === "active") filtered = open.filter(t => t.tech !== null);
+
+    $("open-tickets").replaceChildren(...filtered.slice(0, 120).map(t => {
+      const tr = document.createElement("tr");
+      const [respTgt, resTgt] = slaTargetFor(t, liveSim.scenario.clients);
+      const elapsed = slaMinutes(t, liveSim.time, config);
+      const breached = hasBreached(t, liveSim.time, config, liveSim.scenario.clients);
+      const cl = liveSim.scenario.clients[t.client];
+      const stateLabel = t.tech === null
+        ? (t.ready > liveSim.time ? `Handoff → L${t.tier}` : `Backlog (L${t.tier})`)
+        : `${liveSim.techs[t.tech].name} (L${t.tier})`;
+      const frust = ticketFrustration(t, liveSim.time, config, liveSim.scenario.clients);
+
+      const vals = [
+        `#${t.id}${t.cycle === 2 ? " (reopen)" : ""}${t.incident ? " •" : ""}`,
+        `${cl.name}${cl.plan === "Premium" ? " ★" : ""}`,
+        CATEGORIES[t.category].name,
+        `P${t.priority}`,
+        stateLabel,
+        `${t.responded === null ? "Resp" : "Res"} ${Math.floor(elapsed)}/${t.responded === null ? respTgt : resTgt}m${breached ? " · BREACH" : ""}`,
+        frust.toFixed(0)
+      ];
+      vals.forEach((v, idx) => {
+        const td = document.createElement("td");
+        if (idx === 6) td.className = "num";
+        td.textContent = v;
+        tr.append(td);
+      });
+      return tr;
+    }));
+
+    $("active-seed").textContent = config.seed;
+    $("scenario-summary").textContent =
+      `${liveSim.scenario.arrivals.length} tickets · ${liveSim.scenario.incidents.length} surge(s)${fittedCsvModel ? ` · CSV (${fittedCsvModel.validRows} rows)` : ""}`;
+
+    drawDesk();
+  }
+
+  // Canvas hover & keyboard tooltip
+  const deskCanvas = $("desk-canvas");
+  const tooltipEl = $("ticket-tooltip");
+
+  function renderTooltipForHit(hit, anchorLeft, anchorTop) {
+    if (!hit || !liveSim) {
+      tooltipEl.dataset.visible = "false";
+      return;
+    }
+    const t = hit.ticket;
+    const cl = liveSim.scenario.clients[t.client];
+    const [respTgt, resTgt] = slaTargetFor(t, liveSim.scenario.clients);
+    const elapsed = slaMinutes(t, liveSim.time, config);
+    const breached = hasBreached(t, liveSim.time, config, liveSim.scenario.clients);
+    const frust = ticketFrustration(t, liveSim.time, config, liveSim.scenario.clients);
+
+    tooltipEl.replaceChildren();
+    const title = document.createElement("strong");
+    title.textContent = `Ticket #${t.id} · P${t.priority} ${CATEGORIES[t.category].name}`;
+    tooltipEl.append(title);
+
+    const rows = [
+      ["Client", `${cl.name} (${cl.plan})`],
+      ["Status", t.tech !== null ? `With ${liveSim.techs[t.tech].name}` : (t.ready > liveSim.time ? "Escalation handoff" : "Waiting in backlog")],
+      ["Tier / Source", `L${t.tier}${t.incident ? " · Incident" : ""}${t.cycle === 2 ? " · Reopened" : ""}`],
+      ["Effort left", `${Math.ceil(t.remaining)} / ${t.effort}m`],
+      ["SLA clock", `${Math.floor(elapsed)} / ${t.responded === null ? respTgt : resTgt}m${breached ? " (BREACHED)" : ""}`],
+      ["Frustration", `${frust.toFixed(0)} / 100`]
+    ];
+    for (const [k, v] of rows) {
+      const r = document.createElement("div");
+      r.className = "tt-row";
+      const s1 = document.createElement("span"); s1.textContent = k;
+      const s2 = document.createElement("span"); s2.textContent = v;
+      r.append(s1, s2);
+      tooltipEl.append(r);
+    }
+
+    const wrap = $("canvas-wrap");
+    const left = clamp(anchorLeft, 10, Math.max(10, wrap.scrollWidth - 260));
+    const top = clamp(anchorTop, 10, Math.max(10, wrap.scrollHeight - 165));
+    tooltipEl.style.left = `${left}px`;
+    tooltipEl.style.top = `${top}px`;
+    tooltipEl.dataset.visible = "true";
+  }
+
+  function showTooltipAt(clientX, clientY) {
+    if (!liveSim || !cardHitboxes.length) {
+      if (hoveredCardKey !== null) { hoveredCardKey = null; drawDesk(); }
+      tooltipEl.dataset.visible = "false";
+      return;
+    }
+    const rect = deskCanvas.getBoundingClientRect();
+    const scaleX = 960 / rect.width;
+    const scaleY = (deskCanvas.height / (window.devicePixelRatio || 1)) / rect.height;
+    const cx = (clientX - rect.left) * scaleX;
+    const cy = (clientY - rect.top) * scaleY;
+
+    const hit = cardHitboxes.find(b => cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h);
+    const nextKey = hit ? hit.key : null;
+    if (nextKey !== hoveredCardKey) {
+      hoveredCardKey = nextKey;
+      drawDesk();
+    }
+    if (!hit) {
+      tooltipEl.dataset.visible = "false";
+      return;
+    }
+
+    const wrap = $("canvas-wrap");
+    const wrapRect = wrap.getBoundingClientRect();
+    renderTooltipForHit(
+      hit,
+      clientX - wrapRect.left + wrap.scrollLeft + 14,
+      clientY - wrapRect.top + wrap.scrollTop + 14
+    );
+  }
+
+  deskCanvas.addEventListener("mousemove", e => showTooltipAt(e.clientX, e.clientY));
+  deskCanvas.addEventListener("mouseleave", () => {
+    hoveredCardKey = null;
+    keyboardCardIdx = -1;
+    tooltipEl.dataset.visible = "false";
+    drawDesk();
+  });
+  deskCanvas.addEventListener("keydown", e => {
+    if (!cardHitboxes.length) return;
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+      e.preventDefault();
+      keyboardCardIdx = (keyboardCardIdx + 1) % cardHitboxes.length;
+    } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+      e.preventDefault();
+      keyboardCardIdx = (keyboardCardIdx - 1 + cardHitboxes.length) % cardHitboxes.length;
+    } else if (e.key === "Escape") {
+      hoveredCardKey = null;
+      keyboardCardIdx = -1;
+      tooltipEl.dataset.visible = "false";
+      drawDesk();
+      return;
+    } else {
+      return;
+    }
+    const hit = cardHitboxes[keyboardCardIdx];
+    hoveredCardKey = hit.key;
+    drawDesk();
+    const rect = deskCanvas.getBoundingClientRect();
+    const scaleX = rect.width / 960;
+    const scaleY = rect.height / (deskCanvas.height / (window.devicePixelRatio || 1));
+    renderTooltipForHit(hit, hit.x * scaleX + hit.w * scaleX + 10, hit.y * scaleY + 6);
+  });
+  deskCanvas.addEventListener("blur", () => {
+    hoveredCardKey = null;
+    keyboardCardIdx = -1;
+    tooltipEl.dataset.visible = "false";
+    drawDesk();
+  });
+
+  // =========================================================================
+  // 9. CONTROLS, PRESETS, CSV WIRING & ANIMATION LOOP
+  // =========================================================================
+  const FIELDS = [
+    "techs", "l1", "l2", "l3", "wip", "penalty", "clients", "rate", "shape",
+    "incidents", "incidentType", "incidentSize", "incidentDuration",
+    "escalation", "reopen", "days", "speed", "seed", "oncall"
+  ];
+
+  function updateTierHelper() {
+    const t = Number($("techs").value) || 0;
+    const sum = (Number($("l1").value) || 0) + (Number($("l2").value) || 0) + (Number($("l3").value) || 0);
+    const el = $("tier-helper");
+    el.textContent = sum === t
+      ? `Tier mix sum: ${sum} / ${t} technicians (balanced).`
+      : `Tier mix sum: ${sum} / ${t} technicians — adjust L1/L2/L3 so they equal ${t}.`;
+    el.style.color = sum === t ? "var(--cp-text-muted)" : "var(--cp-danger)";
+  }
+
+  $("techs").addEventListener("input", () => {
+    const total = clamp(parseInt($("techs").value, 10) || 1, 1, 25);
+    const l3 = total >= 7 ? Math.max(1, Math.round(total * 0.12)) : 0;
+    const l2 = total >= 3 ? Math.max(1, Math.round(total * 0.28)) : 0;
+    const l1 = Math.max(0, total - l2 - l3);
+    $("l1").value = l1;
+    $("l2").value = l2;
+    $("l3").value = l3;
+    updateTierHelper();
+    highlightActivePreset(null);
+  });
+  ["l1", "l2", "l3"].forEach(id => $(id).addEventListener("input", () => {
+    updateTierHelper();
+    highlightActivePreset(null);
+  }));
+  FIELDS.filter(k => !["techs", "l1", "l2", "l3", "speed"].includes(k)).forEach(id => {
+    $(id).addEventListener("input", () => highlightActivePreset(null));
+    $(id).addEventListener("change", () => highlightActivePreset(null));
+  });
+
+  function setForm(preset) {
+    FIELDS.forEach(k => {
+      if (k === "oncall") $(k).checked = Boolean(preset[k]);
+      else $(k).value = preset[k];
+    });
+    $("manual-type").value = preset.incidentType === "mixed" ? "m365" : preset.incidentType;
+    $("manual-size").value = preset.incidentSize;
+    $("manual-duration").value = preset.incidentDuration;
+    syncSpeedPills(preset.speed);
+    updateTierHelper();
+  }
+
+  function readConfig() {
+    const form = $("settings-form");
+    if (!form.checkValidity()) {
+      form.reportValidity();
+      throw new Error("Please correct the highlighted scenario controls.");
+    }
+    const c = {};
+    FIELDS.forEach(k => {
+      const el = $(k);
+      c[k] = el.type === "checkbox" ? el.checked : (el.type === "number" || k === "speed" ? Number(el.value) : el.value);
+    });
+    c.seed = c.seed.trim();
+    if (!c.seed) throw new Error("Enter a non-blank scenario seed.");
+    if (c.l1 + c.l2 + c.l3 !== c.techs) {
+      throw new Error(`L1 (${c.l1}) + L2 (${c.l2}) + L3 (${c.l3}) must equal total technicians (${c.techs}).`);
+    }
+    return c;
+  }
+
+  function highlightActivePreset(key) {
+    activePresetKey = key;
+    document.querySelectorAll("[data-preset]").forEach(btn => {
+      btn.classList.toggle("active-preset", btn.dataset.preset === key);
+    });
+  }
+
+  function restartLive(toTime = 0) {
+    const scenario = generateScenario(config, manualIncidents, techServiceEvents, fittedCsvModel);
+    liveSim = new HelpdeskSimulation(config, scenario, $("algorithm").value, { trackEvents: true });
+    animationStarts = new Map();
+    buildTechControls();
+    while (liveSim.time < toTime && !liveSim.done) liveSim.step();
+    accumulator = 0;
+    lastFrame = null;
+    renderLive();
+  }
+
+  function rerunBenchmark() {
+    const bench = runBenchmarkSuite(config, manualIncidents, techServiceEvents, fittedCsvModel, $("rank-mode").value);
+    renderBenchmark(bench);
+  }
+
+  function applySettings({ resetManual = true } = {}) {
+    try {
+      config = readConfig();
+    } catch (err) {
+      $("error").textContent = err.message;
+      return;
+    }
+    $("error").textContent = "";
+    if (resetManual) {
+      manualIncidents = [];
+      techServiceEvents = [];
+      $("surge-status").textContent = config.incidents > 0
+        ? `${config.incidents} scheduled incident(s) active. Use this bar to trigger extra surges anytime.`
+        : "No scheduled incidents. Use this bar to trigger an on-demand incident surge.";
+      $("roster-summary").textContent = "All technicians available. Set a tech OOO to test resilience—replayed in benchmarks.";
+    }
+    paused = false;
+    $("pause").textContent = "Pause";
+    rerunBenchmark();
+    restartLive();
+  }
+
+  // Populate live strategy dropdown
+  $("algorithm").replaceChildren(...ALGORITHMS.map(a => {
+    const opt = document.createElement("option");
+    opt.value = a.id;
+    opt.textContent = a.name;
+    return opt;
+  }));
+  $("algorithm").value = "swarm";
+
+  $("algorithm").addEventListener("change", () => {
+    restartLive();
+    if (lastBenchmark) renderBenchmark(lastBenchmark);
+  });
+
+  $("rank-mode").addEventListener("change", () => {
+    if (!lastBenchmark) return;
+    lastBenchmark.results = sortBenchmarkResults(lastBenchmark.rawResults, $("rank-mode").value);
+    renderBenchmark(lastBenchmark);
+  });
+
+  $("settings-form").addEventListener("submit", e => { e.preventDefault(); applySettings(); });
+  $("random-seed").addEventListener("click", () => {
+    $("seed").value = `msp-${Math.random().toString(36).slice(2, 8)}`;
+    highlightActivePreset(null);
+    applySettings();
+  });
+
+  $("restart").addEventListener("click", () => {
+    paused = false;
+    $("pause").textContent = "Pause";
+    restartLive();
+  });
+
+  $("pause").addEventListener("click", () => {
+    paused = !paused;
+    $("pause").textContent = paused ? "Resume" : "Pause";
+    renderLive();
+  });
+
+  $("benchmark").addEventListener("click", () => {
+    rerunBenchmark();
+    $("benchmark-section").scrollIntoView({ behavior: "smooth" });
+  });
+  $("rerun").addEventListener("click", rerunBenchmark);
+
+  // Export benchmark comparison table to CSV
+  function csvCell(val) {
+    const s = String(val ?? "");
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  }
+  $("export-csv").addEventListener("click", () => {
+    if (!lastBenchmark || !lastBenchmark.results.length) return;
+    const header = [
+      "Rank", "Strategy", "Resolved", "SLA_Met_Pct", "Backlog", "Breach_Pct",
+      "P1_Breach_Pct", "P2_Breach_Pct", "P3_Breach_Pct", "P4_Breach_Pct",
+      "Avg_Response_Min", "P95_Response_Min", "Avg_Resolution_Min", "P95_Resolution_Min",
+      "Avg_Frustration", "High_Frustration_Pct", "Utilisation_Pct", "Burnout_Pct",
+      "Resolved_Per_Tech_Day", "Escalations", "Reopens"
+    ];
+    const rows = [header.join(",")];
+    lastBenchmark.results.forEach((r, i) => {
+      const slaMet = r.breachPct === null ? "" : Math.max(0, 100 - r.breachPct).toFixed(1);
+      const line = [
+        i + 1,
+        r.meta.name,
+        r.resolved,
+        slaMet,
+        r.backlog,
+        r.breachPct === null ? "" : r.breachPct.toFixed(1),
+        ...r.byPriority.map(v => v === null ? "" : v.toFixed(1)),
+        r.avgWait === null ? "" : r.avgWait.toFixed(1),
+        r.p95Wait === null ? "" : r.p95Wait.toFixed(1),
+        r.avgResolution === null ? "" : r.avgResolution.toFixed(1),
+        r.p95Resolution === null ? "" : r.p95Resolution.toFixed(1),
+        r.avgFrustration === null ? "" : r.avgFrustration.toFixed(1),
+        r.highFrustPct.toFixed(1),
+        r.utilisation.toFixed(1),
+        r.burnoutPct.toFixed(1),
+        r.perTechDay.toFixed(2),
+        r.escalations,
+        r.reopens
+      ].map(csvCell);
+      rows.push(line.join(","));
+    });
+    const blob = new Blob([rows.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `msp-helpdesk-benchmark-${config.seed.replace(/[^a-z0-9_-]+/gi, "-")}.csv`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+
+  // Shareable scenario URL helpers
+  function buildScenarioUrl() {
+    const c = readConfig();
+    const url = new URL(window.location.href);
+    const preservedTheme = url.searchParams.get("scoutTheme");
+    url.search = "";
+    if (preservedTheme) url.searchParams.set("scoutTheme", preservedTheme);
+    FIELDS.forEach(k => url.searchParams.set(k, String(c[k])));
+    url.searchParams.set("algo", $("algorithm").value);
+    url.searchParams.set("rank", $("rank-mode").value);
+    return url.toString();
+  }
+
+  function loadScenarioFromUrl() {
+    const params = new URLSearchParams(window.location.search);
+    if (!params.has("techs") && !params.has("seed")) return false;
+    const merged = { ...PRESETS.small };
+    FIELDS.forEach(k => {
+      if (!params.has(k)) return;
+      const raw = params.get(k);
+      if (k === "oncall") merged[k] = raw === "true" || raw === "1";
+      else if (typeof merged[k] === "number") {
+        const n = Number(raw);
+        if (Number.isFinite(n)) merged[k] = n;
+      } else {
+        merged[k] = raw;
+      }
+    });
+    if (merged.l1 + merged.l2 + merged.l3 !== merged.techs) {
+      merged.l3 = merged.techs >= 7 ? Math.max(1, Math.round(merged.techs * 0.12)) : 0;
+      merged.l2 = merged.techs >= 3 ? Math.max(1, Math.round(merged.techs * 0.28)) : 0;
+      merged.l1 = Math.max(0, merged.techs - merged.l2 - merged.l3);
+    }
+    setForm(merged);
+    highlightActivePreset(null);
+    const algo = params.get("algo");
+    if (algo && ALGORITHMS.some(a => a.id === algo)) $("algorithm").value = algo;
+    const rank = params.get("rank");
+    if (rank && ["balanced", "breach", "p1p2", "frustration", "resolved"].includes(rank)) $("rank-mode").value = rank;
+    return true;
+  }
+
+  $("copy-link").addEventListener("click", async () => {
+    try {
+      const shareUrl = buildScenarioUrl();
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(shareUrl);
+        $("share-status").textContent = "Scenario link copied to clipboard.";
+      } else {
+        window.history.replaceState(null, "", shareUrl);
+        $("share-status").textContent = "Scenario parameters written to address bar.";
+      }
+    } catch (err) {
+      $("share-status").textContent = err.message || "Could not build scenario link.";
+    }
+  });
+
+  // Global Space shortcut to pause/resume simulation
+  document.addEventListener("keydown", e => {
+    if (e.code !== "Space" || e.ctrlKey || e.metaKey || e.altKey) return;
+    const tag = (document.activeElement && document.activeElement.tagName) || "";
+    if (["INPUT", "SELECT", "TEXTAREA", "BUTTON", "A", "SUMMARY"].includes(tag)) return;
+    e.preventDefault();
+    if (!liveSim || liveSim.done) return;
+    paused = !paused;
+    $("pause").textContent = paused ? "Resume" : "Pause";
+    renderLive();
+  });
+
+  wireLineChartHover("resolved-chart", "resolved-tooltip", "chart-key", "resolved");
+  wireLineChartHover("backlog-chart", "backlog-tooltip", "backlog-chart-key", "backlog");
+
+  $("watch-winner").addEventListener("click", () => {
+    if (!lastBenchmark || !lastBenchmark.results.length) return;
+    $("algorithm").value = lastBenchmark.results[0].meta.id;
+    paused = false;
+    $("pause").textContent = "Pause";
+    restartLive();
+    renderBenchmark(lastBenchmark);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  });
+
+  $("trigger").addEventListener("click", () => {
+    if (!liveSim) return;
+    if (liveSim.done) {
+      $("surge-status").textContent = "The run has finished. Click Restart to trigger another incident.";
+      return;
+    }
+    const type = $("manual-type").value;
+    const size = clamp(parseInt($("manual-size").value, 10) || 30, 5, 80);
+    const duration = clamp(parseInt($("manual-duration").value, 10) || 35, 1, 240);
+    const time = liveSim.time;
+    manualIncidents.push({ time, type, size, duration, key: `manual-${manualIncidents.length}` });
+    $("surge-status").textContent =
+      `Triggered ${size}-ticket ${INCIDENT_LABELS[type]} at ${formatClock(time)} (${duration}m spread). Included in live run and benchmark.`;
+    rerunBenchmark();
+    restartLive(time);
+  });
+
+  document.querySelectorAll("[data-preset]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.preset;
+      highlightActivePreset(key);
+      setForm(PRESETS[key]);
+      $("manual-type").value = PRESETS[key].incidentType === "mixed" ? "m365" : PRESETS[key].incidentType;
+      $("manual-size").value = PRESETS[key].incidentSize;
+      $("manual-duration").value = PRESETS[key].incidentDuration;
+      applySettings();
+    });
+  });
+
+  document.querySelectorAll(".ticket-filter").forEach(btn => {
+    btn.addEventListener("click", () => {
+      activeTicketFilter = btn.dataset.filter;
+      document.querySelectorAll(".ticket-filter").forEach(b => b.setAttribute("aria-pressed", String(b === btn)));
+      renderLive();
+    });
+  });
+
+  function syncSpeedPills(val) {
+    const num = String(val);
+    document.querySelectorAll(".speed-pill").forEach(btn => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.speed === num));
+    });
+  }
+
+  $("speed").addEventListener("change", () => {
+    if (config) config.speed = Number($("speed").value);
+    syncSpeedPills($("speed").value);
+  });
+
+  document.querySelectorAll(".speed-pill").forEach(btn => {
+    btn.addEventListener("click", () => {
+      $("speed").value = btn.dataset.speed;
+      if (config) config.speed = Number(btn.dataset.speed);
+      syncSpeedPills(btn.dataset.speed);
+    });
+  });
+
+  // Theme toggle
+  function syncThemeButton() {
+    const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+    $("theme-toggle").textContent = isDark ? "Light theme" : "Dark theme";
+  }
+  $("theme-toggle").addEventListener("click", () => {
+    const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", next);
+    syncThemeButton();
+    if (lastBenchmark) renderBenchmark(lastBenchmark);
+    drawDesk();
+  });
+  syncThemeButton();
+
+  // CSV Import wiring
+  function renderCsvSummary(model) {
+    const box = $("csv-summary");
+    if (!model) {
+      box.innerHTML = '<h3>Fitted distribution summary</h3><p class="small" style="margin:0;">Load or paste a CSV to inspect fitted arrival rate, priority split, category mix, and per-category lognormal effort parameters.</p>';
+      $("csv-active-badge").dataset.active = "false";
+      return;
+    }
+    $("csv-active-badge").dataset.active = "true";
+    const prioStr = model.priorityWeights.map((w, i) => `P${i + 1} ${(w * 100).toFixed(0)}%`).join(" · ");
+    const catItems = CATEGORIES.map((c, i) => {
+      const ep = model.effortParams[i];
+      return `<li><strong>${c.name}</strong>: ${(model.categoryWeights[i] * 100).toFixed(0)}% mix · median ${ep.median}m (σ=${ep.sigma.toFixed(2)}, n=${ep.count})</li>`;
+    }).join("");
+    box.innerHTML =
+      `<h3>Fitted from ${model.validRows} rows${model.skipped ? ` (${model.skipped} skipped)` : ""}</h3>` +
+      `<p class="small" style="margin:0 0 6px;">Arrival rate: <strong>${model.fittedRate ?? config.rate} tix/hr</strong> · Priority mix: ${prioStr}</p>` +
+      `<ul>${catItems}</ul>`;
+  }
+
+  $("csv-file").addEventListener("change", e => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      $("csv-text").value = String(reader.result || "");
+      $("csv-status").textContent = `Loaded "${file.name}". Click "Fit & Apply CSV" to run the simulation with your data.`;
+    };
+    reader.readAsText(file);
+  });
+
+  $("csv-sample").addEventListener("click", () => {
+    $("csv-text").value = generateSampleCsv();
+    $("csv-status").textContent = "Loaded 126 synthetic sample ticket rows. Click 'Fit & Apply CSV' to fit distributions.";
+  });
+
+  $("csv-fit").addEventListener("click", () => {
+    try {
+      const model = fitCsvText($("csv-text").value);
+      fittedCsvModel = model;
+      if (model.fittedRate !== null) $("rate").value = model.fittedRate;
+      renderCsvSummary(model);
+      $("csv-status").textContent = `Fitted ${model.validRows} tickets and applied custom distributions to the simulation.`;
+      applySettings();
+    } catch (err) {
+      $("csv-status").textContent = `Import error: ${err.message}`;
+    }
+  });
+
+  $("csv-clear").addEventListener("click", () => {
+    fittedCsvModel = null;
+    $("csv-file").value = "";
+    $("csv-text").value = "";
+    renderCsvSummary(null);
+    $("csv-status").textContent = "Cleared custom CSV. Restored built-in synthetic MSP distributions.";
+    applySettings();
+  });
+
+  // Footer metadata
+  const yearEl = $("ciaopsYear");
+  if (yearEl) yearEl.textContent = String(new Date().getFullYear());
+  const verEl = $("footerVersion");
+  if (verEl) {
+    const d = new Date(document.lastModified);
+    const dt = Number.isNaN(d.getTime()) ? new Date() : d;
+    const pad2 = n => String(n).padStart(2, "0");
+    verEl.textContent = `Version: v${dt.getFullYear()}.${pad2(dt.getMonth() + 1)}.${pad2(dt.getDate())}.${pad2(dt.getHours())}${pad2(dt.getMinutes())} | Last updated: ${dt.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`;
+  }
+
+  window.addEventListener("resize", () => {
+    if (lastBenchmark) renderBenchmark(lastBenchmark);
+    drawDesk();
+  });
+
+  // Fixed-timestep animation loop
+  function tick(now) {
+    if (lastFrame === null) lastFrame = now;
+    const realDt = Math.min(0.2, Math.max(0, (now - lastFrame) / 1000));
+    lastFrame = now;
+
+    if (!paused && liveSim && !liveSim.done) {
+      accumulator += realDt * config.speed;
+      let guard = 0;
+      while (accumulator >= FIXED_DT && !liveSim.done && guard < 120) {
+        liveSim.step();
+        accumulator -= FIXED_DT;
+        guard++;
+      }
+      if (liveSim.done) {
+        renderLive();
+      } else if (now - lastDomRender > 160) {
+        renderLive();
+        lastDomRender = now;
+      } else {
+        drawDesk();
+      }
+    }
+    requestAnimationFrame(tick);
+  }
+
+  // Initialize (restore from URL query params if shared, else Small MSP preset)
+  if (!loadScenarioFromUrl()) {
+    highlightActivePreset("small");
+    setForm(PRESETS.small);
+  }
+  applySettings();
+  requestAnimationFrame(tick);
+
+  window.HelpdeskLab = {
+    ALGORITHMS,
+    PRESETS,
+    CATEGORIES,
+    hashSeed,
+    mulberry32,
+    fitCsvText,
+    generateScenario,
+    HelpdeskSimulation,
+    sortBenchmarkResults,
+    runBenchmarkSuite
+  };
+})();
+</script>
+</body>
+</html>
