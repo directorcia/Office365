@@ -1,0 +1,1513 @@
+<!DOCTYPE html>
+<!--
+  Checkers (English / American draughts) simulation.
+  Same shape as the other docs simulators (skyscraper-elevators, msp-helpdesk-simulation, grow-bugs):
+  one self-contained GitHub Pages page, seeded AI-versus-AI playback, CIAOPS footer.
+  The rules engine makes no network calls and does not touch a Microsoft 365 tenant.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Checkers | Draughts Simulation</title>
+  <meta name="description" content="Watch a seeded English draughts game on an 8×8 board: forced captures, multi-jump chains, kinging, and a no-progress draw, with the board redrawn every ply.">
+  <link rel="canonical" href="https://directorcia.github.io/Office365/checkers-simulation.html">
+  <script>
+    (() => {
+      const param = new URLSearchParams(window.location.search).get("scoutTheme");
+      const theme =
+        param || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.setAttribute("data-theme", theme);
+    })();
+  </script>
+  <style>
+    :root {
+      color-scheme: light;
+      --cp-bg: #f7f4ef;
+      --cp-bg-elevated: #fcfbf8;
+      --cp-surface: #ffffff;
+      --cp-surface-soft: #f5f5f5;
+      --cp-border: #dedede;
+      --cp-border-strong: #919191;
+      --cp-text: #242424;
+      --cp-text-muted: #5c5c5c;
+      --cp-text-soft: #6f6f6f;
+      --cp-accent: #b11f4b;
+      --cp-accent-hover: #9a1a41;
+      --cp-accent-soft: rgba(177, 31, 75, 0.08);
+      --cp-accent-fg: #ffffff;
+      --cp-success: #16a34a;
+      --cp-danger: #dc2626;
+      --cp-warning: #f59e0b;
+      --cp-link: #0078d4;
+      --cp-shadow: 0 18px 48px rgba(0, 0, 0, 0.12);
+      --cp-overlay: rgba(255, 255, 255, 0.8);
+      --cp-panel: rgba(255, 255, 255, 0.86);
+      --cp-panel-strong: rgba(255, 255, 255, 0.96);
+      --cp-sheen: rgba(255, 255, 255, 0.55);
+      --cp-highlight: rgba(177, 31, 75, 0.12);
+      --cp-board-light: #f4efe6;
+      --cp-board-dark: #8d5a45;
+      --cp-board-coord: #5c5c5c;
+      --cp-piece-red: #b11f4b;
+      --cp-piece-red-edge: #6e102c;
+      --cp-piece-black: #242424;
+      --cp-piece-black-edge: #111111;
+      --cp-king-on-red: #fff8f4;
+      --cp-king-on-black: #f7f4ef;
+    }
+    html[data-theme="dark"] {
+      color-scheme: dark;
+      --cp-bg: #3d3b3a;
+      --cp-bg-elevated: #343231;
+      --cp-surface: #292929;
+      --cp-surface-soft: #2e2e2e;
+      --cp-border: #474747;
+      --cp-border-strong: #5f5f5f;
+      --cp-text: #dedede;
+      --cp-text-muted: #919191;
+      --cp-text-soft: #b0b0b0;
+      --cp-accent: #fd8ea1;
+      --cp-accent-hover: #fb7b91;
+      --cp-accent-soft: rgba(253, 142, 161, 0.14);
+      --cp-accent-fg: #1a1a1a;
+      --cp-success: #4ade80;
+      --cp-danger: #f87171;
+      --cp-warning: #fbbf24;
+      --cp-link: #4da6ff;
+      --cp-shadow: 0 18px 48px rgba(0, 0, 0, 0.32);
+      --cp-overlay: rgba(41, 41, 41, 0.88);
+      --cp-panel: rgba(41, 41, 41, 0.72);
+      --cp-panel-strong: rgba(41, 41, 41, 0.96);
+      --cp-sheen: rgba(255, 255, 255, 0.04);
+      --cp-highlight: rgba(253, 142, 161, 0.12);
+      --cp-board-light: #4a4744;
+      --cp-board-dark: #2b2422;
+      --cp-board-coord: #b0b0b0;
+      --cp-piece-red: #fd8ea1;
+      --cp-piece-red-edge: #a84d62;
+      --cp-piece-black: #141414;
+      --cp-piece-black-edge: #000000;
+      --cp-king-on-red: #1a1a1a;
+      --cp-king-on-black: #f4efe6;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--cp-bg);
+      color: var(--cp-text);
+      font-family: "Segoe UI", Aptos, Calibri, -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+    button, a, input, select { font: inherit; }
+    a { color: inherit; }
+    button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible {
+      outline: 3px solid var(--cp-accent);
+      outline-offset: 2px;
+    }
+
+    .shell { max-width: 1180px; margin: auto; padding: 24px 28px 48px; }
+    .topbar { display: flex; justify-content: space-between; align-items: center; gap: 20px; flex-wrap: wrap; }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      font-weight: 700;
+      font-size: 14px;
+      letter-spacing: 0.04em;
+    }
+    .brand-mark {
+      width: 30px;
+      height: 30px;
+      display: grid;
+      place-items: center;
+      border-radius: 0.625rem;
+      background: var(--cp-accent);
+      color: var(--cp-accent-fg);
+      font-size: 15px;
+      font-weight: 800;
+    }
+    .back { color: var(--cp-text-muted); text-decoration: none; font-size: 13px; font-weight: 600; }
+    .back:hover { color: var(--cp-accent); }
+
+    .intro {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 24px;
+      padding: 36px 0 22px;
+      flex-wrap: wrap;
+    }
+    .eyebrow, .section-label {
+      text-transform: uppercase;
+      letter-spacing: 0.14em;
+      font-size: 10px;
+      font-weight: 800;
+    }
+    .eyebrow { color: var(--cp-accent); margin: 0 0 10px; }
+    .section-label { color: var(--cp-text-soft); margin: 0; }
+    h1 {
+      margin: 0;
+      font-size: clamp(36px, 5vw, 60px);
+      letter-spacing: -0.045em;
+      line-height: 1;
+      font-weight: 700;
+    }
+    .accent-dot { color: var(--cp-accent); }
+    .intro-copy {
+      color: var(--cp-text-muted);
+      font-size: 15px;
+      max-width: 540px;
+      line-height: 1.55;
+      margin: 12px 0 0;
+    }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+
+    button {
+      min-height: 40px;
+      padding: 0 16px;
+      border: 1px solid var(--cp-border);
+      border-radius: 0.625rem;
+      cursor: pointer;
+      background: var(--cp-surface);
+      color: var(--cp-text);
+      font-weight: 700;
+      font-size: 13px;
+    }
+    button:hover { border-color: var(--cp-border-strong); }
+    button.primary { background: var(--cp-accent); color: var(--cp-accent-fg); border-color: var(--cp-accent); }
+    button.primary:hover { background: var(--cp-accent-hover); border-color: var(--cp-accent-hover); }
+    button.subtle {
+      background: var(--cp-surface-soft);
+      font-weight: 600;
+      min-height: 32px;
+      padding: 0 12px;
+      font-size: 12px;
+    }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    .dashboard {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 300px;
+      gap: 16px;
+      align-items: start;
+    }
+    .card { background: var(--cp-surface); border: 1px solid var(--cp-border); border-radius: 16px; }
+    .field-card { overflow: hidden; }
+    .field-top {
+      display: flex;
+      justify-content: space-between;
+      gap: 16px;
+      align-items: center;
+      padding: 18px 22px;
+      flex-wrap: wrap;
+    }
+    .field-title { font-size: 15px; font-weight: 700; }
+    .field-subtitle { margin-top: 2px; font-size: 12px; color: var(--cp-text-muted); }
+    .status {
+      display: inline-flex;
+      gap: 8px;
+      align-items: center;
+      color: var(--cp-text-muted);
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      display: inline-block;
+      flex: none;
+      background: var(--cp-success);
+    }
+    .status[data-state="paused"] .status-dot { background: var(--cp-warning); }
+    .status[data-state="ended"] .status-dot { background: var(--cp-accent); }
+
+    .board-layout {
+      display: grid;
+      grid-template-columns: 28px minmax(0, 1fr);
+      grid-template-rows: auto auto;
+      gap: 6px 8px;
+      padding: 8px 22px 16px;
+      background: var(--cp-bg-elevated);
+      border-top: 1px solid var(--cp-border);
+      border-bottom: 1px solid var(--cp-border);
+    }
+    .ranks {
+      grid-column: 1;
+      grid-row: 1;
+      display: grid;
+      grid-template-rows: repeat(8, 1fr);
+      color: var(--cp-board-coord);
+      font: 700 11px Consolas, "Courier New", Courier, monospace;
+    }
+    .ranks span { display: grid; place-items: center; }
+    .board {
+      grid-column: 2;
+      grid-row: 1;
+      display: grid;
+      grid-template-columns: repeat(8, 1fr);
+      aspect-ratio: 1;
+      border: 1px solid var(--cp-border-strong);
+      border-radius: 12px;
+      overflow: hidden;
+      max-width: 640px;
+    }
+    .files {
+      grid-column: 2;
+      grid-row: 2;
+      display: grid;
+      grid-template-columns: repeat(8, 1fr);
+      max-width: 640px;
+      color: var(--cp-board-coord);
+      font: 700 11px Consolas, "Courier New", Courier, monospace;
+      text-align: center;
+    }
+    .square { position: relative; }
+    .square.light { background: var(--cp-board-light); }
+    .square.dark { background: var(--cp-board-dark); }
+    .square.last { box-shadow: inset 0 0 0 3px var(--cp-accent); }
+    .square.jumped { box-shadow: inset 0 0 0 3px var(--cp-warning); }
+    .square.last.jumped { box-shadow: inset 0 0 0 3px var(--cp-accent), inset 0 0 0 6px var(--cp-warning); }
+    .piece {
+      position: absolute;
+      inset: 15%;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+    }
+    .piece.red { background: var(--cp-piece-red); border: 3px solid var(--cp-piece-red-edge); }
+    .piece.black {
+      background: var(--cp-piece-black);
+      border: 3px solid var(--cp-piece-black-edge);
+      box-shadow: 0 0 0 2px var(--cp-board-light);
+    }
+    .king-mark {
+      font: 800 0.95rem Consolas, "Courier New", Courier, monospace;
+      line-height: 1;
+    }
+    .piece.red .king-mark { color: var(--cp-king-on-red); }
+    .piece.black .king-mark { color: var(--cp-king-on-black); }
+
+    .field-footer {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 14px 22px 0;
+      color: var(--cp-text-muted);
+      font-size: 12px;
+    }
+    .legend { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+    .legend-item { display: inline-flex; align-items: center; gap: 6px; }
+    .legend-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      display: inline-block;
+      background: var(--cp-piece-red);
+    }
+    .legend-dot.black { background: var(--cp-piece-black); box-shadow: 0 0 0 1px var(--cp-border-strong); }
+    .legend-dot.last { background: var(--cp-accent); }
+    .legend-dot.jumped { background: var(--cp-warning); }
+
+    .log-wrap { padding: 12px 22px 18px; }
+    .log-title { margin: 0 0 8px; font-size: 12px; font-weight: 700; color: var(--cp-text-muted); }
+    .move-log {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      max-height: 168px;
+      overflow: auto;
+      border: 1px solid var(--cp-border);
+      border-radius: 0.625rem;
+      background: var(--cp-surface-soft);
+    }
+    .move-log li {
+      display: grid;
+      grid-template-columns: 52px 64px 1fr;
+      gap: 8px;
+      padding: 6px 10px;
+      font: 12px/1.4 Consolas, "Courier New", Courier, monospace;
+      border-bottom: 1px solid var(--cp-border);
+    }
+    .move-log li:last-child { border-bottom: none; }
+    .move-log .who-black { color: var(--cp-text); }
+    .move-log .who-red { color: var(--cp-accent); }
+    .log-empty { margin: 0; }
+
+    .side-card { padding: 20px; display: flex; flex-direction: column; gap: 4px; }
+    .elapsed-number {
+      font-size: 40px;
+      font-weight: 700;
+      letter-spacing: -0.04em;
+      font-variant-numeric: tabular-nums;
+      font-family: Consolas, "Courier New", Courier, monospace;
+      margin: 6px 0 0;
+    }
+    .small { color: var(--cp-text-muted); font-size: 12px; line-height: 1.5; }
+    .verdict-card {
+      border: 1px solid var(--cp-border);
+      background: var(--cp-bg-elevated);
+      border-radius: 0.625rem;
+      padding: 12px 14px;
+      margin: 12px 0;
+    }
+    .verdict-card[data-state="win"] { border-color: var(--cp-accent); background: var(--cp-accent-soft); }
+    .verdict-card[data-state="draw"] { border-color: var(--cp-warning); }
+    .verdict-kicker {
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      font-size: 10px;
+      font-weight: 800;
+      color: var(--cp-accent);
+      margin: 0 0 4px;
+    }
+    .verdict-title { margin: 0; font-size: 20px; letter-spacing: -0.02em; }
+    .verdict-body { margin: 6px 0 0; font-size: 13px; line-height: 1.45; }
+    .stats { border-top: 1px solid var(--cp-border); margin-top: 4px; }
+    .stat {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      border-bottom: 1px solid var(--cp-border);
+      padding: 10px 0;
+      font-size: 13px;
+      color: var(--cp-text-muted);
+    }
+    .stat strong {
+      color: var(--cp-text);
+      font-size: 16px;
+      font-variant-numeric: tabular-nums;
+      font-family: Consolas, "Courier New", Courier, monospace;
+    }
+    .board-text {
+      margin: 8px 0 0;
+      padding: 10px 12px;
+      border-radius: 0.625rem;
+      background: var(--cp-surface-soft);
+      border: 1px solid var(--cp-border);
+      color: var(--cp-text);
+      font: 12px/1.35 Consolas, "Courier New", Courier, monospace;
+      overflow: auto;
+      white-space: pre;
+    }
+    .world-seed { overflow-wrap: anywhere; margin-top: 10px; }
+    .board-record-label { margin-top: 14px; }
+
+    .section-block { margin-top: 16px; padding: 22px; }
+    .section-heading { font-size: 18px; font-weight: 700; margin: 0 0 4px; }
+    .presets { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0 16px; }
+    .settings-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+    .control { display: flex; flex-direction: column; gap: 6px; color: var(--cp-text-muted); font-size: 12px; font-weight: 700; }
+    .control input, .control select {
+      min-width: 0;
+      width: 100%;
+      height: 38px;
+      padding: 0 10px;
+      border: 1px solid var(--cp-border);
+      border-radius: 0.625rem;
+      background: var(--cp-surface);
+      color: var(--cp-text);
+      font-weight: 600;
+    }
+    .settings-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
+    .settings-actions .small { margin: 0; }
+
+    .notes {
+      margin-top: 16px;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 24px;
+      padding: 22px;
+    }
+    .note-number { color: var(--cp-accent); font: 700 11px Consolas, "Courier New", Courier, monospace; }
+    .note-title { font-weight: 700; font-size: 14px; margin: 8px 0 5px; }
+    .note-copy { color: var(--cp-text-muted); font-size: 12px; line-height: 1.6; margin: 0; }
+    .bottom { color: var(--cp-text-soft); font-size: 12px; margin: 18px 0 0; }
+
+    .ciaops-footer {
+      margin-top: 16px;
+      display: grid;
+      gap: 8px;
+      border: 1px solid var(--cp-border);
+      border-radius: 16px;
+      background: var(--cp-surface);
+      padding: 14px 18px;
+    }
+    .ciaops-footer-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .ciaops-footer-title {
+      margin: 0;
+      font-size: 0.84rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--cp-text);
+    }
+    .ciaops-footer-links { display: flex; flex-wrap: wrap; gap: 6px; }
+    .ciaops-footer-link {
+      display: inline-flex;
+      align-items: center;
+      border: 1px solid var(--cp-border-strong);
+      border-radius: 999px;
+      padding: 3px 10px;
+      font-size: 0.74rem;
+      color: var(--cp-link);
+      background: var(--cp-surface);
+      text-decoration: none;
+    }
+    .ciaops-footer-link:hover { border-color: var(--cp-link); background: var(--cp-accent-soft); }
+    .ciaops-footer-copy {
+      margin: 0;
+      border-top: 1px dashed var(--cp-border);
+      padding-top: 8px;
+      font-size: 0.76rem;
+      line-height: 1.35;
+      color: var(--cp-text-soft);
+    }
+    .ciaops-footer-version { margin: 0; font-size: 0.72rem; line-height: 1.35; color: var(--cp-text-muted); }
+
+    @media (max-width: 960px) {
+      .dashboard { grid-template-columns: 1fr; }
+      .settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .notes { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 560px) {
+      .shell { padding: 16px; }
+      .settings-grid { grid-template-columns: 1fr; }
+      .board { max-width: none; }
+      .files { max-width: none; }
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true">●</span> CHECKERS LAB</a>
+      <a class="back" href="index.html">← Office365 Docs hub</a>
+    </header>
+
+    <section class="intro">
+      <div>
+        <p class="eyebrow">English draughts, played out</p>
+        <h1>Checkers<span class="accent-dot">.</span></h1>
+        <p class="intro-copy">Two seeded players contest a standard 8×8 board. Captures are mandatory, jumps chain, men crown on the far rank, and a long stretch without a capture or a new king is a draw.</p>
+      </div>
+      <div class="actions">
+        <button id="play-toggle" type="button">Pause</button>
+        <button id="step" type="button">Next ply</button>
+        <button id="run-out" type="button" class="primary">Run to result</button>
+      </div>
+    </section>
+
+    <div class="dashboard">
+      <section class="field-card card" aria-label="Checkers board">
+        <div class="field-top">
+          <div>
+            <div class="field-title">The board</div>
+            <div class="field-subtitle" id="matchup">Black positional against Red positional</div>
+          </div>
+          <div id="status" class="status" data-state="running" role="status">
+            <span class="status-dot"></span>
+            <span id="status-text">Ready</span>
+          </div>
+        </div>
+        <div class="board-layout">
+          <div class="ranks" aria-hidden="true"><span>8</span><span>7</span><span>6</span><span>5</span><span>4</span><span>3</span><span>2</span><span>1</span></div>
+          <div id="board" class="board" role="grid" aria-label="Checkers board, rank 8 at the top"></div>
+          <div class="files" aria-hidden="true"><span>a</span><span>b</span><span>c</span><span>d</span><span>e</span><span>f</span><span>g</span><span>h</span></div>
+        </div>
+        <div class="field-footer">
+          <div class="legend">
+            <span class="legend-item"><span class="legend-dot"></span> Red</span>
+            <span class="legend-item"><span class="legend-dot black"></span> Black</span>
+            <span class="legend-item"><span class="legend-dot last"></span> Last move</span>
+            <span class="legend-item"><span class="legend-dot jumped"></span> Captured square</span>
+          </div>
+          <span id="last-move">No move yet.</span>
+        </div>
+        <div class="log-wrap">
+          <p class="log-title">Moves this game</p>
+          <ol id="move-log" class="move-log"></ol>
+          <p class="small log-empty" id="log-empty">The list fills as each ply is played. Replay the same seed to see the same game.</p>
+        </div>
+      </section>
+
+      <aside class="side-card card" aria-label="Game summary">
+        <p class="section-label">Move counter</p>
+        <div class="elapsed-number" id="move-counter">0</div>
+        <p class="small" id="turn-label">Black to move</p>
+        <div class="verdict-card" id="verdict" data-state="playing">
+          <p class="verdict-kicker" id="verdict-kicker">Result</p>
+          <h2 class="verdict-title" id="verdict-title">In progress</h2>
+          <p class="verdict-body" id="verdict-body">The board is redrawn after every ply.</p>
+        </div>
+        <div class="stats">
+          <div class="stat"><span>Full moves</span><strong id="full-moves">0</strong></div>
+          <div class="stat"><span>Black pieces</span><strong id="black-count">12</strong></div>
+          <div class="stat"><span>Red pieces</span><strong id="red-count">12</strong></div>
+          <div class="stat"><span>Captures</span><strong id="capture-count">0</strong></div>
+          <div class="stat"><span>Plies since capture or king</span><strong id="quiet-count">0</strong></div>
+        </div>
+        <p class="section-label board-record-label">Board this ply</p>
+        <pre id="board-text" class="board-text" aria-label="Text board for the current ply"></pre>
+        <p class="small world-seed">Active seed: <strong id="active-seed">checkers-01</strong></p>
+      </aside>
+    </div>
+
+    <form class="card section-block" id="settings">
+      <h2 class="section-heading">Set up a match</h2>
+      <p class="small">Playback speed changes immediately. Strategy, depth, limits, and the seed apply when you replay. The same seed and settings always produce the same game. Everything runs in this page: nothing is uploaded and no Microsoft 365 tenant is contacted.</p>
+      <div class="presets" aria-label="Match presets">
+        <button type="button" class="subtle" data-preset="classic">Classic duel</button>
+        <button type="button" class="subtle" data-preset="grind">Material grind</button>
+        <button type="button" class="subtle" data-preset="chaos">Coin-flip</button>
+        <button type="button" class="subtle" data-preset="mismatch">Positional vs random</button>
+      </div>
+      <div class="settings-grid">
+        <label class="control">Black strategy
+          <select id="black-strategy">
+            <option value="positional" selected>Positional</option>
+            <option value="material">Material</option>
+            <option value="random">Random (seeded)</option>
+          </select>
+        </label>
+        <label class="control">Red strategy
+          <select id="red-strategy">
+            <option value="positional" selected>Positional</option>
+            <option value="material">Material</option>
+            <option value="random">Random (seeded)</option>
+          </select>
+        </label>
+        <label class="control">Search depth (1–4 plies)
+          <input id="depth" type="number" min="1" max="4" step="1" value="3" required>
+        </label>
+        <label class="control">First move
+          <select id="first-player">
+            <option value="black" selected>Black</option>
+            <option value="red">Red</option>
+          </select>
+        </label>
+        <label class="control">Playback speed
+          <select id="sim-speed">
+            <option value="1200">Slow / 1.2 seconds</option>
+            <option value="600" selected>Normal / 0.6 seconds</option>
+            <option value="250">Fast / 0.25 seconds</option>
+            <option value="0">Instant / no wait</option>
+          </select>
+        </label>
+        <label class="control">No-progress draw (plies, 2–200)
+          <input id="no-progress-limit" type="number" min="2" max="200" step="1" value="80" required>
+        </label>
+        <label class="control">Maximum plies (10–2000)
+          <input id="max-plies" type="number" min="10" max="2000" step="1" value="400" required>
+        </label>
+        <label class="control">Match seed
+          <input id="seed" type="text" maxlength="80" value="checkers-01" autocomplete="off" required>
+        </label>
+      </div>
+      <div class="settings-actions">
+        <button type="submit" class="primary">Replay seed</button>
+        <button id="new-seed" type="button">Random seed &amp; watch</button>
+        <p class="small">Instant speed plays the whole game at once, then shows the final board and the result summary.</p>
+      </div>
+    </form>
+
+    <section class="card notes" aria-label="How this checkers game is played">
+      <div>
+        <span class="note-number">01 / THE BOARD</span>
+        <p class="note-title">English draughts, short kings</p>
+        <p class="note-copy">An 8×8 board, pieces on the dark squares, Black at the bottom moving first toward rank 8. Men step one square diagonally forward. Kings step one square diagonally in any direction, including backward. This is not international draughts: kings do not fly the long diagonal.</p>
+      </div>
+      <div>
+        <span class="note-number">02 / CAPTURES</span>
+        <p class="note-title">Forced jumps, including chains</p>
+        <p class="note-copy">If a capture exists, it must be taken. A jump lands on the empty square immediately beyond an adjacent opponent. When the same piece can jump again, the chain continues. English rules do not force the longest capture: any legal chain may be chosen. A man that reaches the far rank by a jump becomes a king and stops, even if that king could jump onward.</p>
+      </div>
+      <div>
+        <span class="note-number">03 / HOW IT ENDS</span>
+        <p class="note-title">Win, or a quiet-board draw</p>
+        <p class="note-copy">You win when the opponent has no pieces left, or has pieces but no legal move. A capture or a new king resets the quiet-ply counter. When that counter reaches the no-progress limit, or the same position has appeared three times, the game is a draw. A ply cap stops a match that would otherwise run on.</p>
+      </div>
+    </section>
+    <p class="bottom">A rules simulation of English / American checkers. Same seed, same settings, same game.</p>
+
+    <section class="ciaops-footer" aria-label="CIAOPS footer branding">
+      <div class="ciaops-footer-head">
+        <p class="ciaops-footer-title">CIAOPS</p>
+        <nav class="ciaops-footer-links" aria-label="CIAOPS contact and training links">
+          <a class="ciaops-footer-link" href="mailto:director@ciaops.com">Contact</a>
+          <a class="ciaops-footer-link" href="https://www.ciaopspatron.com/" target="_blank" rel="noopener noreferrer">Training and Resources</a>
+          <a class="ciaops-footer-link" href="https://blog.ciaops.com/" target="_blank" rel="noopener noreferrer">Blog</a>
+          <a class="ciaops-footer-link" href="https://github.com/directorcia/Office365" target="_blank" rel="noopener noreferrer">Scripts</a>
+        </nav>
+      </div>
+      <p class="ciaops-footer-copy">Copyright © <span id="ciaopsYear"></span> CIAOPS. All rights reserved.</p>
+      <p class="ciaops-footer-version" id="footerVersion">Version: loading...</p>
+    </section>
+  </main>
+
+  <script>
+    (() => {
+      "use strict";
+      // Checkers (English / American draughts).
+      // Seeded AI-versus-AI playback, local only: no fetch, no tenant, no network.
+
+      const DEFAULTS = {
+        seed: "checkers-01",
+        blackStrategy: "positional",
+        redStrategy: "positional",
+        depth: 3,
+        noProgressLimit: 80,
+        maxPlies: 400,
+        firstPlayer: "black"
+      };
+
+      const STRATEGIES = {
+        positional: "Positional",
+        material: "Material",
+        random: "Random"
+      };
+
+      const PRESETS = {
+        classic: {
+          seed: "checkers-01", blackStrategy: "positional", redStrategy: "positional",
+          depth: 3, noProgressLimit: 80, maxPlies: 400, firstPlayer: "black", speed: "600"
+        },
+        grind: {
+          seed: "material-grind", blackStrategy: "material", redStrategy: "material",
+          depth: 3, noProgressLimit: 80, maxPlies: 400, firstPlayer: "black", speed: "250"
+        },
+        chaos: {
+          seed: "coin-flip", blackStrategy: "random", redStrategy: "random",
+          depth: 1, noProgressLimit: 60, maxPlies: 240, firstPlayer: "black", speed: "250"
+        },
+        mismatch: {
+          seed: "tutor-vs-chance", blackStrategy: "positional", redStrategy: "random",
+          depth: 3, noProgressLimit: 80, maxPlies: 400, firstPlayer: "black", speed: "600"
+        }
+      };
+
+      const KING_DIRS = [[-1, -1], [-1, 1], [1, -1], [1, 1]];
+      const MAN_DIRS = {
+        black: [[-1, -1], [-1, 1]],
+        red: [[1, -1], [1, 1]]
+      };
+
+      function clamp(value, min, max) {
+        return Math.max(min, Math.min(max, value));
+      }
+
+      function hashSeed(str) {
+        let h = 2166136261 >>> 0;
+        const text = String(str || "seed");
+        for (let i = 0; i < text.length; i++) {
+          h ^= text.charCodeAt(i);
+          h = Math.imul(h, 16777619);
+        }
+        return h >>> 0;
+      }
+
+      function createRng(seedStr) {
+        let a = hashSeed(seedStr) || 1;
+        return () => {
+          a |= 0;
+          a = (a + 0x6D2B79F5) | 0;
+          let t = Math.imul(a ^ (a >>> 15), 1 | a);
+          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+
+      function normalize(options) {
+        const cfg = { ...DEFAULTS, ...(options || {}) };
+        delete cfg.board;
+        cfg.seed = String(cfg.seed || DEFAULTS.seed).trim() || DEFAULTS.seed;
+        cfg.depth = clamp(Number(cfg.depth) || DEFAULTS.depth, 1, 4);
+        cfg.noProgressLimit = clamp(Number(cfg.noProgressLimit) || DEFAULTS.noProgressLimit, 2, 500);
+        cfg.maxPlies = clamp(Number(cfg.maxPlies) || DEFAULTS.maxPlies, 2, 5000);
+        if (!STRATEGIES[cfg.blackStrategy]) cfg.blackStrategy = DEFAULTS.blackStrategy;
+        if (!STRATEGIES[cfg.redStrategy]) cfg.redStrategy = DEFAULTS.redStrategy;
+        if (cfg.firstPlayer !== "black" && cfg.firstPlayer !== "red") cfg.firstPlayer = "black";
+        return cfg;
+      }
+
+      function opponent(side) {
+        return side === "black" ? "red" : "black";
+      }
+
+      function sideName(side) {
+        return side === "black" ? "Black" : "Red";
+      }
+
+      function pieceSide(piece) {
+        if (piece === "b" || piece === "B") return "black";
+        if (piece === "r" || piece === "R") return "red";
+        return null;
+      }
+
+      function isKing(piece) {
+        return piece === "B" || piece === "R";
+      }
+
+      function kingChar(side) {
+        return side === "black" ? "B" : "R";
+      }
+
+      function promoRank(side) {
+        return side === "black" ? 0 : 7;
+      }
+
+      function inBounds(r, c) {
+        return r >= 0 && r < 8 && c >= 0 && c < 8;
+      }
+
+      function squareName(r, c) {
+        return "abcdefgh"[c] + String(8 - r);
+      }
+
+      function parseSquare(label) {
+        const file = label.charCodeAt(0) - 97;
+        const rank = Number(label[1]);
+        return { r: 8 - rank, c: file };
+      }
+
+      function cloneBoard(board) {
+        return board.map((row) => row.slice());
+      }
+
+      function emptyBoard() {
+        return Array.from({ length: 8 }, () => Array(8).fill(null));
+      }
+
+      function initialBoard() {
+        const board = emptyBoard();
+        for (let r = 0; r < 8; r++) {
+          for (let c = 0; c < 8; c++) {
+            if ((r + c) % 2 !== 1) continue;
+            if (r <= 2) board[r][c] = "r";
+            else if (r >= 5) board[r][c] = "b";
+          }
+        }
+        return board;
+      }
+
+      function parseBoard(rows) {
+        if (!Array.isArray(rows) || rows.length !== 8) throw new Error("A board needs 8 ranks.");
+        return rows.map((line, r) => {
+          const text = String(line);
+          if (text.length !== 8) throw new Error("Rank " + (8 - r) + " must be 8 squares.");
+          return [...text].map((ch) => (ch === "." ? null : ch));
+        });
+      }
+
+      function boardToStrings(board) {
+        return board.map((row) => row.map((cell) => cell || ".").join(""));
+      }
+
+      function formatBoard(board) {
+        const lines = [];
+        for (let r = 0; r < 8; r++) {
+          lines.push(`${8 - r}  ${board[r].map((cell) => cell || ".").join(" ")}`);
+        }
+        lines.push("   a b c d e f g h");
+        return lines.join("\n");
+      }
+
+      function countSide(board, side) {
+        let men = 0;
+        let kings = 0;
+        for (let r = 0; r < 8; r++) {
+          for (let c = 0; c < 8; c++) {
+            if (pieceSide(board[r][c]) !== side) continue;
+            if (isKing(board[r][c])) kings += 1;
+            else men += 1;
+          }
+        }
+        return { men, kings, total: men + kings };
+      }
+
+      function positionKey(game) {
+        return game.turn + "|" + boardToStrings(game.board).join("/");
+      }
+
+      function remember(game) {
+        const key = positionKey(game);
+        game.repetition[key] = (game.repetition[key] || 0) + 1;
+      }
+
+      function captureSequences(board, r, c, piece) {
+        const side = pieceSide(piece);
+        const dirs = isKing(piece) ? KING_DIRS : MAN_DIRS[side];
+        const sequences = [];
+        for (let i = 0; i < dirs.length; i++) {
+          const dr = dirs[i][0];
+          const dc = dirs[i][1];
+          const mr = r + dr;
+          const mc = c + dc;
+          const lr = r + 2 * dr;
+          const lc = c + 2 * dc;
+          if (!inBounds(lr, lc)) continue;
+          const mid = board[mr][mc];
+          if (!mid || pieceSide(mid) !== opponent(side)) continue;
+          if (board[lr][lc]) continue;
+          const promoted = !isKing(piece) && lr === promoRank(side);
+          const nextBoard = cloneBoard(board);
+          nextBoard[r][c] = null;
+          nextBoard[mr][mc] = null;
+          nextBoard[lr][lc] = promoted ? kingChar(side) : piece;
+          const step = { r: lr, c: lc };
+          const cap = { r: mr, c: mc };
+          if (promoted) {
+            sequences.push({ landings: [step], captures: [cap], promote: true });
+            continue;
+          }
+          const further = captureSequences(nextBoard, lr, lc, nextBoard[lr][lc]);
+          if (further.length === 0) {
+            sequences.push({ landings: [step], captures: [cap], promote: false });
+          } else {
+            for (let k = 0; k < further.length; k++) {
+              sequences.push({
+                landings: [step, ...further[k].landings],
+                captures: [cap, ...further[k].captures],
+                promote: further[k].promote
+              });
+            }
+          }
+        }
+        return sequences;
+      }
+
+      function toMove(r, c, seq) {
+        const last = seq.landings[seq.landings.length - 1];
+        let notation = squareName(r, c);
+        for (let i = 0; i < seq.landings.length; i++) {
+          notation += "x" + squareName(seq.landings[i].r, seq.landings[i].c);
+        }
+        return {
+          from: { r, c },
+          to: { r: last.r, c: last.c },
+          path: [{ r, c }, ...seq.landings],
+          captures: seq.captures,
+          promote: seq.promote,
+          notation
+        };
+      }
+
+      function legalMoves(game) {
+        if (!game || game.result) return [];
+        const side = game.turn;
+        const captures = [];
+        for (let r = 0; r < 8; r++) {
+          for (let c = 0; c < 8; c++) {
+            const piece = game.board[r][c];
+            if (!piece || pieceSide(piece) !== side) continue;
+            const sequences = captureSequences(game.board, r, c, piece);
+            for (let i = 0; i < sequences.length; i++) captures.push(toMove(r, c, sequences[i]));
+          }
+        }
+        if (captures.length > 0) return captures;
+        const quiets = [];
+        for (let r = 0; r < 8; r++) {
+          for (let c = 0; c < 8; c++) {
+            const piece = game.board[r][c];
+            if (!piece || pieceSide(piece) !== side) continue;
+            const dirs = isKing(piece) ? KING_DIRS : MAN_DIRS[side];
+            for (let i = 0; i < dirs.length; i++) {
+              const nr = r + dirs[i][0];
+              const nc = c + dirs[i][1];
+              if (!inBounds(nr, nc) || game.board[nr][nc]) continue;
+              quiets.push({
+                from: { r, c },
+                to: { r: nr, c: nc },
+                path: [{ r, c }, { r: nr, c: nc }],
+                captures: [],
+                promote: !isKing(piece) && nr === promoRank(side),
+                notation: squareName(r, c) + "-" + squareName(nr, nc)
+              });
+            }
+          }
+        }
+        return quiets;
+      }
+
+      function detectResult(game) {
+        // A side that cannot move has already lost. The no-progress limit
+        // only draws a game that could otherwise continue.
+        if (countSide(game.board, game.turn).total === 0) {
+          return { type: "win", winner: opponent(game.turn), reason: "no-pieces" };
+        }
+        if (legalMoves(game).length === 0) {
+          return { type: "win", winner: opponent(game.turn), reason: "no-moves" };
+        }
+        if (game.noProgress >= game.noProgressLimit) {
+          return { type: "draw", winner: null, reason: "no-progress" };
+        }
+        if ((game.repetition[positionKey(game)] || 0) >= 3) {
+          return { type: "draw", winner: null, reason: "repetition" };
+        }
+        if (game.ply >= game.maxPlies) {
+          return { type: "draw", winner: null, reason: "max-plies" };
+        }
+        return null;
+      }
+
+      function cloneGame(game) {
+        return {
+          board: cloneBoard(game.board),
+          turn: game.turn,
+          ply: game.ply,
+          noProgress: game.noProgress,
+          noProgressLimit: game.noProgressLimit,
+          maxPlies: game.maxPlies,
+          repetition: { ...game.repetition },
+          captures: { ...game.captures },
+          kingsMade: { ...game.kingsMade },
+          lastMove: game.lastMove,
+          result: null
+        };
+      }
+
+      function createGame(options) {
+        const cfg = normalize(options);
+        const board = options && options.board ? parseBoard(options.board) : initialBoard();
+        const turn = options && (options.turn === "black" || options.turn === "red")
+          ? options.turn
+          : cfg.firstPlayer;
+        const game = {
+          board,
+          turn,
+          ply: 0,
+          noProgress: options && Number.isFinite(options.noProgress) ? options.noProgress : 0,
+          noProgressLimit: cfg.noProgressLimit,
+          maxPlies: cfg.maxPlies,
+          repetition: {},
+          captures: { black: 0, red: 0 },
+          kingsMade: { black: 0, red: 0 },
+          lastMove: null,
+          result: null
+        };
+        remember(game);
+        game.result = detectResult(game);
+        return game;
+      }
+
+      function applyMove(game, move) {
+        if (!move) throw new Error("No move to apply.");
+        const next = cloneGame(game);
+        const piece = next.board[move.from.r][move.from.c];
+        if (!piece || pieceSide(piece) !== game.turn) throw new Error("That piece cannot move on this turn.");
+        const side = pieceSide(piece);
+        next.board[move.from.r][move.from.c] = null;
+        for (let i = 0; i < move.captures.length; i++) {
+          next.board[move.captures[i].r][move.captures[i].c] = null;
+        }
+        const promotedNow = !isKing(piece) && move.to.r === promoRank(side);
+        next.board[move.to.r][move.to.c] = promotedNow ? kingChar(side) : piece;
+        next.ply = game.ply + 1;
+        next.noProgress = move.captures.length > 0 || promotedNow ? 0 : game.noProgress + 1;
+        next.captures[side] = game.captures[side] + move.captures.length;
+        if (promotedNow) next.kingsMade[side] = game.kingsMade[side] + 1;
+        next.lastMove = move;
+        next.turn = opponent(side);
+        remember(next);
+        next.result = detectResult(next);
+        return next;
+      }
+
+      function evaluate(game, strategy) {
+        let score = 0;
+        for (let r = 0; r < 8; r++) {
+          for (let c = 0; c < 8; c++) {
+            const piece = game.board[r][c];
+            const side = pieceSide(piece);
+            if (!side) continue;
+            let value = isKing(piece) ? 250 : 100;
+            if (strategy === "positional") {
+              const fileCenter = Math.min(Math.abs(c - 3), Math.abs(c - 4));
+              value += (3 - fileCenter) * 3;
+              if (!isKing(piece)) {
+                const advance = side === "black" ? (7 - r) : r;
+                value += advance * 6;
+                const onBack = (side === "black" && r === 7) || (side === "red" && r === 0);
+                if (onBack) value += 14;
+              } else {
+                const rankCenter = Math.min(Math.abs(r - 3), Math.abs(r - 4));
+                value += (3 - rankCenter) * 2;
+              }
+            }
+            score += side === game.turn ? value : -value;
+          }
+        }
+        return score;
+      }
+
+      function negamax(game, depth, alpha, beta, strategy) {
+        if (game.result) {
+          if (game.result.type === "draw") return 0;
+          const magnitude = 100000 - game.ply;
+          return game.result.winner === game.turn ? magnitude : -magnitude;
+        }
+        if (depth <= 0) return evaluate(game, strategy);
+        const moves = legalMoves(game);
+        if (moves.length === 0) return -(100000 - game.ply);
+        let best = -Infinity;
+        for (let i = 0; i < moves.length; i++) {
+          const next = applyMove(game, moves[i]);
+          const score = -negamax(next, depth - 1, -beta, -alpha, strategy);
+          if (score > best) best = score;
+          if (score > alpha) alpha = score;
+          if (alpha >= beta) break;
+        }
+        return best;
+      }
+
+      function chooseMove(game, strategy, depth, rng) {
+        const moves = legalMoves(game).slice().sort((a, b) => (a.notation < b.notation ? -1 : a.notation > b.notation ? 1 : 0));
+        if (moves.length === 0) return null;
+        if (strategy === "random") return moves[Math.floor(rng() * moves.length)];
+        if (moves.length === 1) return moves[0];
+        let best = -Infinity;
+        const tied = [];
+        const plyDepth = clamp(depth, 1, 4);
+        for (let i = 0; i < moves.length; i++) {
+          const next = applyMove(game, moves[i]);
+          const score = -negamax(next, plyDepth - 1, -Infinity, Infinity, strategy);
+          if (score > best) {
+            best = score;
+            tied.length = 0;
+            tied.push(moves[i]);
+          } else if (score === best) {
+            tied.push(moves[i]);
+          }
+        }
+        if (tied.length === 1) return tied[0];
+        return tied[Math.floor(rng() * tied.length)];
+      }
+
+      function describeResult(game) {
+        if (!game.result) {
+          return { title: "In progress", body: sideName(game.turn) + " to move." };
+        }
+        if (game.result.type === "draw") {
+          const why = {
+            "no-progress": "No capture or kinging for " + game.noProgressLimit + " plies.",
+            repetition: "The same position occurred three times.",
+            "max-plies": "The safety limit of " + game.maxPlies + " plies was reached."
+          }[game.result.reason] || "The game is drawn.";
+          return { title: "Draw", body: why };
+        }
+        const loser = opponent(game.result.winner);
+        const why = game.result.reason === "no-pieces"
+          ? sideName(loser) + " has no pieces left."
+          : sideName(loser) + " has no legal move.";
+        return { title: sideName(game.result.winner) + " wins", body: why };
+      }
+
+      function summarize(match) {
+        const game = match.game;
+        const described = describeResult(game);
+        const black = countSide(game.board, "black");
+        const red = countSide(game.board, "red");
+        const summary = {
+          result: game.result ? game.result.type : "in-progress",
+          winner: game.result ? game.result.winner : null,
+          reason: game.result ? game.result.reason : null,
+          title: described.title,
+          detail: described.body,
+          plies: game.ply,
+          moves: game.ply === 0 ? 0 : Math.ceil(game.ply / 2),
+          history: match.history.map((move) => move.notation),
+          captures: { black: game.captures.black, red: game.captures.red },
+          kingsMade: { black: game.kingsMade.black, red: game.kingsMade.red },
+          remaining: {
+            black: black.total,
+            red: red.total,
+            blackKings: black.kings,
+            redKings: red.kings
+          },
+          seed: match.cfg.seed,
+          blackStrategy: match.cfg.blackStrategy,
+          redStrategy: match.cfg.redStrategy,
+          depth: match.cfg.depth,
+          noProgressLimit: match.cfg.noProgressLimit,
+          maxPlies: match.cfg.maxPlies,
+          firstPlayer: match.cfg.firstPlayer,
+          finalBoard: boardToStrings(game.board),
+          noProgress: game.noProgress
+        };
+        summary.transcript = [
+          "Checkers  seed " + summary.seed,
+          "Black: " + summary.blackStrategy + "   Red: " + summary.redStrategy + "   depth " + summary.depth,
+          formatBoard(game.board),
+          "Moves played: " + summary.plies,
+          "Result: " + summary.title,
+          summary.detail,
+          "Captures by Black " + summary.captures.black + ", by Red " + summary.captures.red + ".",
+          "Kings made: Black " + summary.kingsMade.black + ", Red " + summary.kingsMade.red + "."
+        ].join("\n");
+        return summary;
+      }
+
+      function createMatch(options) {
+        const cfg = normalize(options);
+        const rng = createRng(cfg.seed + "|" + cfg.blackStrategy + "|" + cfg.redStrategy + "|" + cfg.depth + "|" + cfg.firstPlayer);
+        const game = createGame({ ...(options || {}), ...cfg, turn: options && options.turn });
+        const match = {
+          cfg,
+          game,
+          history: [],
+          step() {
+            if (this.game.result) return null;
+            const strategy = this.game.turn === "black" ? cfg.blackStrategy : cfg.redStrategy;
+            const move = chooseMove(this.game, strategy, cfg.depth, rng);
+            if (!move) {
+              this.game = cloneGame(this.game);
+              this.game.result = { type: "win", winner: opponent(match.game.turn), reason: "no-moves" };
+              return null;
+            }
+            this.game = applyMove(this.game, move);
+            this.history.push(move);
+            return move;
+          },
+          playAll() {
+            let guard = 0;
+            while (!this.game.result) {
+              this.step();
+              guard += 1;
+              if (guard > 10000) throw new Error("Game did not finish.");
+            }
+            return summarize(this);
+          }
+        };
+        return match;
+      }
+
+      function playGame(options) {
+        return createMatch(options).playAll();
+      }
+
+      const root = typeof window !== "undefined" ? window : globalThis;
+      root.__CHECKERS_SIM__ = {
+        RULESET: "english-american-8x8",
+        DEFAULTS,
+        PRESETS,
+        STRATEGIES,
+        createGame,
+        legalMoves,
+        applyMove,
+        createMatch,
+        playGame,
+        parseSquare,
+        squareName,
+        formatBoard,
+        initialBoard,
+        chooseMove,
+        createRng
+      };
+
+      const yearEl = document.getElementById("ciaopsYear");
+      if (yearEl) yearEl.textContent = String(new Date().getFullYear());
+      const footerVersionEl = document.getElementById("footerVersion");
+      if (footerVersionEl) {
+        const lastModifiedValue = new Date(document.lastModified);
+        const modifiedDate = Number.isNaN(lastModifiedValue.getTime()) ? new Date() : lastModifiedValue;
+        const pad = (n) => String(n).padStart(2, "0");
+        const versionToken = "v" + modifiedDate.getFullYear() + "." + pad(modifiedDate.getMonth() + 1) + "." + pad(modifiedDate.getDate()) + "." + pad(modifiedDate.getHours()) + pad(modifiedDate.getMinutes());
+        const formattedDate = modifiedDate.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+        footerVersionEl.textContent = "Version: " + versionToken + " | Last updated: " + formattedDate;
+      }
+
+      const boardEl = document.getElementById("board");
+      if (!boardEl) return;
+
+      const els = {
+        form: document.getElementById("settings"),
+        board: boardEl,
+        status: document.getElementById("status"),
+        statusText: document.getElementById("status-text"),
+        matchup: document.getElementById("matchup"),
+        moveCounter: document.getElementById("move-counter"),
+        turnLabel: document.getElementById("turn-label"),
+        fullMoves: document.getElementById("full-moves"),
+        blackCount: document.getElementById("black-count"),
+        redCount: document.getElementById("red-count"),
+        captureCount: document.getElementById("capture-count"),
+        quietCount: document.getElementById("quiet-count"),
+        verdict: document.getElementById("verdict"),
+        verdictKicker: document.getElementById("verdict-kicker"),
+        verdictTitle: document.getElementById("verdict-title"),
+        verdictBody: document.getElementById("verdict-body"),
+        boardText: document.getElementById("board-text"),
+        activeSeed: document.getElementById("active-seed"),
+        lastMove: document.getElementById("last-move"),
+        moveLog: document.getElementById("move-log"),
+        logEmpty: document.getElementById("log-empty"),
+        playToggle: document.getElementById("play-toggle"),
+        step: document.getElementById("step"),
+        runOut: document.getElementById("run-out"),
+        newSeed: document.getElementById("new-seed"),
+        seed: document.getElementById("seed"),
+        speed: document.getElementById("sim-speed"),
+        black: document.getElementById("black-strategy"),
+        red: document.getElementById("red-strategy"),
+        depth: document.getElementById("depth"),
+        limit: document.getElementById("no-progress-limit"),
+        maxPlies: document.getElementById("max-plies"),
+        first: document.getElementById("first-player")
+      };
+
+      let match = null;
+      let playing = false;
+      let timer = 0;
+
+      function piecePhrase(counts) {
+        if (!counts.kings) return String(counts.total);
+        const noun = counts.kings === 1 ? "king" : "kings";
+        return counts.total + " (" + counts.kings + " " + noun + ")";
+      }
+
+      function stopTimer() {
+        if (timer) clearTimeout(timer);
+        timer = 0;
+      }
+
+      function readConfig() {
+        return normalize({
+          seed: els.seed.value,
+          blackStrategy: els.black.value,
+          redStrategy: els.red.value,
+          depth: Number(els.depth.value),
+          noProgressLimit: Number(els.limit.value),
+          maxPlies: Number(els.maxPlies.value),
+          firstPlayer: els.first.value
+        });
+      }
+
+      function render() {
+        const game = match.game;
+        const described = describeResult(game);
+        const ended = Boolean(game.result);
+        els.board.replaceChildren();
+        const last = new Set((game.lastMove ? game.lastMove.path : []).map((sq) => sq.r + "," + sq.c));
+        const jumped = new Set((game.lastMove ? game.lastMove.captures : []).map((sq) => sq.r + "," + sq.c));
+        for (let r = 0; r < 8; r++) {
+          for (let c = 0; c < 8; c++) {
+            const key = r + "," + c;
+            const classes = ["square", (r + c) % 2 === 1 ? "dark" : "light"];
+            if (last.has(key)) classes.push("last");
+            if (jumped.has(key)) classes.push("jumped");
+            const square = document.createElement("div");
+            square.className = classes.join(" ");
+            square.setAttribute("role", "gridcell");
+            const piece = game.board[r][c];
+            const side = pieceSide(piece);
+            let label = squareName(r, c);
+            if (!piece) label += ", empty";
+            else label += ", " + side + " " + (isKing(piece) ? "king" : "man");
+            square.setAttribute("aria-label", label);
+            if (piece) {
+              const disc = document.createElement("span");
+              disc.className = "piece " + side + (isKing(piece) ? " king" : " man");
+              if (isKing(piece)) {
+                const mark = document.createElement("span");
+                mark.className = "king-mark";
+                mark.textContent = "K";
+                disc.appendChild(mark);
+              }
+              square.appendChild(disc);
+            }
+            els.board.appendChild(square);
+          }
+        }
+
+        const black = countSide(game.board, "black");
+        const red = countSide(game.board, "red");
+        els.moveCounter.textContent = String(game.ply);
+        els.fullMoves.textContent = String(game.ply === 0 ? 0 : Math.ceil(game.ply / 2));
+        els.blackCount.textContent = piecePhrase(black);
+        els.redCount.textContent = piecePhrase(red);
+        els.captureCount.textContent = String(game.captures.black + game.captures.red);
+        els.quietCount.textContent = String(game.noProgress);
+        els.boardText.textContent = formatBoard(game.board);
+        els.activeSeed.textContent = match.cfg.seed;
+        els.matchup.textContent = "Black " + STRATEGIES[match.cfg.blackStrategy] + " against Red " + STRATEGIES[match.cfg.redStrategy] + " · depth " + match.cfg.depth;
+        els.verdictTitle.textContent = described.title;
+        els.verdictBody.textContent = described.body + " Seed " + match.cfg.seed + ".";
+        els.verdict.dataset.state = !game.result ? "playing" : game.result.type === "draw" ? "draw" : "win";
+        els.verdictKicker.textContent = ended ? "Final result" : "Result";
+
+        if (!ended) {
+          els.turnLabel.textContent = sideName(game.turn) + " to move";
+          els.status.dataset.state = playing ? "running" : "paused";
+          els.statusText.textContent = playing ? "Watching · move " + game.ply : "Paused · move " + game.ply;
+        } else {
+          els.turnLabel.textContent = described.title;
+          els.status.dataset.state = "ended";
+          els.statusText.textContent = "Game over · " + described.title;
+        }
+
+        if (game.lastMove) {
+          const actor = sideForPly(game.ply - 1, match.cfg.firstPlayer);
+          els.lastMove.textContent = "Last move: " + sideName(actor) + " " + game.lastMove.notation + (game.lastMove.promote ? " (king)" : "");
+        } else {
+          els.lastMove.textContent = "No move yet.";
+        }
+
+        els.moveLog.replaceChildren();
+        match.history.forEach((move, index) => {
+          const actor = sideForPly(index, match.cfg.firstPlayer);
+          const item = document.createElement("li");
+          const n = document.createElement("span");
+          n.textContent = String(index + 1);
+          const who = document.createElement("span");
+          who.className = actor === "black" ? "who-black" : "who-red";
+          who.textContent = sideName(actor);
+          const what = document.createElement("span");
+          what.textContent = move.notation + (move.promote ? " (king)" : "");
+          item.append(n, who, what);
+          els.moveLog.appendChild(item);
+        });
+        els.logEmpty.hidden = match.history.length > 0;
+        els.moveLog.scrollTop = els.moveLog.scrollHeight;
+        els.playToggle.textContent = ended ? "Watch again" : playing ? "Pause" : "Play";
+        els.step.disabled = ended;
+        els.runOut.disabled = ended;
+      }
+
+      function sideForPly(index, firstPlayer) {
+        return index % 2 === 0 ? firstPlayer : opponent(firstPlayer);
+      }
+
+      function schedule() {
+        if (!playing || !match || match.game.result) return;
+        const delay = Number(els.speed.value);
+        if (!(delay > 0)) {
+          match.playAll();
+          playing = false;
+          render();
+          return;
+        }
+        timer = setTimeout(() => {
+          timer = 0;
+          if (!playing || match.game.result) return;
+          match.step();
+          render();
+          schedule();
+        }, delay);
+      }
+
+      function makeSeed() {
+        const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
+        let value = "checkers-";
+        for (let i = 0; i < 6; i++) value += alphabet[Math.floor(Math.random() * alphabet.length)];
+        return value;
+      }
+
+      function startFromForm(generateSeed) {
+        if (generateSeed) els.seed.value = makeSeed();
+        if (els.form.reportValidity && !els.form.reportValidity()) return;
+        stopTimer();
+        const cfg = readConfig();
+        els.seed.value = cfg.seed;
+        els.depth.value = String(cfg.depth);
+        els.limit.value = String(cfg.noProgressLimit);
+        els.maxPlies.value = String(cfg.maxPlies);
+        match = createMatch(cfg);
+        const delay = Number(els.speed.value);
+        if (delay > 0) {
+          playing = true;
+          render();
+          schedule();
+        } else {
+          playing = false;
+          match.playAll();
+          render();
+        }
+      }
+
+      function applyQuery() {
+        const search = root.location && root.location.search ? root.location.search : "";
+        const params = new URLSearchParams(search);
+        const seed = params.get("seed");
+        if (seed) els.seed.value = seed.slice(0, 80);
+        const speed = params.get("speed");
+        if (speed && [...els.speed.options].some((option) => option.value === speed)) els.speed.value = speed;
+        const depth = params.get("depth");
+        if (depth) els.depth.value = depth;
+        const black = params.get("black");
+        if (black && STRATEGIES[black]) els.black.value = black;
+        const red = params.get("red");
+        if (red && STRATEGIES[red]) els.red.value = red;
+        const limit = params.get("limit");
+        if (limit) els.limit.value = limit;
+        const max = params.get("max");
+        if (max) els.maxPlies.value = max;
+        const first = params.get("first");
+        if (first === "black" || first === "red") els.first.value = first;
+      }
+
+      els.playToggle.addEventListener("click", () => {
+        if (!match || match.game.result) {
+          startFromForm(false);
+          return;
+        }
+        playing = !playing;
+        stopTimer();
+        if (playing) schedule();
+        render();
+      });
+
+      els.step.addEventListener("click", () => {
+        if (!match || match.game.result) return;
+        playing = false;
+        stopTimer();
+        match.step();
+        render();
+      });
+
+      els.runOut.addEventListener("click", () => {
+        if (!match || match.game.result) return;
+        playing = false;
+        stopTimer();
+        match.playAll();
+        render();
+      });
+
+      els.speed.addEventListener("change", () => {
+        if (!playing) return;
+        stopTimer();
+        schedule();
+      });
+
+      els.form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        startFromForm(false);
+      });
+
+      els.newSeed.addEventListener("click", () => startFromForm(true));
+
+      document.querySelectorAll("[data-preset]").forEach((button) => {
+        button.addEventListener("click", () => {
+          const preset = PRESETS[button.getAttribute("data-preset")];
+          if (!preset) return;
+          els.seed.value = preset.seed;
+          els.black.value = preset.blackStrategy;
+          els.red.value = preset.redStrategy;
+          els.depth.value = String(preset.depth);
+          els.limit.value = String(preset.noProgressLimit);
+          els.maxPlies.value = String(preset.maxPlies);
+          els.first.value = preset.firstPlayer;
+          els.speed.value = preset.speed;
+          startFromForm(false);
+        });
+      });
+
+      applyQuery();
+      startFromForm(false);
+    })();
+  </script>
+</body>
+</html>
