@@ -463,6 +463,142 @@ test("headless matches finish for several seeds and obey the rules", () => {
   }
 });
 
+test("human moves reject illegal squares and enforce a forced capture", () => {
+  const opening = api.beginHumanState(api.createGame());
+  const illegal = api.attemptHumanMove(opening, "c3", "c4");
+  assert.equal(illegal.ok, false);
+  assert.equal(illegal.reason, "illegal");
+  assert.equal(illegal.handedOff, false);
+  assert.equal(illegal.state.game, opening.game);
+  assert.equal(opening.game.ply, 0);
+
+  const forced = api.beginHumanState(api.createGame({
+    board: [
+      "........",
+      "........",
+      "........",
+      "........",
+      "...r....",
+      "b.b.....",
+      "........",
+      "........"
+    ],
+    turn: "black"
+  }));
+  const quiet = api.attemptHumanMove(forced, "c3", "b4");
+  assert.equal(quiet.ok, false);
+  assert.equal(quiet.reason, "forced-capture");
+  assert.equal(forced.game.board[api.parseSquare("d4").r][api.parseSquare("d4").c], "r");
+  const bystander = api.attemptHumanMove(forced, "a3", "b4");
+  assert.equal(bystander.ok, false);
+  assert.equal(bystander.reason, "forced-capture");
+  const capture = api.attemptHumanMove(forced, "c3", "e5");
+  assert.equal(capture.ok, true);
+  assert.equal(capture.reason, "complete");
+  assert.equal(capture.handedOff, true);
+  assert.equal(capture.move.notation, "c3xe5");
+  assert.equal(capture.state.game.turn, "red");
+  assert.equal(capture.state.pending, null);
+});
+
+test("a human multi-jump continues with the same piece, and kinging ends the turn", () => {
+  let state = api.beginHumanState(api.createGame({
+    board: [
+      "........",
+      "r.......",
+      ".....r..",
+      "........",
+      "...r....",
+      "..b.....",
+      "........",
+      "........"
+    ],
+    turn: "black"
+  }));
+  const partial = api.attemptHumanMove(state, "c3", "e5");
+  assert.equal(partial.ok, true);
+  assert.equal(partial.reason, "continue");
+  assert.equal(partial.handedOff, false);
+  assert.equal(partial.state.game.turn, "black");
+  assert.equal(partial.state.game.ply, 0);
+  assert.equal(partial.state.pending.step, 1);
+  assert.deepEqual(
+    Array.from(api.landingChoices(partial.state, api.parseSquare("e5")), (sq) => api.squareName(sq.r, sq.c)),
+    ["g7"]
+  );
+  const abandoned = api.attemptHumanMove(partial.state, "a7", "b6");
+  assert.equal(abandoned.ok, false);
+  assert.equal(abandoned.reason, "must-continue");
+  assert.equal(abandoned.state, partial.state);
+  const finished = api.attemptHumanMove(partial.state, "e5", "g7");
+  assert.equal(finished.ok, true);
+  assert.equal(finished.reason, "complete");
+  assert.equal(finished.handedOff, true);
+  assert.equal(finished.move.notation, "c3xe5xg7");
+  assert.equal(finished.state.game.turn, "red");
+  assert.equal(finished.state.game.board[api.parseSquare("g7").r][api.parseSquare("g7").c], "b");
+  assert.equal(finished.state.game.board[api.parseSquare("d4").r][api.parseSquare("d4").c], null);
+  assert.equal(finished.state.game.board[api.parseSquare("f6").r][api.parseSquare("f6").c], null);
+  assert.equal(finished.state.game.board[api.parseSquare("a7").r][api.parseSquare("a7").c], "r");
+
+  const crowning = api.beginHumanState(api.createGame({
+    board: [
+      "........",
+      "..r.r...",
+      ".b......",
+      "........",
+      "........",
+      "........",
+      "........",
+      "........"
+    ],
+    turn: "black"
+  }));
+  const crowned = api.attemptHumanMove(crowning, "b6", "d8");
+  assert.equal(crowned.reason, "complete");
+  assert.equal(crowned.handedOff, true);
+  assert.equal(crowned.state.pending, null);
+  assert.equal(crowned.state.game.turn, "red");
+  assert.equal(crowned.state.game.board[api.parseSquare("d8").r][api.parseSquare("d8").c], "B");
+  assert.equal(crowned.state.game.board[api.parseSquare("e7").r][api.parseSquare("e7").c], "r");
+});
+
+test("a completed human move hands the turn to the computer reply", () => {
+  const state = api.beginHumanState(api.createGame({ seed: "handoff", depth: 2 }));
+  assert.equal(api.isHumanTurn("human-black", "black"), true);
+  assert.equal(api.isHumanTurn("human-black", "red"), false);
+  assert.equal(api.isHumanTurn("computer", "black"), false);
+  assert.equal(api.normalizeMode("black"), "human-black");
+  const human = api.attemptHumanMove(state, "c3", "d4");
+  assert.equal(human.ok, true);
+  assert.equal(human.handedOff, true);
+  assert.equal(human.state.game.turn, "red");
+  assert.equal(human.move.notation, "c3-d4");
+  const reply = api.computerReply(human.state, {
+    seed: "handoff",
+    depth: 2,
+    blackStrategy: "positional",
+    redStrategy: "positional"
+  });
+  assert.equal(reply.ok, true);
+  assert.equal(reply.handedOff, true);
+  assert.equal(reply.state.game.turn, "black");
+  assert.equal(reply.state.game.ply, 2);
+  assert.equal(reply.state.pending, null);
+  const again = api.computerReply(human.state, {
+    seed: "handoff",
+    depth: 2,
+    blackStrategy: "positional",
+    redStrategy: "positional"
+  });
+  assert.equal(again.move.notation, reply.move.notation);
+  assert.ok(html.includes('id="play-mode"'));
+  assert.ok(html.includes('id="undo"'));
+  assert.ok(html.includes("Human vs human"));
+  const readme = fs.readFileSync(readmePath, "utf8");
+  assert.match(readme, /Play Red, Black, or both sides/);
+});
+
 test("a deeper seeded match also runs to a result", () => {
   const summary = api.playGame({ seed: "checkers-01", depth: 3, noProgressLimit: 50, maxPlies: 180 });
   assert.ok(summary.result === "win" || summary.result === "draw");

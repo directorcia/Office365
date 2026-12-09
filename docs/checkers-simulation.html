@@ -265,11 +265,51 @@
       text-align: center;
     }
     .square { position: relative; }
+    button.square {
+      display: block;
+      width: 100%;
+      height: 100%;
+      min-height: 0;
+      padding: 0;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      font-weight: 400;
+      cursor: pointer;
+    }
+    button.square:hover { border-color: transparent; }
+    button.square:focus-visible { outline: 3px solid var(--cp-accent); outline-offset: -3px; z-index: 1; }
     .square.light { background: var(--cp-board-light); }
-    .square.dark { background: var(--cp-board-dark); }
+    .square.dark, button.square.dark { background: var(--cp-board-dark); }
     .square.last { box-shadow: inset 0 0 0 3px var(--cp-accent); }
     .square.jumped { box-shadow: inset 0 0 0 3px var(--cp-warning); }
     .square.last.jumped { box-shadow: inset 0 0 0 3px var(--cp-accent), inset 0 0 0 6px var(--cp-warning); }
+    .square.selected { box-shadow: inset 0 0 0 4px var(--cp-link); }
+    .square.target::after {
+      content: "";
+      position: absolute;
+      width: 22%;
+      height: 22%;
+      left: 39%;
+      top: 39%;
+      border-radius: 50%;
+      background: var(--cp-success);
+      box-shadow: 0 0 0 3px var(--cp-board-light);
+    }
+    .legend-dot.target { background: var(--cp-success); }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
     .piece {
       position: absolute;
       inset: 15%;
@@ -493,12 +533,14 @@
       <div>
         <p class="eyebrow">English draughts, played out</p>
         <h1>Checkers<span class="accent-dot">.</span></h1>
-        <p class="intro-copy">Two seeded players contest a standard 8×8 board. Captures are mandatory, jumps chain, men crown on the far rank, and a long stretch without a capture or a new king is a draw.</p>
+        <p class="intro-copy">Watch two seeded players, or play Red, Black, or both sides on this device. Captures are mandatory, jumps chain, men crown on the far rank, and a long stretch without a capture or a new king is a draw.</p>
       </div>
       <div class="actions">
         <button id="play-toggle" type="button">Pause</button>
         <button id="step" type="button">Next ply</button>
         <button id="run-out" type="button" class="primary">Run to result</button>
+        <button id="undo" type="button" hidden>Undo</button>
+        <button id="new-game" type="button" class="primary" hidden>New game</button>
       </div>
     </section>
 
@@ -514,9 +556,10 @@
             <span id="status-text">Ready</span>
           </div>
         </div>
+        <p id="board-help" class="sr-only">On your turn, tab to a piece and press Enter, or click it, then choose a highlighted square. When a capture exists, only a capturing piece can move. A multi-jump stays with the same piece until the chain ends. Reaching the king row ends the turn.</p>
         <div class="board-layout">
           <div class="ranks" aria-hidden="true"><span>8</span><span>7</span><span>6</span><span>5</span><span>4</span><span>3</span><span>2</span><span>1</span></div>
-          <div id="board" class="board" role="grid" aria-label="Checkers board, rank 8 at the top"></div>
+          <div id="board" class="board" role="grid" aria-describedby="board-help" aria-label="Checkers board, rank 8 at the top"></div>
           <div class="files" aria-hidden="true"><span>a</span><span>b</span><span>c</span><span>d</span><span>e</span><span>f</span><span>g</span><span>h</span></div>
         </div>
         <div class="field-footer">
@@ -525,6 +568,7 @@
             <span class="legend-item"><span class="legend-dot black"></span> Black</span>
             <span class="legend-item"><span class="legend-dot last"></span> Last move</span>
             <span class="legend-item"><span class="legend-dot jumped"></span> Captured square</span>
+            <span class="legend-item"><span class="legend-dot target"></span> Legal square</span>
           </div>
           <span id="last-move">No move yet.</span>
         </div>
@@ -539,6 +583,7 @@
         <p class="section-label">Move counter</p>
         <div class="elapsed-number" id="move-counter">0</div>
         <p class="small" id="turn-label">Black to move</p>
+        <p class="small" id="move-hint">Select a piece, then a highlighted square.</p>
         <div class="verdict-card" id="verdict" data-state="playing">
           <p class="verdict-kicker" id="verdict-kicker">Result</p>
           <h2 class="verdict-title" id="verdict-title">In progress</h2>
@@ -559,7 +604,7 @@
 
     <form class="card section-block" id="settings">
       <h2 class="section-heading">Set up a match</h2>
-      <p class="small">Playback speed changes immediately. Strategy, depth, limits, and the seed apply when you replay. The same seed and settings always produce the same game. Everything runs in this page: nothing is uploaded and no Microsoft 365 tenant is contacted.</p>
+      <p class="small">Playback speed changes immediately. Player mode, strategy, depth, limits, and the seed apply when you start a game. The same seed and settings replay the same computer moves. Everything runs in this page: nothing is uploaded and no Microsoft 365 tenant is contacted.</p>
       <div class="presets" aria-label="Match presets">
         <button type="button" class="subtle" data-preset="classic">Classic duel</button>
         <button type="button" class="subtle" data-preset="grind">Material grind</button>
@@ -567,6 +612,14 @@
         <button type="button" class="subtle" data-preset="mismatch">Positional vs random</button>
       </div>
       <div class="settings-grid">
+        <label class="control">Players
+          <select id="play-mode">
+            <option value="computer" selected>Computer vs computer</option>
+            <option value="human-red">Human (Red) vs computer</option>
+            <option value="human-black">Human (Black) vs computer</option>
+            <option value="human">Human vs human</option>
+          </select>
+        </label>
         <label class="control">Black strategy
           <select id="black-strategy">
             <option value="positional" selected>Positional</option>
@@ -609,9 +662,9 @@
         </label>
       </div>
       <div class="settings-actions">
-        <button type="submit" class="primary">Replay seed</button>
+        <button id="replay" type="submit" class="primary">Replay seed</button>
         <button id="new-seed" type="button">Random seed &amp; watch</button>
-        <p class="small">Instant speed plays the whole game at once, then shows the final board and the result summary.</p>
+        <p class="small">In a human game, click or tap a piece, then a highlighted square. The computer replies after the playback delay. Instant speed answers at once. Add <code>mode=human-black</code>, <code>mode=human-red</code>, <code>mode=human</code>, or <code>mode=computer</code> to the page address.</p>
       </div>
     </form>
 
@@ -624,7 +677,7 @@
       <div>
         <span class="note-number">02 / CAPTURES</span>
         <p class="note-title">Forced jumps, including chains</p>
-        <p class="note-copy">If a capture exists, it must be taken. A jump lands on the empty square immediately beyond an adjacent opponent. When the same piece can jump again, the chain continues. English rules do not force the longest capture: any legal chain may be chosen. A man that reaches the far rank by a jump becomes a king and stops, even if that king could jump onward.</p>
+        <p class="note-copy">If a capture exists, it must be taken. A jump lands on the empty square immediately beyond an adjacent opponent. When the same piece can jump again, the chain continues with that piece. English rules do not force the longest capture: any legal chain may be chosen. A man that reaches the far rank by a jump becomes a king and the turn ends, even if that king could jump onward. Click a piece, then a highlighted square. Tab and Enter do the same.</p>
       </div>
       <div>
         <span class="note-number">03 / HOW IT ENDS</span>
@@ -1189,12 +1242,184 @@
         return createMatch(options).playAll();
       }
 
+      const PLAY_MODES = {
+        computer: "Computer vs computer",
+        "human-black": "Human (Black) vs computer",
+        "human-red": "Human (Red) vs computer",
+        human: "Human vs human"
+      };
+
+      function normalizeMode(mode) {
+        const value = String(mode || "computer").trim().toLowerCase();
+        if (PLAY_MODES[value]) return value;
+        if (value === "cvc" || value === "watch" || value === "ai") return "computer";
+        if (value === "black" || value === "human-b") return "human-black";
+        if (value === "red" || value === "human-r") return "human-red";
+        if (value === "hvh" || value === "both" || value === "human-human") return "human";
+        return "computer";
+      }
+
+      function isHumanTurn(mode, side) {
+        const normalized = normalizeMode(mode);
+        if (normalized === "human") return true;
+        if (normalized === "human-black") return side === "black";
+        if (normalized === "human-red") return side === "red";
+        return false;
+      }
+
+      function sameSquare(a, b) {
+        return Boolean(a && b && a.r === b.r && a.c === b.c);
+      }
+
+      function coerceSquare(value) {
+        if (value && Number.isInteger(value.r) && Number.isInteger(value.c)) return value;
+        if (typeof value !== "string" || !/^[a-h][1-8]$/.test(value)) return null;
+        return parseSquare(value);
+      }
+
+      function beginHumanState(game) {
+        return { game, pending: null };
+      }
+
+      function selectablePieces(state) {
+        if (!state || !state.game || state.game.result) return [];
+        if (state.pending) return [state.pending.moves[0].path[state.pending.step]];
+        const pieces = [];
+        const seen = new Set();
+        const moves = legalMoves(state.game);
+        for (let i = 0; i < moves.length; i++) {
+          const key = moves[i].from.r + "," + moves[i].from.c;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          pieces.push(moves[i].from);
+        }
+        return pieces;
+      }
+
+      function landingChoices(state, from) {
+        if (!state || !state.game || state.game.result || !from) return [];
+        const step = state.pending ? state.pending.step : 0;
+        let moves;
+        if (state.pending) {
+          const at = state.pending.moves[0].path[state.pending.step];
+          if (!sameSquare(at, from)) return [];
+          moves = state.pending.moves;
+        } else {
+          moves = legalMoves(state.game).filter((move) => sameSquare(move.from, from));
+        }
+        const landings = [];
+        const seen = new Set();
+        for (let i = 0; i < moves.length; i++) {
+          const next = moves[i].path[step + 1];
+          if (!next) continue;
+          const key = next.r + "," + next.c;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          landings.push(next);
+        }
+        return landings;
+      }
+
+      function takeLanding(state, moves, step, to) {
+        const nextMoves = moves.filter((move) => move.path[step + 1] && sameSquare(move.path[step + 1], to));
+        if (nextMoves.length === 0) return { ok: false, reason: "illegal", state, move: null, handedOff: false };
+        const newStep = step + 1;
+        const continuing = nextMoves.filter((move) => move.path.length > newStep + 1);
+        if (continuing.length > 0) {
+          return {
+            ok: true,
+            reason: "continue",
+            handedOff: false,
+            move: null,
+            state: { game: state.game, pending: { moves: continuing, step: newStep } }
+          };
+        }
+        const move = nextMoves[0];
+        return {
+          ok: true,
+          reason: "complete",
+          handedOff: true,
+          move,
+          state: { game: applyMove(state.game, move), pending: null }
+        };
+      }
+
+      function attemptHumanMove(state, fromLabel, toLabel) {
+        if (!state || !state.game) return { ok: false, reason: "illegal", state, move: null, handedOff: false };
+        if (state.game.result) return { ok: false, reason: "game-over", state, move: null, handedOff: false };
+        const from = coerceSquare(fromLabel);
+        const to = coerceSquare(toLabel);
+        if (!from || !to || !inBounds(from.r, from.c) || !inBounds(to.r, to.c)) {
+          return { ok: false, reason: "illegal", state, move: null, handedOff: false };
+        }
+        if (state.pending) {
+          const at = state.pending.moves[0].path[state.pending.step];
+          if (!sameSquare(from, at)) return { ok: false, reason: "must-continue", state, move: null, handedOff: false };
+          return takeLanding(state, state.pending.moves, state.pending.step, to);
+        }
+        const legal = legalMoves(state.game);
+        const mine = legal.filter((move) => sameSquare(move.from, from));
+        if (mine.length === 0) {
+          const piece = state.game.board[from.r] && state.game.board[from.r][from.c];
+          const captureRequired = legal.some((move) => move.captures.length > 0);
+          if (piece && pieceSide(piece) === state.game.turn && captureRequired) {
+            return { ok: false, reason: "forced-capture", state, move: null, handedOff: false };
+          }
+          return { ok: false, reason: "illegal", state, move: null, handedOff: false };
+        }
+        const hopped = mine.filter((move) => sameSquare(move.path[1], to));
+        if (hopped.length === 0) {
+          if (mine.some((move) => move.captures.length > 0)) {
+            return { ok: false, reason: "forced-capture", state, move: null, handedOff: false };
+          }
+          return { ok: false, reason: "illegal", state, move: null, handedOff: false };
+        }
+        return takeLanding(state, hopped, 0, to);
+      }
+
+      function previewBoard(state) {
+        if (!state || !state.pending) return state.game.board;
+        const move = state.pending.moves[0];
+        const board = cloneBoard(state.game.board);
+        const start = move.path[0];
+        const piece = board[start.r][start.c];
+        board[start.r][start.c] = null;
+        for (let i = 0; i < state.pending.step; i++) {
+          const cap = move.captures[i];
+          board[cap.r][cap.c] = null;
+        }
+        const at = move.path[state.pending.step];
+        board[at.r][at.c] = piece;
+        return board;
+      }
+
+      function computerReply(state, options) {
+        if (!state || !state.game) return { ok: false, reason: "illegal", state, move: null, handedOff: false };
+        if (state.pending) return { ok: false, reason: "must-continue", state, move: null, handedOff: false };
+        if (state.game.result) return { ok: false, reason: "game-over", state, move: null, handedOff: false };
+        const cfg = normalize(options || {});
+        const rng = options && options.rng
+          ? options.rng
+          : createRng(cfg.seed + "|" + cfg.depth + "|ply" + state.game.ply + "|" + positionKey(state.game));
+        const strategy = state.game.turn === "black" ? cfg.blackStrategy : cfg.redStrategy;
+        const move = chooseMove(state.game, strategy, cfg.depth, rng);
+        if (!move) return { ok: false, reason: "no-moves", state, move: null, handedOff: false };
+        return {
+          ok: true,
+          reason: "complete",
+          handedOff: true,
+          move,
+          state: { game: applyMove(state.game, move), pending: null }
+        };
+      }
+
       const root = typeof window !== "undefined" ? window : globalThis;
       root.__CHECKERS_SIM__ = {
         RULESET: "english-american-8x8",
         DEFAULTS,
         PRESETS,
         STRATEGIES,
+        PLAY_MODES,
         createGame,
         legalMoves,
         applyMove,
@@ -1205,7 +1430,15 @@
         formatBoard,
         initialBoard,
         chooseMove,
-        createRng
+        createRng,
+        normalizeMode,
+        isHumanTurn,
+        beginHumanState,
+        selectablePieces,
+        landingChoices,
+        attemptHumanMove,
+        previewBoard,
+        computerReply
       };
 
       const yearEl = document.getElementById("ciaopsYear");
@@ -1248,7 +1481,12 @@
         playToggle: document.getElementById("play-toggle"),
         step: document.getElementById("step"),
         runOut: document.getElementById("run-out"),
+        undo: document.getElementById("undo"),
+        newGame: document.getElementById("new-game"),
+        replay: document.getElementById("replay"),
         newSeed: document.getElementById("new-seed"),
+        hint: document.getElementById("move-hint"),
+        mode: document.getElementById("play-mode"),
         seed: document.getElementById("seed"),
         speed: document.getElementById("sim-speed"),
         black: document.getElementById("black-strategy"),
@@ -1262,6 +1500,10 @@
       let match = null;
       let playing = false;
       let timer = 0;
+      let pending = null;
+      let selected = null;
+      let hint = "Select a piece, then a highlighted square.";
+      let undoStack = [];
 
       function piecePhrase(counts) {
         if (!counts.kings) return String(counts.total);
@@ -1286,31 +1528,111 @@
         });
       }
 
+      function currentMode() {
+        return normalizeMode(els.mode.value);
+      }
+
+      function humanState() {
+        return { game: match.game, pending };
+      }
+
+      function humanPlaying() {
+        return currentMode() !== "computer";
+      }
+
+      function ourTurn() {
+        return Boolean(match) && !match.game.result && isHumanTurn(currentMode(), match.game.turn);
+      }
+
+      function syncStrategyLocks() {
+        const mode = currentMode();
+        els.black.disabled = mode === "human-black" || mode === "human";
+        els.red.disabled = mode === "human-red" || mode === "human";
+      }
+
+      function snapshotMatch() {
+        const game = cloneGame(match.game);
+        game.result = match.game.result
+          ? { type: match.game.result.type, winner: match.game.result.winner, reason: match.game.result.reason }
+          : null;
+        return { game, history: match.history.slice() };
+      }
+
+      function canUndo() {
+        if (!match) return false;
+        if (pending) return true;
+        const mode = currentMode();
+        if (mode === "computer") return false;
+        if (mode === "human") return undoStack.length > 0;
+        const side = mode === "human-black" ? "black" : "red";
+        return undoStack.some((snap) => snap.game.turn === side);
+      }
+
+      function hintFor(reason) {
+        if (reason === "forced-capture") return "A capture is required.";
+        if (reason === "must-continue") return "Continue the jump with the same piece.";
+        if (reason === "game-over") return "The game is over.";
+        return "That is not a legal move.";
+      }
+
       function render() {
         const game = match.game;
         const described = describeResult(game);
         const ended = Boolean(game.result);
+        const mode = currentMode();
+        const humans = mode !== "computer";
+        const state = humanState();
+        const view = previewBoard(state);
+        const focusName = document.activeElement && document.activeElement.dataset
+          ? document.activeElement.dataset.square
+          : "";
+        const selectable = ourTurn() ? selectablePieces(state) : [];
+        const fromSquare = pending
+          ? pending.moves[0].path[pending.step]
+          : selected;
+        const landings = ourTurn() && fromSquare ? landingChoices(state, fromSquare) : [];
+        const selectableKeys = new Set(selectable.map((sq) => sq.r + "," + sq.c));
+        const landingKeys = new Set(landings.map((sq) => sq.r + "," + sq.c));
         els.board.replaceChildren();
         const last = new Set((game.lastMove ? game.lastMove.path : []).map((sq) => sq.r + "," + sq.c));
         const jumped = new Set((game.lastMove ? game.lastMove.captures : []).map((sq) => sq.r + "," + sq.c));
+        if (pending) {
+          for (let i = 0; i < pending.step; i++) {
+            const cap = pending.moves[0].captures[i];
+            jumped.add(cap.r + "," + cap.c);
+          }
+          const at = pending.moves[0].path[pending.step];
+          last.add(at.r + "," + at.c);
+        }
         for (let r = 0; r < 8; r++) {
           for (let c = 0; c < 8; c++) {
             const key = r + "," + c;
-            const classes = ["square", (r + c) % 2 === 1 ? "dark" : "light"];
+            const dark = (r + c) % 2 === 1;
+            const classes = ["square", dark ? "dark" : "light"];
             if (last.has(key)) classes.push("last");
             if (jumped.has(key)) classes.push("jumped");
-            const square = document.createElement("div");
+            if (fromSquare && fromSquare.r === r && fromSquare.c === c && ourTurn()) classes.push("selected");
+            if (landingKeys.has(key)) classes.push("target");
+            if (selectableKeys.has(key)) classes.push("selectable");
+            const square = document.createElement(dark ? "button" : "div");
             square.className = classes.join(" ");
+            if (dark) square.type = "button";
+            square.dataset.square = squareName(r, c);
             square.setAttribute("role", "gridcell");
-            const piece = game.board[r][c];
+            const piece = view[r][c];
             const side = pieceSide(piece);
             let label = squareName(r, c);
             if (!piece) label += ", empty";
             else label += ", " + side + " " + (isKing(piece) ? "king" : "man");
+            if (classes.includes("selected")) label += ", selected";
+            if (classes.includes("target")) label += ", legal destination";
+            else if (classes.includes("selectable")) label += ", can move";
             square.setAttribute("aria-label", label);
+            if (classes.includes("selected")) square.setAttribute("aria-pressed", "true");
             if (piece) {
               const disc = document.createElement("span");
               disc.className = "piece " + side + (isKing(piece) ? " king" : " man");
+              disc.setAttribute("aria-hidden", "true");
               if (isKing(piece)) {
                 const mark = document.createElement("span");
                 mark.className = "king-mark";
@@ -1319,8 +1641,13 @@
               }
               square.appendChild(disc);
             }
+            if (dark) square.addEventListener("click", () => onSquareClick(r, c));
             els.board.appendChild(square);
           }
+        }
+        if (focusName) {
+          const nextFocus = els.board.querySelector('[data-square="' + focusName + '"]');
+          if (nextFocus) nextFocus.focus();
         }
 
         const black = countSide(game.board, "black");
@@ -1331,22 +1658,32 @@
         els.redCount.textContent = piecePhrase(red);
         els.captureCount.textContent = String(game.captures.black + game.captures.red);
         els.quietCount.textContent = String(game.noProgress);
-        els.boardText.textContent = formatBoard(game.board);
+        els.boardText.textContent = formatBoard(view);
         els.activeSeed.textContent = match.cfg.seed;
-        els.matchup.textContent = "Black " + STRATEGIES[match.cfg.blackStrategy] + " against Red " + STRATEGIES[match.cfg.redStrategy] + " · depth " + match.cfg.depth;
+        els.matchup.textContent = matchupText(mode);
         els.verdictTitle.textContent = described.title;
         els.verdictBody.textContent = described.body + " Seed " + match.cfg.seed + ".";
         els.verdict.dataset.state = !game.result ? "playing" : game.result.type === "draw" ? "draw" : "win";
         els.verdictKicker.textContent = ended ? "Final result" : "Result";
+        syncStrategyLocks();
 
-        if (!ended) {
+        if (!ended && humans) {
+          const actor = sideName(game.turn);
+          const yours = isHumanTurn(mode, game.turn);
+          els.turnLabel.textContent = yours ? "Your turn · " + actor : actor + " to move · computer";
+          els.status.dataset.state = yours ? "paused" : "running";
+          els.statusText.textContent = yours ? actor + " · " + hint : actor + " to move · computer";
+          if (els.hint) els.hint.textContent = yours ? hint : "The computer is using depth " + match.cfg.depth + ".";
+        } else if (!ended) {
           els.turnLabel.textContent = sideName(game.turn) + " to move";
           els.status.dataset.state = playing ? "running" : "paused";
           els.statusText.textContent = playing ? "Watching · move " + game.ply : "Paused · move " + game.ply;
+          if (els.hint) els.hint.textContent = "Computer vs computer. Pause to inspect the board.";
         } else {
           els.turnLabel.textContent = described.title;
           els.status.dataset.state = "ended";
           els.statusText.textContent = "Game over · " + described.title;
+          if (els.hint) els.hint.textContent = described.body;
         }
 
         if (game.lastMove) {
@@ -1372,9 +1709,99 @@
         });
         els.logEmpty.hidden = match.history.length > 0;
         els.moveLog.scrollTop = els.moveLog.scrollHeight;
+        els.playToggle.hidden = humans;
+        els.step.hidden = humans;
+        els.runOut.hidden = humans;
+        els.undo.hidden = !humans;
+        els.newGame.hidden = !humans;
         els.playToggle.textContent = ended ? "Watch again" : playing ? "Pause" : "Play";
         els.step.disabled = ended;
         els.runOut.disabled = ended;
+        els.undo.disabled = !canUndo();
+        if (els.replay) els.replay.textContent = humans ? "New game" : "Replay seed";
+        if (els.newSeed) els.newSeed.textContent = humans ? "Random seed & play" : "Random seed & watch";
+      }
+
+      function matchupText(mode) {
+        const depth = "depth " + match.cfg.depth;
+        if (mode === "human-black") return "You play Black · computer plays Red " + STRATEGIES[match.cfg.redStrategy].toLowerCase() + " · " + depth;
+        if (mode === "human-red") return "You play Red · computer plays Black " + STRATEGIES[match.cfg.blackStrategy].toLowerCase() + " · " + depth;
+        if (mode === "human") return "Two players on this device · " + depth;
+        return "Black " + STRATEGIES[match.cfg.blackStrategy].toLowerCase() + " against Red " + STRATEGIES[match.cfg.redStrategy].toLowerCase() + " · " + depth;
+      }
+
+      function onSquareClick(r, c) {
+        if (!ourTurn()) return;
+        const state = humanState();
+        const fromSquare = pending ? pending.moves[0].path[pending.step] : selected;
+        const landings = fromSquare ? landingChoices(state, fromSquare) : [];
+        if (landings.some((sq) => sq.r === r && sq.c === c)) {
+          const result = attemptHumanMove(state, squareName(fromSquare.r, fromSquare.c), squareName(r, c));
+          applyHumanResult(result);
+          return;
+        }
+        const selectable = selectablePieces(state);
+        if (selectable.some((sq) => sq.r === r && sq.c === c)) {
+          if (!pending && selected && selected.r === r && selected.c === c) {
+            selected = null;
+            hint = "Select a piece, then a highlighted square.";
+          } else {
+            selected = { r, c };
+            hint = pending ? "Continue the jump with the same piece." : "Choose a highlighted square.";
+          }
+          render();
+          return;
+        }
+        const probe = attemptHumanMove(state, squareName(r, c), squareName(r, c));
+        hint = hintFor(probe.reason === "illegal" && pending ? "must-continue" : probe.reason);
+        render();
+      }
+
+      function applyHumanResult(result) {
+        if (!result.ok) {
+          hint = hintFor(result.reason);
+          render();
+          return;
+        }
+        if (result.reason === "continue") {
+          pending = result.state.pending;
+          selected = pending.moves[0].path[pending.step];
+          hint = "Continue the jump with the same piece.";
+          render();
+          return;
+        }
+        undoStack.push(snapshotMatch());
+        match.game = result.state.game;
+        match.history.push(result.move);
+        pending = null;
+        selected = null;
+        hint = "Select a piece, then a highlighted square.";
+        render();
+        queueComputer();
+      }
+
+      function playComputerPly() {
+        const reply = computerReply(humanState(), {
+          seed: match.cfg.seed,
+          depth: match.cfg.depth,
+          blackStrategy: match.cfg.blackStrategy,
+          redStrategy: match.cfg.redStrategy,
+          noProgressLimit: match.cfg.noProgressLimit,
+          maxPlies: match.cfg.maxPlies,
+          firstPlayer: match.cfg.firstPlayer
+        });
+        if (!reply.ok || !reply.move) {
+          if (!match.game.result) {
+            match.game = cloneGame(match.game);
+            match.game.result = { type: "win", winner: opponent(match.game.turn), reason: "no-moves" };
+          }
+          return;
+        }
+        undoStack.push(snapshotMatch());
+        match.game = reply.state.game;
+        match.history.push(reply.move);
+        pending = null;
+        selected = null;
       }
 
       function sideForPly(index, firstPlayer) {
@@ -1406,16 +1833,73 @@
         return value;
       }
 
+      function queueComputer() {
+        if (!match || match.game.result || !humanPlaying() || ourTurn()) return;
+        stopTimer();
+        const delay = Number(els.speed.value);
+        timer = setTimeout(() => {
+          timer = 0;
+          if (!match || match.game.result || ourTurn()) return;
+          playComputerPly();
+          hint = match.game.result ? hint : "Select a piece, then a highlighted square.";
+          render();
+        }, delay > 0 ? delay : 0);
+      }
+
+      function undoLast() {
+        if (!canUndo()) return;
+        stopTimer();
+        playing = false;
+        if (pending) {
+          pending = null;
+          selected = null;
+          hint = "Jump cancelled. Select a piece.";
+          render();
+          return;
+        }
+        const mode = currentMode();
+        const restore = () => {
+          const snap = undoStack.pop();
+          match.game = snap.game;
+          match.history = snap.history;
+          pending = null;
+          selected = null;
+        };
+        if (mode === "human") {
+          restore();
+        } else {
+          const side = mode === "human-black" ? "black" : "red";
+          let guard = 0;
+          do {
+            restore();
+            guard += 1;
+          } while (match.game.turn !== side && undoStack.length > 0 && guard < 4);
+        }
+        hint = "Select a piece, then a highlighted square.";
+        render();
+      }
+
       function startFromForm(generateSeed) {
         if (generateSeed) els.seed.value = makeSeed();
         if (els.form.reportValidity && !els.form.reportValidity()) return;
         stopTimer();
         const cfg = readConfig();
+        els.mode.value = currentMode();
         els.seed.value = cfg.seed;
         els.depth.value = String(cfg.depth);
         els.limit.value = String(cfg.noProgressLimit);
         els.maxPlies.value = String(cfg.maxPlies);
+        pending = null;
+        selected = null;
+        undoStack = [];
+        hint = "Select a piece, then a highlighted square.";
         match = createMatch(cfg);
+        if (humanPlaying()) {
+          playing = false;
+          render();
+          queueComputer();
+          return;
+        }
         const delay = Number(els.speed.value);
         if (delay > 0) {
           playing = true;
@@ -1447,6 +1931,8 @@
         if (max) els.maxPlies.value = max;
         const first = params.get("first");
         if (first === "black" || first === "red") els.first.value = first;
+        const mode = params.get("mode");
+        if (mode) els.mode.value = normalizeMode(mode);
       }
 
       els.playToggle.addEventListener("click", () => {
@@ -1461,7 +1947,7 @@
       });
 
       els.step.addEventListener("click", () => {
-        if (!match || match.game.result) return;
+        if (!match || match.game.result || humanPlaying()) return;
         playing = false;
         stopTimer();
         match.step();
@@ -1469,7 +1955,7 @@
       });
 
       els.runOut.addEventListener("click", () => {
-        if (!match || match.game.result) return;
+        if (!match || match.game.result || humanPlaying()) return;
         playing = false;
         stopTimer();
         match.playAll();
@@ -1477,10 +1963,21 @@
       });
 
       els.speed.addEventListener("change", () => {
+        if (humanPlaying()) {
+          if (timer) {
+            stopTimer();
+            queueComputer();
+          }
+          return;
+        }
         if (!playing) return;
         stopTimer();
         schedule();
       });
+
+      els.undo.addEventListener("click", () => undoLast());
+      els.newGame.addEventListener("click", () => startFromForm(false));
+      els.mode.addEventListener("change", () => startFromForm(false));
 
       els.form.addEventListener("submit", (event) => {
         event.preventDefault();
