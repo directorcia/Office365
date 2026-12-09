@@ -283,9 +283,13 @@
     button.square:focus-visible { outline: 3px solid var(--cp-accent); outline-offset: -3px; z-index: 1; }
     .square.light { background: var(--cp-board-light); }
     .square.dark, button.square.dark { background: var(--cp-board-dark); }
-    .square.last { box-shadow: inset 0 0 0 3px var(--cp-accent); }
+    .square.last-from { box-shadow: inset 0 0 0 3px var(--cp-link); }
+    .square.last-to { box-shadow: inset 0 0 0 4px var(--cp-accent); }
     .square.jumped { box-shadow: inset 0 0 0 3px var(--cp-warning); }
-    .square.last.jumped { box-shadow: inset 0 0 0 3px var(--cp-accent), inset 0 0 0 6px var(--cp-warning); }
+    .square.hint-from, .square.hint-to { box-shadow: inset 0 0 0 4px var(--cp-success); }
+    .thinking { margin: 8px 0 0; color: var(--cp-accent); font-weight: 700; min-height: 1.2em; }
+    .legend-dot.hint { background: var(--cp-success); }
+    .legend-dot.last { background: var(--cp-accent); }
     .square.selected { box-shadow: inset 0 0 0 4px var(--cp-link); }
     .square.target::after {
       content: "";
@@ -539,6 +543,7 @@
         <button id="play-toggle" type="button">Pause</button>
         <button id="step" type="button">Next ply</button>
         <button id="run-out" type="button" class="primary">Run to result</button>
+        <button id="hint" type="button" hidden>Hint</button>
         <button id="undo" type="button" hidden>Undo</button>
         <button id="new-game" type="button" class="primary" hidden>New game</button>
       </div>
@@ -569,6 +574,7 @@
             <span class="legend-item"><span class="legend-dot last"></span> Last move</span>
             <span class="legend-item"><span class="legend-dot jumped"></span> Captured square</span>
             <span class="legend-item"><span class="legend-dot target"></span> Legal square</span>
+            <span class="legend-item"><span class="legend-dot hint"></span> Hint</span>
           </div>
           <span id="last-move">No move yet.</span>
         </div>
@@ -584,6 +590,7 @@
         <div class="elapsed-number" id="move-counter">0</div>
         <p class="small" id="turn-label">Black to move</p>
         <p class="small" id="move-hint">Select a piece, then a highlighted square.</p>
+        <p id="thinking" class="thinking" hidden>Thinking…</p>
         <div class="verdict-card" id="verdict" data-state="playing">
           <p class="verdict-kicker" id="verdict-kicker">Result</p>
           <h2 class="verdict-title" id="verdict-title">In progress</h2>
@@ -593,7 +600,8 @@
           <div class="stat"><span>Full moves</span><strong id="full-moves">0</strong></div>
           <div class="stat"><span>Black pieces</span><strong id="black-count">12</strong></div>
           <div class="stat"><span>Red pieces</span><strong id="red-count">12</strong></div>
-          <div class="stat"><span>Captures</span><strong id="capture-count">0</strong></div>
+          <div class="stat"><span>Captured by Black</span><strong id="black-captured">0</strong></div>
+          <div class="stat"><span>Captured by Red</span><strong id="red-captured">0</strong></div>
           <div class="stat"><span>Plies since capture or king</span><strong id="quiet-count">0</strong></div>
         </div>
         <p class="section-label board-record-label">Board this ply</p>
@@ -620,6 +628,14 @@
             <option value="human">Human vs human</option>
           </select>
         </label>
+        <label class="control">Difficulty
+          <select id="difficulty">
+            <option value="beginner">Beginner</option>
+            <option value="casual">Casual</option>
+            <option value="club">Club</option>
+            <option value="expert" selected>Expert</option>
+          </select>
+        </label>
         <label class="control">Black strategy
           <select id="black-strategy">
             <option value="positional" selected>Positional</option>
@@ -634,8 +650,8 @@
             <option value="random">Random (seeded)</option>
           </select>
         </label>
-        <label class="control">Search depth (1–4 plies)
-          <input id="depth" type="number" min="1" max="4" step="1" value="3" required>
+        <label class="control">Search depth (1–10 plies)
+          <input id="depth" type="number" min="1" max="10" step="1" value="7" required>
         </label>
         <label class="control">First move
           <select id="first-player">
@@ -664,7 +680,7 @@
       <div class="settings-actions">
         <button id="replay" type="submit" class="primary">Replay seed</button>
         <button id="new-seed" type="button">Random seed &amp; watch</button>
-        <p class="small">In a human game, click or tap a piece, then a highlighted square. The computer replies after the playback delay. Instant speed answers at once. Add <code>mode=human-black</code>, <code>mode=human-red</code>, <code>mode=human</code>, or <code>mode=computer</code> to the page address.</p>
+        <p class="small">Difficulty sets a depth and a fixed node budget so the same seed and settings replay the same moves. Depth and strategy still override that for a custom search. In a human game, click a piece, then a highlighted square. Hint shows the engine's move. Add <code>level=expert</code> and <code>mode=human-black</code> to the page address.</p>
       </div>
     </form>
 
@@ -727,19 +743,19 @@
       const PRESETS = {
         classic: {
           seed: "checkers-01", blackStrategy: "positional", redStrategy: "positional",
-          depth: 3, noProgressLimit: 80, maxPlies: 400, firstPlayer: "black", speed: "600"
+          depth: 5, level: "club", noProgressLimit: 80, maxPlies: 400, firstPlayer: "black", speed: "600"
         },
         grind: {
           seed: "material-grind", blackStrategy: "material", redStrategy: "material",
-          depth: 3, noProgressLimit: 80, maxPlies: 400, firstPlayer: "black", speed: "250"
+          depth: 5, level: "club", noProgressLimit: 80, maxPlies: 400, firstPlayer: "black", speed: "250"
         },
         chaos: {
           seed: "coin-flip", blackStrategy: "random", redStrategy: "random",
-          depth: 1, noProgressLimit: 60, maxPlies: 240, firstPlayer: "black", speed: "250"
+          depth: 2, level: "beginner", noProgressLimit: 60, maxPlies: 240, firstPlayer: "black", speed: "250"
         },
         mismatch: {
           seed: "tutor-vs-chance", blackStrategy: "positional", redStrategy: "random",
-          depth: 3, noProgressLimit: 80, maxPlies: 400, firstPlayer: "black", speed: "600"
+          depth: 4, level: "casual", noProgressLimit: 80, maxPlies: 400, firstPlayer: "black", speed: "600"
         }
       };
 
@@ -778,7 +794,7 @@
         const cfg = { ...DEFAULTS, ...(options || {}) };
         delete cfg.board;
         cfg.seed = String(cfg.seed || DEFAULTS.seed).trim() || DEFAULTS.seed;
-        cfg.depth = clamp(Number(cfg.depth) || DEFAULTS.depth, 1, 4);
+        cfg.depth = clamp(Number(cfg.depth) || DEFAULTS.depth, 1, 12);
         cfg.noProgressLimit = clamp(Number(cfg.noProgressLimit) || DEFAULTS.noProgressLimit, 2, 500);
         cfg.maxPlies = clamp(Number(cfg.maxPlies) || DEFAULTS.maxPlies, 2, 5000);
         if (!STRATEGIES[cfg.blackStrategy]) cfg.blackStrategy = DEFAULTS.blackStrategy;
@@ -1070,7 +1086,7 @@
         return next;
       }
 
-      function evaluate(game, strategy) {
+      function evaluateLegacy(game, strategy) {
         let score = 0;
         for (let r = 0; r < 8; r++) {
           for (let c = 0; c < 8; c++) {
@@ -1097,19 +1113,19 @@
         return score;
       }
 
-      function negamax(game, depth, alpha, beta, strategy) {
+      function negamaxLegacy(game, depth, alpha, beta, strategy) {
         if (game.result) {
           if (game.result.type === "draw") return 0;
           const magnitude = 100000 - game.ply;
           return game.result.winner === game.turn ? magnitude : -magnitude;
         }
-        if (depth <= 0) return evaluate(game, strategy);
+        if (depth <= 0) return evaluateLegacy(game, strategy);
         const moves = legalMoves(game);
         if (moves.length === 0) return -(100000 - game.ply);
         let best = -Infinity;
         for (let i = 0; i < moves.length; i++) {
           const next = applyMove(game, moves[i]);
-          const score = -negamax(next, depth - 1, -beta, -alpha, strategy);
+          const score = -negamaxLegacy(next, depth - 1, -beta, -alpha, strategy);
           if (score > best) best = score;
           if (score > alpha) alpha = score;
           if (alpha >= beta) break;
@@ -1117,7 +1133,7 @@
         return best;
       }
 
-      function chooseMove(game, strategy, depth, rng) {
+      function chooseMoveLegacy(game, strategy, depth, rng) {
         const moves = legalMoves(game).slice().sort((a, b) => (a.notation < b.notation ? -1 : a.notation > b.notation ? 1 : 0));
         if (moves.length === 0) return null;
         if (strategy === "random") return moves[Math.floor(rng() * moves.length)];
@@ -1127,7 +1143,7 @@
         const plyDepth = clamp(depth, 1, 4);
         for (let i = 0; i < moves.length; i++) {
           const next = applyMove(game, moves[i]);
-          const score = -negamax(next, plyDepth - 1, -Infinity, Infinity, strategy);
+          const score = -negamaxLegacy(next, plyDepth - 1, -Infinity, Infinity, strategy);
           if (score > best) {
             best = score;
             tied.length = 0;
@@ -1138,6 +1154,404 @@
         }
         if (tied.length === 1) return tied[0];
         return tied[Math.floor(rng() * tied.length)];
+      }
+
+      const LEVELS = {
+        beginner: { depth: 2, nodes: 2500, quiescence: false, strategy: "positional", label: "Beginner" },
+        casual: { depth: 4, nodes: 14000, quiescence: true, strategy: "positional", label: "Casual" },
+        club: { depth: 5, nodes: 40000, quiescence: true, strategy: "positional", label: "Club" },
+        expert: { depth: 7, nodes: 100000, quiescence: true, strategy: "positional", label: "Expert" }
+      };
+
+      function normalizeLevel(level) {
+        const value = String(level || "").trim().toLowerCase();
+        if (LEVELS[value]) return value;
+        if (value === "easy" || value === "weak") return "beginner";
+        if (value === "medium" || value === "normal") return "casual";
+        if (value === "hard" || value === "strong") return "expert";
+        return "";
+      }
+
+      function nodesForDepth(depth) {
+        const table = [0, 500, 2500, 8000, 16000, 40000, 70000, 100000, 140000, 180000, 180000, 180000, 180000];
+        const d = clamp(Number(depth) || 1, 1, 12);
+        return table[d];
+      }
+
+      const ZOBRIST = (() => {
+        const pieces = ["b", "B", "r", "R"];
+        const table = { turn: hashSeed("checkers-turn") >>> 0 };
+        for (let p = 0; p < pieces.length; p++) {
+          const rows = new Uint32Array(64);
+          for (let sq = 0; sq < 64; sq++) rows[sq] = hashSeed(pieces[p] + "#" + sq) >>> 0;
+          table[pieces[p]] = rows;
+        }
+        return table;
+      })();
+
+      function hashBoard(board, turn) {
+        let hash = turn === "red" ? ZOBRIST.turn : 0;
+        for (let r = 0; r < 8; r++) {
+          const row = board[r];
+          for (let c = 0; c < 8; c++) {
+            const piece = row[c];
+            if (piece) hash ^= ZOBRIST[piece][(r << 3) | c];
+          }
+        }
+        return hash >>> 0;
+      }
+
+      function createTT() {
+        const size = 1 << 16;
+        const mask = size - 1;
+        const keys = new Uint32Array(size);
+        const used = new Uint8Array(size);
+        const depths = new Int16Array(size);
+        const scores = new Int32Array(size);
+        const flags = new Uint8Array(size);
+        const moves = new Array(size);
+        return {
+          probe(key) {
+            const index = key & mask;
+            if (!used[index] || keys[index] !== key) return null;
+            return { depth: depths[index], score: scores[index], flag: flags[index], move: moves[index] };
+          },
+          store(key, depth, score, flag, move) {
+            const index = key & mask;
+            if (used[index] && keys[index] === key && depths[index] > depth) return;
+            used[index] = 1;
+            keys[index] = key;
+            depths[index] = depth;
+            scores[index] = score;
+            flags[index] = flag;
+            moves[index] = move;
+          }
+        };
+      }
+
+      function applySearch(node, move) {
+        const board = cloneBoard(node.board);
+        const piece = board[move.from.r][move.from.c];
+        const side = pieceSide(piece);
+        board[move.from.r][move.from.c] = null;
+        for (let i = 0; i < move.captures.length; i++) {
+          board[move.captures[i].r][move.captures[i].c] = null;
+        }
+        const promoted = !isKing(piece) && move.to.r === promoRank(side);
+        board[move.to.r][move.to.c] = promoted ? kingChar(side) : piece;
+        return { board, turn: opponent(side), ply: (node.ply || 0) + 1, result: null };
+      }
+
+      function pieceValue(piece) {
+        return isKing(piece) ? 310 : 100;
+      }
+
+      function evaluateStrong(node, strategy) {
+        const board = node.board;
+        const me = node.turn;
+        let score = 0;
+        let total = 0;
+        let myMat = 0;
+        let oppMat = 0;
+        let myMen = 0;
+        let oppMen = 0;
+        let myBack = 0;
+        let oppBack = 0;
+        const men = [];
+        const kings = [];
+        for (let r = 0; r < 8; r++) {
+          const row = board[r];
+          for (let c = 0; c < 8; c++) {
+            const piece = row[c];
+            const side = pieceSide(piece);
+            if (!side) continue;
+            total += 1;
+            const king = isKing(piece);
+            const mine = side === me;
+            let value = pieceValue(piece);
+            if (king) kings.push({ r, c, side, piece });
+            else men.push({ r, c, side });
+            if (strategy !== "material") {
+              const edge = c === 0 || c === 7;
+              if (!king) {
+                const advance = side === "black" ? (7 - r) : r;
+                value += advance * 7;
+                if ((side === "black" && r === 1) || (side === "red" && r === 6)) value += 22;
+                if ((side === "black" && r === 7) || (side === "red" && r === 0)) {
+                  value += 18;
+                  if (mine) myBack += 1;
+                  else oppBack += 1;
+                }
+                if (edge) value -= 8;
+                else if (c >= 2 && c <= 5) value += 5;
+                const dirs = MAN_DIRS[side];
+                for (let d = 0; d < dirs.length; d++) {
+                  const nr = r + dirs[d][0];
+                  const nc = c + dirs[d][1];
+                  if (inBounds(nr, nc) && !board[nr][nc]) value += 2;
+                }
+              } else {
+                if (edge) value -= 8;
+                const fileCenter = Math.min(Math.abs(c - 3), Math.abs(c - 4));
+                value += (3 - fileCenter) * 4;
+                let steps = 0;
+                for (let d = 0; d < KING_DIRS.length; d++) {
+                  const nr = r + KING_DIRS[d][0];
+                  const nc = c + KING_DIRS[d][1];
+                  if (inBounds(nr, nc) && !board[nr][nc]) steps += 1;
+                }
+                if (steps <= 1) value -= 36;
+                else value += steps * 3;
+              }
+            } else if (!king) {
+              const advance = side === "black" ? (7 - r) : r;
+              value += advance * 4;
+            }
+            if (mine) {
+              myMat += pieceValue(piece);
+              if (!king) myMen += 1;
+              score += value;
+            } else {
+              oppMat += pieceValue(piece);
+              if (!king) oppMen += 1;
+              score -= value;
+            }
+          }
+        }
+        if (strategy === "material") return score;
+        for (let i = 0; i < men.length; i++) {
+          const man = men[i];
+          let blocked = false;
+          if (man.side === "black") {
+            for (let rr = 0; rr <= man.r && !blocked; rr++) {
+              for (let cc = 0; cc < 8; cc++) {
+                if (pieceSide(board[rr][cc]) === "red") { blocked = true; break; }
+              }
+            }
+          } else {
+            for (let rr = man.r; rr < 8 && !blocked; rr++) {
+              for (let cc = 0; cc < 8; cc++) {
+                if (pieceSide(board[rr][cc]) === "black") { blocked = true; break; }
+              }
+            }
+          }
+          if (!blocked) {
+            const bonus = 28 + (man.side === "black" ? (7 - man.r) : man.r) * 6;
+            score += man.side === me ? bonus : -bonus;
+          }
+        }
+        if (total <= 10) {
+          for (let i = 0; i < kings.length; i++) {
+            const king = kings[i];
+            const fileCenter = Math.min(Math.abs(king.c - 3), Math.abs(king.c - 4));
+            const rankCenter = Math.min(Math.abs(king.r - 3), Math.abs(king.r - 4));
+            const bonus = (3 - fileCenter) * 6 + (3 - rankCenter) * 6;
+            score += king.side === me ? bonus : -bonus;
+          }
+          const advantage = myMat - oppMat;
+          if (advantage >= 100) score += (12 - total) * 8;
+          else if (advantage <= -100) score -= (12 - total) * 4;
+        }
+        if (myBack === 0 && oppMen > 0) score -= 12;
+        if (oppBack === 0 && myMen > 0) score += 12;
+        return score;
+      }
+
+      function moveRank(move, ttMove, ply, board, ctx) {
+        let rank = 0;
+        if (ttMove && move.notation === ttMove) rank += 100000000;
+        if (move.captures.length > 0) {
+          let captured = 0;
+          for (let i = 0; i < move.captures.length; i++) {
+            const cap = move.captures[i];
+            captured += pieceValue(board[cap.r][cap.c]);
+          }
+          rank += 1000000 + captured + move.captures.length * 50;
+        }
+        if (move.promote) rank += 500000;
+        const killers = ctx.killers[ply];
+        if (killers && (killers[0] === move.notation || killers[1] === move.notation)) rank += 200000;
+        rank += ctx.history[move.notation] || 0;
+        return rank;
+      }
+
+      function orderMoves(moves, ttMove, ply, board, ctx) {
+        const ranked = moves.map((move, index) => ({ move, index, rank: moveRank(move, ttMove, ply, board, ctx) }));
+        ranked.sort((a, b) => b.rank - a.rank || a.index - b.index);
+        for (let i = 0; i < moves.length; i++) moves[i] = ranked[i].move;
+      }
+
+      function noteKiller(ctx, ply, notation) {
+        if (!ctx.killers[ply]) ctx.killers[ply] = [null, null];
+        const slot = ctx.killers[ply];
+        if (slot[0] === notation) return;
+        slot[1] = slot[0];
+        slot[0] = notation;
+      }
+
+      function negamax(node, depth, alpha, beta, ply, ctx) {
+        ctx.nodes += 1;
+        if (ctx.nodes > ctx.budget) {
+          ctx.aborted = true;
+          return evaluateStrong(node, ctx.strategy);
+        }
+        const key = hashBoard(node.board, node.turn);
+        const hit = ctx.tt.probe(key);
+        if (hit && hit.depth >= depth) {
+          if (hit.flag === 0) return hit.score;
+          if (hit.flag === 1 && hit.score >= beta) return hit.score;
+          if (hit.flag === 2 && hit.score <= alpha) return hit.score;
+        }
+        if (countSide(node.board, node.turn).total === 0) return -(100000 - ply);
+        const moves = legalMoves(node);
+        if (moves.length === 0) return -(100000 - ply);
+        const forced = moves[0].captures.length > 0;
+        if (depth <= 0) {
+          if (forced && ctx.quiescence && ply < 20) {
+            return quiesce(node, alpha, beta, ply, ctx, moves);
+          }
+          return evaluateStrong(node, ctx.strategy);
+        }
+        orderMoves(moves, hit && hit.move, ply, node.board, ctx);
+        let best = -100000000;
+        let bestMove = moves[0].notation;
+        let flag = 2;
+        for (let i = 0; i < moves.length; i++) {
+          if (ctx.nodes > ctx.budget) {
+            ctx.aborted = true;
+            break;
+          }
+          const score = -negamax(applySearch(node, moves[i]), depth - 1, -beta, -alpha, ply + 1, ctx);
+          if (score > best) {
+            best = score;
+            bestMove = moves[i].notation;
+          }
+          if (score > alpha) {
+            alpha = score;
+            flag = 0;
+          }
+          if (alpha >= beta) {
+            flag = 1;
+            noteKiller(ctx, ply, moves[i].notation);
+            ctx.history[moves[i].notation] = (ctx.history[moves[i].notation] || 0) + depth * depth;
+            break;
+          }
+        }
+        if (!ctx.aborted) ctx.tt.store(key, depth, best, flag, bestMove);
+        return best;
+      }
+
+      function quiesce(node, alpha, beta, ply, ctx, moves) {
+        orderMoves(moves, null, ply, node.board, ctx);
+        let best = -100000000;
+        for (let i = 0; i < moves.length; i++) {
+          if (ctx.nodes > ctx.budget) {
+            ctx.aborted = true;
+            break;
+          }
+          const score = -negamax(applySearch(node, moves[i]), 0, -beta, -alpha, ply + 1, ctx);
+          if (score > best) best = score;
+          if (score > alpha) alpha = score;
+          if (alpha >= beta) break;
+        }
+        return best === -100000000 ? evaluateStrong(node, ctx.strategy) : best;
+      }
+
+      function createSearchContext(options) {
+        const depth = clamp(Number(options.depth) || 1, 1, 12);
+        return {
+          nodes: 0,
+          budget: options.nodes || nodesForDepth(depth),
+          aborted: false,
+          strategy: options.strategy || "positional",
+          quiescence: options.quiescence !== false,
+          tt: createTT(),
+          killers: [],
+          history: Object.create(null)
+        };
+      }
+
+      function searchRoot(game, depth, ctx) {
+        const moves = legalMoves(game);
+        if (moves.length === 0) return { move: null, score: -(100000), depth };
+        orderMoves(moves, ctx.ttMove || null, 0, game.board, ctx);
+        let bestScore = -100000000;
+        let tied = [];
+        let alpha = -100000000;
+        const beta = 100000000;
+        for (let i = 0; i < moves.length; i++) {
+          if (ctx.nodes > ctx.budget) {
+            ctx.aborted = true;
+            break;
+          }
+          const score = -negamax(applySearch(game, moves[i]), depth - 1, -beta, -alpha, 1, ctx);
+          if (score > bestScore) {
+            bestScore = score;
+            tied = [moves[i]];
+          } else if (score === bestScore) {
+            tied.push(moves[i]);
+          }
+          if (score > alpha) alpha = score;
+        }
+        tied.sort((a, b) => (a.notation < b.notation ? -1 : a.notation > b.notation ? 1 : 0));
+        const bestMove = tied[0] || moves[0];
+        if (!ctx.aborted) ctx.ttMove = bestMove.notation;
+        return { move: bestMove, tied, score: bestScore, depth, nodes: ctx.nodes };
+      }
+
+      function chooseEngineMove(game, options) {
+        const settings = options || {};
+        const strategy = settings.strategy || "positional";
+        const moves = legalMoves(game);
+        if (moves.length === 0) return null;
+        if (strategy === "random") {
+          const ordered = moves.slice().sort((a, b) => (a.notation < b.notation ? -1 : a.notation > b.notation ? 1 : 0));
+          const rng = settings.rng || createRng(String(settings.seed || "random"));
+          return ordered[Math.floor(rng() * ordered.length)];
+        }
+        if (moves.length === 1) return moves[0];
+        const depth = clamp(Number(settings.depth) || 1, 1, 12);
+        const ctx = createSearchContext(settings);
+        let best = null;
+        for (let current = 1; current <= depth; current++) {
+          ctx.aborted = false;
+          const found = searchRoot(game, current, ctx);
+          if (ctx.aborted) break;
+          best = found;
+          if (found.score > 90000 || found.score < -90000) break;
+        }
+        const tied = (best && best.tied && best.tied.length ? best.tied : [best ? best.move : moves[0]])
+          .slice()
+          .sort((a, b) => (a.notation < b.notation ? -1 : a.notation > b.notation ? 1 : 0));
+        const rng = settings.rng || createRng(String(settings.seed || "checkers") + "|root|" + positionKey(game));
+        return tied[Math.floor(rng() * tied.length)];
+      }
+
+      function chooseMove(game, strategy, depth, rng) {
+        return chooseEngineMove(game, {
+          strategy: strategy,
+          depth: depth,
+          rng: rng,
+          quiescence: strategy !== "random" && Number(depth) >= 2,
+          nodes: nodesForDepth(depth)
+        });
+      }
+
+      function hintMove(game, options) {
+        const move = chooseEngineMove(game, options || { strategy: "positional", depth: 4, quiescence: true });
+        if (!move) return null;
+        const legal = legalMoves(game);
+        for (let i = 0; i < legal.length; i++) {
+          if (legal[i].notation === move.notation) return legal[i];
+        }
+        return null;
+      }
+
+      function searchToDepth(game, options) {
+        const started = typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
+        const move = chooseEngineMove(game, options);
+        const elapsed = (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now()) - started;
+        return { move, ms: elapsed };
       }
 
       function describeResult(game) {
@@ -1430,6 +1844,13 @@
         formatBoard,
         initialBoard,
         chooseMove,
+        chooseMoveLegacy,
+        chooseEngineMove,
+        hintMove,
+        searchToDepth,
+        LEVELS,
+        nodesForDepth,
+        normalizeLevel,
         createRng,
         normalizeMode,
         isHumanTurn,
@@ -1467,7 +1888,8 @@
         fullMoves: document.getElementById("full-moves"),
         blackCount: document.getElementById("black-count"),
         redCount: document.getElementById("red-count"),
-        captureCount: document.getElementById("capture-count"),
+        blackCaptured: document.getElementById("black-captured"),
+        redCaptured: document.getElementById("red-captured"),
         quietCount: document.getElementById("quiet-count"),
         verdict: document.getElementById("verdict"),
         verdictKicker: document.getElementById("verdict-kicker"),
@@ -1483,10 +1905,13 @@
         runOut: document.getElementById("run-out"),
         undo: document.getElementById("undo"),
         newGame: document.getElementById("new-game"),
+        hintButton: document.getElementById("hint"),
+        thinking: document.getElementById("thinking"),
         replay: document.getElementById("replay"),
         newSeed: document.getElementById("new-seed"),
         hint: document.getElementById("move-hint"),
         mode: document.getElementById("play-mode"),
+        level: document.getElementById("difficulty"),
         seed: document.getElementById("seed"),
         speed: document.getElementById("sim-speed"),
         black: document.getElementById("black-strategy"),
@@ -1504,6 +1929,10 @@
       let selected = null;
       let hint = "Select a piece, then a highlighted square.";
       let undoStack = [];
+      let busy = false;
+      let searchToken = 0;
+      let hinted = null;
+      let thinkNote = "Thinking…";
 
       function piecePhrase(counts) {
         if (!counts.kings) return String(counts.total);
@@ -1514,6 +1943,8 @@
       function stopTimer() {
         if (timer) clearTimeout(timer);
         timer = 0;
+        searchToken += 1;
+        busy = false;
       }
 
       function readConfig() {
@@ -1541,7 +1972,21 @@
       }
 
       function ourTurn() {
-        return Boolean(match) && !match.game.result && isHumanTurn(currentMode(), match.game.turn);
+        return Boolean(match) && !busy && !match.game.result && isHumanTurn(currentMode(), match.game.turn);
+      }
+
+      function engineSettings(strategy) {
+        const depth = clamp(Number(els.depth.value) || 3, 1, 12);
+        const level = normalizeLevel(els.level.value);
+        const spec = level ? LEVELS[level] : null;
+        const beginnerShallow = level === "beginner" && depth <= LEVELS.beginner.depth;
+        return {
+          strategy: strategy,
+          depth: depth,
+          nodes: spec && depth === spec.depth ? spec.nodes : nodesForDepth(depth),
+          quiescence: beginnerShallow ? false : depth >= 2 && strategy !== "random",
+          seed: match ? match.cfg.seed : els.seed.value
+        };
       }
 
       function syncStrategyLocks() {
@@ -1594,8 +2039,11 @@
         const selectableKeys = new Set(selectable.map((sq) => sq.r + "," + sq.c));
         const landingKeys = new Set(landings.map((sq) => sq.r + "," + sq.c));
         els.board.replaceChildren();
-        const last = new Set((game.lastMove ? game.lastMove.path : []).map((sq) => sq.r + "," + sq.c));
+        const lastFrom = game.lastMove ? game.lastMove.from.r + "," + game.lastMove.from.c : "";
+        const lastTo = game.lastMove ? game.lastMove.to.r + "," + game.lastMove.to.c : "";
         const jumped = new Set((game.lastMove ? game.lastMove.captures : []).map((sq) => sq.r + "," + sq.c));
+        const hintFrom = hinted ? hinted.from.r + "," + hinted.from.c : "";
+        const hintTo = hinted ? hinted.to.r + "," + hinted.to.c : "";
         if (pending) {
           for (let i = 0; i < pending.step; i++) {
             const cap = pending.moves[0].captures[i];
@@ -1609,8 +2057,11 @@
             const key = r + "," + c;
             const dark = (r + c) % 2 === 1;
             const classes = ["square", dark ? "dark" : "light"];
-            if (last.has(key)) classes.push("last");
+            if (key === lastFrom) classes.push("last-from");
+            if (key === lastTo) classes.push("last-to");
             if (jumped.has(key)) classes.push("jumped");
+            if (key === hintFrom) classes.push("hint-from");
+            if (key === hintTo) classes.push("hint-to");
             if (fromSquare && fromSquare.r === r && fromSquare.c === c && ourTurn()) classes.push("selected");
             if (landingKeys.has(key)) classes.push("target");
             if (selectableKeys.has(key)) classes.push("selectable");
@@ -1627,6 +2078,10 @@
             if (classes.includes("selected")) label += ", selected";
             if (classes.includes("target")) label += ", legal destination";
             else if (classes.includes("selectable")) label += ", can move";
+            if (classes.includes("last-from")) label += ", last move from";
+            if (classes.includes("last-to")) label += ", last move to";
+            if (classes.includes("jumped")) label += ", captured";
+            if (classes.includes("hint-from") || classes.includes("hint-to")) label += ", hinted";
             square.setAttribute("aria-label", label);
             if (classes.includes("selected")) square.setAttribute("aria-pressed", "true");
             if (piece) {
@@ -1656,7 +2111,8 @@
         els.fullMoves.textContent = String(game.ply === 0 ? 0 : Math.ceil(game.ply / 2));
         els.blackCount.textContent = piecePhrase(black);
         els.redCount.textContent = piecePhrase(red);
-        els.captureCount.textContent = String(game.captures.black + game.captures.red);
+        els.blackCaptured.textContent = String(game.captures.black);
+        els.redCaptured.textContent = String(game.captures.red);
         els.quietCount.textContent = String(game.noProgress);
         els.boardText.textContent = formatBoard(view);
         els.activeSeed.textContent = match.cfg.seed;
@@ -1667,13 +2123,17 @@
         els.verdictKicker.textContent = ended ? "Final result" : "Result";
         syncStrategyLocks();
 
+        if (els.thinking) {
+          els.thinking.hidden = !busy;
+          els.thinking.textContent = thinkNote;
+        }
         if (!ended && humans) {
           const actor = sideName(game.turn);
           const yours = isHumanTurn(mode, game.turn);
-          els.turnLabel.textContent = yours ? "Your turn · " + actor : actor + " to move · computer";
-          els.status.dataset.state = yours ? "paused" : "running";
-          els.statusText.textContent = yours ? actor + " · " + hint : actor + " to move · computer";
-          if (els.hint) els.hint.textContent = yours ? hint : "The computer is using depth " + match.cfg.depth + ".";
+          els.turnLabel.textContent = busy && !yours ? actor + " to move · computer" : yours ? "Your turn · " + actor : actor + " to move · computer";
+          els.status.dataset.state = busy ? "running" : yours ? "paused" : "running";
+          els.statusText.textContent = busy ? thinkNote : yours ? actor + " · " + hint : actor + " to move · computer";
+          if (els.hint) els.hint.textContent = busy ? thinkNote : yours ? hint : "The computer is using depth " + match.cfg.depth + ".";
         } else if (!ended) {
           els.turnLabel.textContent = sideName(game.turn) + " to move";
           els.status.dataset.state = playing ? "running" : "paused";
@@ -1713,7 +2173,9 @@
         els.step.hidden = humans;
         els.runOut.hidden = humans;
         els.undo.hidden = !humans;
+        els.hintButton.hidden = !humans;
         els.newGame.hidden = !humans;
+        els.hintButton.disabled = !ourTurn();
         els.playToggle.textContent = ended ? "Watch again" : playing ? "Pause" : "Play";
         els.step.disabled = ended;
         els.runOut.disabled = ended;
@@ -1723,7 +2185,8 @@
       }
 
       function matchupText(mode) {
-        const depth = "depth " + match.cfg.depth;
+        const levelName = LEVELS[normalizeLevel(els.level.value)] ? LEVELS[normalizeLevel(els.level.value)].label : "Custom";
+        const depth = levelName + " · depth " + match.cfg.depth;
         if (mode === "human-black") return "You play Black · computer plays Red " + STRATEGIES[match.cfg.redStrategy].toLowerCase() + " · " + depth;
         if (mode === "human-red") return "You play Red · computer plays Black " + STRATEGIES[match.cfg.blackStrategy].toLowerCase() + " · " + depth;
         if (mode === "human") return "Two players on this device · " + depth;
@@ -1775,22 +2238,60 @@
         match.history.push(result.move);
         pending = null;
         selected = null;
+        hinted = null;
         hint = "Select a piece, then a highlighted square.";
         render();
         queueComputer();
       }
 
-      function playComputerPly() {
-        const reply = computerReply(humanState(), {
-          seed: match.cfg.seed,
-          depth: match.cfg.depth,
-          blackStrategy: match.cfg.blackStrategy,
-          redStrategy: match.cfg.redStrategy,
-          noProgressLimit: match.cfg.noProgressLimit,
-          maxPlies: match.cfg.maxPlies,
-          firstPlayer: match.cfg.firstPlayer
-        });
-        if (!reply.ok || !reply.move) {
+      function searchChunked(game, strategy, onDone) {
+        const token = ++searchToken;
+        const settings = engineSettings(strategy);
+        const started = typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
+        const ctx = createSearchContext(settings);
+        let depth = 1;
+        let best = null;
+        busy = true;
+        thinkNote = "Thinking…";
+        if (els.thinking) {
+          els.thinking.hidden = false;
+          els.thinking.textContent = thinkNote;
+        }
+        if (els.statusText) els.statusText.textContent = thinkNote;
+        function finish() {
+          if (token !== searchToken) return;
+          busy = false;
+          const elapsed = (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now()) - started;
+          const pool = best && best.tied && best.tied.length ? best.tied : legalMoves(game);
+          const tied = pool.slice().sort((a, b) => (a.notation < b.notation ? -1 : a.notation > b.notation ? 1 : 0));
+          const rng = createRng(String(settings.seed || "checkers") + "|root|" + positionKey(game));
+          const move = tied.length ? tied[Math.floor(rng() * tied.length)] : null;
+          onDone(move, { ms: elapsed, depth: best ? best.depth : 0, nodes: ctx.nodes });
+        }
+        function step() {
+          if (token !== searchToken) return;
+          ctx.aborted = false;
+          const found = searchRoot(game, depth, ctx);
+          if (token !== searchToken) return;
+          if (!ctx.aborted && found && found.move) {
+            best = found;
+            best.depth = depth;
+            thinkNote = "Thinking… depth " + depth;
+            if (els.thinking) els.thinking.textContent = thinkNote;
+          }
+          const mate = best && (best.score > 90000 || best.score < -90000);
+          if (ctx.aborted || depth >= settings.depth || mate) {
+            finish();
+            return;
+          }
+          depth += 1;
+          setTimeout(step, 0);
+        }
+        setTimeout(step, 0);
+      }
+
+      function applyEngineMove(move) {
+        if (!move) {
           if (!match.game.result) {
             match.game = cloneGame(match.game);
             match.game.result = { type: "win", winner: opponent(match.game.turn), reason: "no-moves" };
@@ -1798,10 +2299,11 @@
           return;
         }
         undoStack.push(snapshotMatch());
-        match.game = reply.state.game;
-        match.history.push(reply.move);
+        match.game = applyMove(match.game, move);
+        match.history.push(move);
         pending = null;
         selected = null;
+        hinted = null;
       }
 
       function sideForPly(index, firstPlayer) {
@@ -1809,21 +2311,22 @@
       }
 
       function schedule() {
-        if (!playing || !match || match.game.result) return;
+        if (!playing || !match || match.game.result || busy) return;
         const delay = Number(els.speed.value);
-        if (!(delay > 0)) {
-          match.playAll();
-          playing = false;
-          render();
-          return;
-        }
         timer = setTimeout(() => {
           timer = 0;
-          if (!playing || match.game.result) return;
-          match.step();
+          if (!playing || !match || match.game.result) return;
+          const side = match.game.turn;
+          const strategy = side === "black" ? match.cfg.blackStrategy : match.cfg.redStrategy;
+          thinkNote = "Thinking…";
           render();
-          schedule();
-        }, delay);
+          searchChunked(match.game, strategy, (move) => {
+            if (!playing || !match || match.game.result || match.game.turn !== side) return;
+            applyEngineMove(move);
+            render();
+            if (playing && match && !match.game.result) schedule();
+          });
+        }, delay > 0 ? delay : 0);
       }
 
       function makeSeed() {
@@ -1839,10 +2342,17 @@
         const delay = Number(els.speed.value);
         timer = setTimeout(() => {
           timer = 0;
-          if (!match || match.game.result || ourTurn()) return;
-          playComputerPly();
-          hint = match.game.result ? hint : "Select a piece, then a highlighted square.";
+          if (!match || match.game.result || isHumanTurn(currentMode(), match.game.turn)) return;
+          const side = match.game.turn;
+          const strategy = side === "black" ? match.cfg.blackStrategy : match.cfg.redStrategy;
+          thinkNote = "Thinking…";
           render();
+          searchChunked(match.game, strategy, (move) => {
+            if (!match || match.game.result || match.game.turn !== side) return;
+            applyEngineMove(move);
+            hint = match.game.result ? hint : "Select a piece, then a highlighted square.";
+            render();
+          });
         }, delay > 0 ? delay : 0);
       }
 
@@ -1891,6 +2401,7 @@
         els.maxPlies.value = String(cfg.maxPlies);
         pending = null;
         selected = null;
+        hinted = null;
         undoStack = [];
         hint = "Select a piece, then a highlighted square.";
         match = createMatch(cfg);
@@ -1900,16 +2411,9 @@
           queueComputer();
           return;
         }
-        const delay = Number(els.speed.value);
-        if (delay > 0) {
-          playing = true;
-          render();
-          schedule();
-        } else {
-          playing = false;
-          match.playAll();
-          render();
-        }
+        playing = true;
+        render();
+        schedule();
       }
 
       function applyQuery() {
@@ -1933,6 +2437,27 @@
         if (first === "black" || first === "red") els.first.value = first;
         const mode = params.get("mode");
         if (mode) els.mode.value = normalizeMode(mode);
+        const level = params.get("level") || params.get("difficulty");
+        const named = normalizeLevel(level);
+        if (named) {
+          els.level.value = named;
+          if (!params.get("depth")) els.depth.value = String(LEVELS[named].depth);
+          if (!params.get("black") && currentMode() !== "human-black" && currentMode() !== "human") {
+            els.black.value = LEVELS[named].strategy;
+          }
+          if (!params.get("red") && currentMode() !== "human-red" && currentMode() !== "human") {
+            els.red.value = LEVELS[named].strategy;
+          }
+        }
+      }
+
+      function applyDifficulty(level) {
+        const named = normalizeLevel(level);
+        if (!named) return;
+        els.level.value = named;
+        els.depth.value = String(LEVELS[named].depth);
+        if (currentMode() !== "human-black" && currentMode() !== "human") els.black.value = LEVELS[named].strategy;
+        if (currentMode() !== "human-red" && currentMode() !== "human") els.red.value = LEVELS[named].strategy;
       }
 
       els.playToggle.addEventListener("click", () => {
@@ -1956,10 +2481,10 @@
 
       els.runOut.addEventListener("click", () => {
         if (!match || match.game.result || humanPlaying()) return;
-        playing = false;
+        playing = true;
+        els.speed.value = "0";
         stopTimer();
-        match.playAll();
-        render();
+        schedule();
       });
 
       els.speed.addEventListener("change", () => {
@@ -1977,7 +2502,23 @@
 
       els.undo.addEventListener("click", () => undoLast());
       els.newGame.addEventListener("click", () => startFromForm(false));
+      els.hintButton.addEventListener("click", () => {
+        if (!ourTurn()) return;
+        const side = match.game.turn;
+        thinkNote = "Thinking…";
+        render();
+        searchChunked(match.game, "positional", (move) => {
+          if (!match || match.game.turn !== side || match.game.result) return;
+          hinted = move;
+          hint = move ? "Hint: " + move.notation : "No hint is available.";
+          render();
+        });
+      });
       els.mode.addEventListener("change", () => startFromForm(false));
+      els.level.addEventListener("change", () => {
+        applyDifficulty(els.level.value);
+        startFromForm(false);
+      });
 
       els.form.addEventListener("submit", (event) => {
         event.preventDefault();
@@ -1991,6 +2532,7 @@
           const preset = PRESETS[button.getAttribute("data-preset")];
           if (!preset) return;
           els.seed.value = preset.seed;
+          if (preset.level) els.level.value = preset.level;
           els.black.value = preset.blackStrategy;
           els.red.value = preset.redStrategy;
           els.depth.value = String(preset.depth);
