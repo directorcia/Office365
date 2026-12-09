@@ -599,6 +599,113 @@ test("a completed human move hands the turn to the computer reply", () => {
   assert.match(readme, /Play Red, Black, or both sides/);
 });
 
+test("the stronger engine finds a winning multi-jump and refuses a one-move hang", () => {
+  const winning = api.createGame({
+    board: [
+      "........",
+      "........",
+      ".....r..",
+      "..B.....",
+      "...r....",
+      "..b.....",
+      "........",
+      "........"
+    ],
+    turn: "black"
+  });
+  const jump = api.chooseEngineMove(winning, {
+    strategy: "positional",
+    depth: 4,
+    nodes: 20000,
+    quiescence: true,
+    seed: "tactic"
+  });
+  assert.equal(jump.notation, "c3xe5xg7");
+  assert.equal(winning.ply, 0);
+
+  const hanging = api.createGame({
+    board: [
+      "........",
+      "........",
+      "........",
+      "....r...",
+      "........",
+      "..b.....",
+      "........",
+      "B......."
+    ],
+    turn: "black"
+  });
+  const safe = api.chooseEngineMove(hanging, {
+    strategy: "positional",
+    depth: 4,
+    nodes: 16000,
+    quiescence: true,
+    seed: "safe"
+  });
+  assert.notEqual(safe.notation, "c3-d4");
+  const again = api.chooseEngineMove(hanging, {
+    strategy: "positional",
+    depth: 4,
+    nodes: 16000,
+    quiescence: true,
+    seed: "safe"
+  });
+  assert.equal(again.notation, safe.notation);
+
+  const hinted = api.hintMove(api.createGame(), {
+    strategy: "positional",
+    depth: 3,
+    nodes: 8000,
+    quiescence: true,
+    seed: "hint"
+  });
+  assert.ok(hinted);
+  assert.ok(api.legalMoves(api.createGame()).some((move) => move.notation === hinted.notation));
+  assert.ok(html.includes('id="difficulty"'));
+  assert.ok(html.includes('id="hint"'));
+  assert.ok(html.includes('id="black-captured"'));
+  assert.ok(html.includes('id="red-captured"'));
+});
+
+test("Expert beats the old depth-2 positional engine", { timeout: 120000 }, () => {
+  const seeds = ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "s12"];
+  let wins = 0;
+  let draws = 0;
+  let losses = 0;
+  const lines = [];
+  for (let i = 0; i < seeds.length; i++) {
+    const expertBlack = i % 2 === 0;
+    const seed = seeds[i];
+    let game = api.createGame({ noProgressLimit: 70, maxPlies: 160, seed, firstPlayer: "black" });
+    while (!game.result) {
+      const expertTurn = expertBlack ? game.turn === "black" : game.turn === "red";
+      const move = expertTurn
+        ? api.chooseEngineMove(game, { strategy: "positional", depth: 7, nodes: 100000, quiescence: true, seed })
+        : api.chooseMoveLegacy(game, "positional", 2, api.createRng(seed + "|legacy|" + game.ply));
+      assert.ok(move, seed);
+      game = api.applyMove(game, move);
+    }
+    const expertSide = expertBlack ? "black" : "red";
+    let outcome = "draw";
+    if (game.result.type === "win" && game.result.winner === expertSide) {
+      wins += 1;
+      outcome = "win";
+    } else if (game.result.type === "win") {
+      losses += 1;
+      outcome = "loss";
+    } else {
+      draws += 1;
+    }
+    lines.push(seed + " " + outcome + " " + game.result.reason + " plies " + game.ply);
+  }
+  console.log(lines.join("\n"));
+  console.log("Expert vs depth-2 positional: " + wins + " wins, " + draws + " draws, " + losses + " losses");
+  assert.equal(wins + draws + losses, seeds.length);
+  assert.ok(wins >= 7, "Expert should win a clear majority");
+  assert.ok(wins > losses, "Expert should beat the old engine");
+});
+
 test("a deeper seeded match also runs to a result", () => {
   const summary = api.playGame({ seed: "checkers-01", depth: 3, noProgressLimit: 50, maxPlies: 180 });
   assert.ok(summary.result === "win" || summary.result === "draw");
