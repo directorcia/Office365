@@ -19,9 +19,9 @@ Use these interactive simulators to explore Microsoft 365 security scenarios and
 | [Grow Bugs](https://directorcia.github.io/Office365/grow-bugs.html) | Explores bug survival in seeded, configurable habitats with optional evolution and renewable food. |
 | [Skyscraper Elevators](https://directorcia.github.io/Office365/skyscraper-elevators.html) | Simulates configurable towers, random passenger arrivals, meeting-exit crowds, and lift outages; compares six dispatch algorithms by throughput, wait times, and passenger frustration. |
 | [MSP Help Desk](https://directorcia.github.io/Office365/msp-helpdesk-simulation.html) | Simulates MSP ticket queues, skill tiers, WIP limits, context switching, incident surges, and technician outages; compares seven dispatch strategies by SLA compliance, response/resolution times, and client frustration. |
-| [Checkers](https://directorcia.github.io/Office365/checkers-simulation.html) | Watches a seeded English draughts match: mandatory captures, multi-jump chains, kinging, and a no-progress draw, with the board, move counter, and result summary updated every ply. |
+| [Checkers](https://directorcia.github.io/Office365/checkers-simulation.html) | Play Red, Black, or both sides, or watch a seeded computer match. Mandatory captures, multi-jump chains, kinging, and a no-progress draw, with the board and move counter updated every ply. |
 
 ## Games
 
-- [Checkers / English draughts](https://directorcia.github.io/Office365/checkers-simulation.html) — A seeded black-versus-red simulation of standard 8×8 checkers. Same seed and settings replay the same game.
+- [Checkers / English draughts](https://directorcia.github.io/Office365/checkers-simulation.html) — Play standard 8×8 checkers against the computer, against a friend on one device, or watch a seeded computer match.
 - [Tigers in the Snow / Ardennes: Winter Offensive](https://directorcia.github.io/Office365/tigersinsnow/) — A browser-based retro wargame inspired by the Battle of the Bulge.
