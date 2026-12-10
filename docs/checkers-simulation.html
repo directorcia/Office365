@@ -2050,7 +2050,7 @@
             jumped.add(cap.r + "," + cap.c);
           }
           const at = pending.moves[0].path[pending.step];
-          last.add(at.r + "," + at.c);
+          jumped.add(at.r + "," + at.c);
         }
         for (let r = 7; r >= 0; r--) {
           for (let c = 7; c >= 0; c--) {
@@ -2158,7 +2158,7 @@
           const actor = sideForPly(index, match.cfg.firstPlayer);
           const item = document.createElement("li");
           const n = document.createElement("span");
-          n.textContent = String(index + 1);
+          n.textContent = String(index + 1) + ".";
           const who = document.createElement("span");
           who.className = actor === "black" ? "who-black" : "who-red";
           who.textContent = sideName(actor);
