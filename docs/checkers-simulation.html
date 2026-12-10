@@ -437,7 +437,6 @@
       overflow: auto;
       white-space: pre;
     }
-    .world-seed { overflow-wrap: anywhere; margin-top: 10px; }
     .board-record-label { margin-top: 14px; }
 
     .section-block { margin-top: 16px; padding: 22px; }
@@ -604,7 +603,6 @@
         </div>
         <p class="section-label board-record-label">Board this ply</p>
         <pre id="board-text" class="board-text" aria-label="Text board for the current ply"></pre>
-        <p class="small world-seed">Active seed: <strong id="active-seed">checkers-01</strong></p>
       </aside>
     </div>
 
@@ -1894,7 +1892,6 @@
         verdictTitle: document.getElementById("verdict-title"),
         verdictBody: document.getElementById("verdict-body"),
         boardText: document.getElementById("board-text"),
-        activeSeed: document.getElementById("active-seed"),
         lastMove: document.getElementById("last-move"),
         moveLog: document.getElementById("move-log"),
         logEmpty: document.getElementById("log-empty"),
@@ -2111,10 +2108,9 @@
         els.redCaptured.textContent = String(game.captures.red);
         els.quietCount.textContent = String(game.noProgress);
         els.boardText.textContent = formatBoard(view);
-        els.activeSeed.textContent = match.cfg.seed;
         els.matchup.textContent = matchupText(mode);
         els.verdictTitle.textContent = described.title;
-        els.verdictBody.textContent = described.body + " Seed " + match.cfg.seed + ".";
+        els.verdictBody.textContent = described.body;
         els.verdict.dataset.state = !game.result ? "playing" : game.result.type === "draw" ? "draw" : "win";
         els.verdictKicker.textContent = ended ? "Final result" : "Result";
         syncStrategyLocks();
