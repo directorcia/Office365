@@ -28,6 +28,67 @@ function loadApi() {
 
 const api = loadApi();
 
+function loadPage(mode, fetchImpl) {
+  const elements = new Map();
+  class Element {
+    constructor(tag = "div") {
+      this.tag = tag;
+      this.children = [];
+      this.dataset = {};
+      this.listeners = new Map();
+      this.value = "";
+      this.textContent = "";
+    }
+    set id(value) { elements.set(value, this); }
+    get childElementCount() { return this.children.length; }
+    get options() { return this.children; }
+    appendChild(child) {
+      this.children.push(child);
+      if (this.tag === "select" && !this.value) this.value = child.value;
+      return child;
+    }
+    append(...children) { children.forEach((child) => this.appendChild(child)); }
+    prepend(child) { this.children.unshift(child); }
+    replaceChildren(...children) { this.children = children; }
+    setAttribute() {}
+    querySelector() { return null; }
+    reportValidity() { return this.disabled || !this.required || Boolean(this.value); }
+    addEventListener(name, callback) {
+      if (!this.listeners.has(name)) this.listeners.set(name, []);
+      this.listeners.get(name).push(callback);
+    }
+    emit(name) { for (const callback of this.listeners.get(name) || []) callback({ preventDefault() {} }); }
+  }
+  for (const match of html.matchAll(/<([a-z][\w-]*)\b[^>]*\bid="([^"]+)"[^>]*>/gi)) {
+    const element = new Element(match[1]);
+    element.id = match[2];
+  }
+  const values = {
+    "play-mode": mode, difficulty: "beginner", seed: "verification-test", "sim-speed": "600",
+    "black-strategy": "positional", "red-strategy": "positional", depth: "2",
+    "no-progress-limit": "80", "max-plies": "400", "first-player": "black",
+    "black-controller": "engine", "red-controller": "engine"
+  };
+  for (const [id, value] of Object.entries(values)) elements.get(id).value = value;
+  const timers = new Map();
+  let nextTimer = 1;
+  const sandbox = {
+    window: { location: { search: "" } },
+    document: {
+      lastModified: "2026-12-10T12:00:00Z",
+      getElementById: (id) => elements.get(id),
+      createElement: (tag) => new Element(tag),
+      querySelectorAll: () => []
+    },
+    URLSearchParams, AbortController, console,
+    fetch: fetchImpl,
+    setTimeout(callback, delay) { const id = nextTimer++; timers.set(id, { callback, delay }); return id; },
+    clearTimeout(id) { timers.delete(id); }
+  };
+  vm.runInNewContext(simulation, sandbox, { filename: "checkers-simulation.html" });
+  return { get: (id) => elements.get(id), timers };
+}
+
 function notations(game) {
   return Array.from(api.legalMoves(game), (move) => move.notation).sort();
 }
@@ -88,7 +149,7 @@ test("the simulation script parses", () => {
   assert.equal(api.RULESET, "english-american-8x8");
 });
 
-test("page follows the docs simulator theme and makes no network or tenant calls", () => {
+test("page follows the docs simulator theme and makes no tenant calls", () => {
   assert.ok(html.includes('new URLSearchParams(window.location.search).get("scoutTheme")'));
   assert.ok(html.includes('html[data-theme="dark"]'));
   assert.ok(html.includes("--cp-accent: #b11f4b;"));
@@ -106,9 +167,262 @@ test("page follows the docs simulator theme and makes no network or tenant calls
   assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(withoutThemeVars), false, "No hardcoded hex colors in component CSS");
   assert.equal(/\b(?:rgb|hsl)a?\(/.test(withoutThemeVars), false, "No hardcoded rgb/hsl colors in component CSS");
 
-  assert.equal(/\bfetch\s*\(/.test(html), false);
   assert.equal(/XMLHttpRequest|WebSocket|EventSource/.test(html), false);
   assert.equal(/graph\.microsoft|login\.microsoftonline|Invoke-WebRequest|Invoke-RestMethod|Connect-MgGraph/i.test(html), false);
+});
+
+test("LLM prompts contain the board, rules, draw state, history, and only legal complete choices", () => {
+  const game = api.createGame({
+    board: ["........", "r.......", ".....r..", "........", "...r....", "..b.....", "........", "........"],
+    turn: "black"
+  });
+  const prompt = api.buildLLMPrompt(game, [{ notation: "a7-b6" }]);
+  assert.ok(prompt.includes(api.formatBoard(game.board)));
+  assert.match(prompt, /Captures are mandatory/);
+  assert.match(prompt, /Crowning ends the turn/);
+  assert.match(prompt, /Quiet plies: 0\/80/);
+  assert.match(prompt, /repetition counts/);
+  assert.match(prompt, /Move history: a7-b6/);
+  assert.match(prompt, /Legal complete moves: c3xe5xg7\n/);
+  assert.equal(api.parseLLMMove(game, '{"move":"c3xe5xg7"}').captures.length, 2);
+  for (const reply of ['{"move":"c3xe5"}', '{"move":"c3-b4"}', '{"move":7}', '{"move":', "I choose c3xe5xg7"]) {
+    assert.throws(() => api.parseLLMMove(game, reply), /No move was played/);
+  }
+  assert.equal(game.ply, 0);
+});
+
+test("all LLM adapters send the exact prompt with separate credentials and validate the reply", async () => {
+  const game = api.createGame();
+  const prompt = api.buildLLMPrompt(game);
+  for (const provider of Object.keys(api.LLM_PROVIDERS)) {
+    const config = { provider, model: api.LLM_PROVIDERS[provider].model, apiKey: "test-key-not-real" };
+    const controller = new AbortController();
+    let reply;
+    let called = false;
+    const move = await api.requestLLMMove(game, config, prompt, controller.signal, (text) => { reply = text; }, async (url, options) => {
+      called = true;
+      assert.equal(options.signal, controller.signal);
+      assert.equal(options.credentials, "omit");
+      assert.equal(options.redirect, "error");
+      assert.equal(url.includes(config.apiKey), false);
+      assert.equal(options.body.includes(config.apiKey), false);
+      const body = JSON.parse(options.body);
+      if (provider === "openai") {
+        assert.equal(body.max_tokens, undefined, "OpenAI reasoning models reject the legacy token parameter");
+        assert.equal(body.max_completion_tokens, 4096, "OpenAI budget includes reasoning as well as the reply");
+      } else if (provider !== "gemini") {
+        assert.equal(body.max_tokens, 256, "other chat providers keep their existing token parameter");
+      }
+      const sentPrompt = provider === "gemini" ? body.contents[0].parts[0].text : body.messages[0].content;
+      assert.equal(sentPrompt, prompt);
+      const keyHeader = provider === "gemini" ? "x-goog-api-key" : provider === "anthropic" ? "x-api-key" : "Authorization";
+      assert.ok(options.headers[keyHeader].includes(config.apiKey));
+      const text = '{"move":"c3-d4"}';
+      const data = provider === "anthropic" ? { content: [{ type: "text", text }] }
+        : provider === "gemini" ? { candidates: [{ content: { parts: [{ text: "hidden reasoning", thought: true }, { text }] } }] }
+        : { choices: [{ message: { content: text } }] };
+      return { ok: true, json: async () => data };
+    });
+    assert.equal(called, true);
+    assert.equal(reply, '{"move":"c3-d4"}');
+    assert.equal(move.notation, "c3-d4");
+    assert.equal(api.applyMove(game, move).turn, "red");
+  }
+  assert.equal(game.ply, 0, "requests cannot mutate the game before the caller accepts the move");
+});
+
+test("LLM failures surface without making a move or leaking credentials", async () => {
+  const game = api.createGame();
+  const config = { provider: "openai", model: "test-model", apiKey: "test-key-not-real" };
+  const prompt = api.buildLLMPrompt(game);
+  const replies = [];
+  const request = (fetchImpl) => api.requestLLMMove(game, config, prompt, undefined, (reply) => replies.push(reply), fetchImpl);
+  await assert.rejects(request(async () => ({ ok: false, status: 401, json: () => { throw new Error(config.apiKey); } })), /HTTP 401/);
+  await assert.rejects(request(async () => { throw new Error(config.apiKey); }), /connectivity.*CORS/);
+  await assert.rejects(request(async () => ({ ok: true, json: async () => { throw new Error(config.apiKey); } })), /invalid JSON/);
+  for (const data of [{}, { choices: [{ message: { content: null } }] }]) {
+    await assert.rejects(request(async () => ({ ok: true, json: async () => data })), /no text reply/);
+  }
+  await assert.rejects(request(async () => ({
+    ok: true, json: async () => ({ choices: [{ message: { content: '{"move":"a1-h8"}' } }] })
+  })), /legal complete move/);
+  assert.deepEqual(replies, ['{"move":"a1-h8"}'], "illegal text is available for debugging, never applied");
+  let called = false;
+  await assert.rejects(api.requestLLMMove(game, { ...config, apiKey: "" }, prompt, undefined, () => {}, async () => { called = true; }), /API key/);
+  assert.equal(called, false);
+  assert.equal(game.ply, 0);
+});
+
+test("OpenAI LLM reasoning requests avoid the unsupported max_tokens parameter", async () => {
+  const game = api.createGame();
+  for (const model of ["gpt-6-luna", "gpt-4.1-mini"]) {
+    const config = { provider: "openai", model, apiKey: "test-key-not-real" };
+    const move = await api.requestLLMMove(game, config, api.buildLLMPrompt(game), undefined, () => {}, async (_url, options) => {
+      const body = JSON.parse(options.body);
+      if ("max_tokens" in body) return { ok: false, status: 400, json: async () => ({ error: { message: "Unsupported parameter: max_tokens", param: "max_tokens" } }) };
+      assert.equal(body.model, model);
+      assert.ok(body.max_completion_tokens >= 1024, "budget leaves space for reasoning before the short move reply");
+      return { ok: true, json: async () => ({ choices: [{ message: { content: '{"move":"c3-d4"}' } }] }) };
+    });
+    assert.equal(move.notation, "c3-d4");
+  }
+});
+
+test("Gemini LLM requests constrain JSON output to this position's complete legal moves", async () => {
+  const games = [
+    api.createGame(),
+    api.createGame({
+      board: ["........", "r.......", ".....r..", "........", "...r....", "..b.....", "........", "........"],
+      turn: "black"
+    })
+  ];
+  for (const model of ["gemini-2.5-flash", "gemini-3.8-flash"]) {
+    for (const game of games) {
+      const expected = Array.from(api.legalMoves(game), (move) => move.notation);
+      const config = { provider: "gemini", model, apiKey: "test-key-not-real" };
+      const prompt = api.buildLLMPrompt(game);
+      const move = await api.requestLLMMove(game, config, prompt, undefined, () => {}, async (url, options) => {
+        assert.ok(url.endsWith(model + ":generateContent"));
+        const body = JSON.parse(options.body);
+        assert.equal(body.contents[0].parts[0].text, prompt);
+        assert.equal(body.generationConfig.responseMimeType, "application/json");
+        assert.equal(body.generationConfig.maxOutputTokens, 8192);
+        const schema = body.generationConfig.responseJsonSchema;
+        assert.deepEqual(schema.properties.move.enum, expected);
+        assert.deepEqual(schema.required, ["move"]);
+        assert.equal(schema.additionalProperties, false);
+        const text = JSON.stringify({ move: schema.properties.move.enum[0] });
+        return { ok: true, json: async () => ({
+          candidates: [{ finishReason: "STOP", content: { parts: [{ thought: true, text: "Board analysis is not the final answer." }, { text }] } }]
+        }) };
+      });
+      assert.equal(move.notation, expected[0]);
+      assert.equal(game.ply, 0);
+    }
+  }
+});
+
+test("Gemini LLM truncation preserves the raw reply and never plays prose or incomplete output", async () => {
+  const game = api.createGame();
+  const config = { provider: "gemini", model: "gemini-3.8-flash", apiKey: "test-key-not-real" };
+  const prompt = api.buildLLMPrompt(game);
+  for (const text of ["Wait! In the current board f8 is B! f is index", '{"move":"c3-', '{"move":"c3-d4"}', ""]) {
+    const replies = [];
+    await assert.rejects(api.requestLLMMove(game, config, prompt, undefined, (reply) => replies.push(reply), async () => ({
+      ok: true, json: async () => ({ candidates: [{ finishReason: "MAX_TOKENS", content: { parts: [{ text }] } }] })
+    })), /truncated \(MAX_TOKENS\).*No move was played/);
+    assert.deepEqual(replies, text ? [text] : [], "partial output remains available for debugging");
+    assert.equal(game.ply, 0);
+  }
+  await assert.rejects(api.requestLLMMove(game, config, prompt, undefined, () => {}, async () => ({
+    ok: true, json: async () => ({ candidates: [{ finishReason: "SAFETY", content: { parts: [{ text: '{"move":"c3-d4"}' }] } }] })
+  })), /without a completed response \(SAFETY\)/);
+});
+
+test("LLM HTTP errors show actionable provider details with full and masked key redaction", async () => {
+  const game = api.createGame();
+  const config = { provider: "openai", model: "gpt-6-luna", apiKey: "sk-test-key-not-real" };
+  for (const provider of Object.keys(api.LLM_PROVIDERS)) {
+    await assert.rejects(api.requestLLMMove(game, { ...config, provider }, api.buildLLMPrompt(game), undefined, () => assert.fail("HTTP errors are not move replies"), async () => ({
+      ok: false, status: 400, json: async () => ({
+        error: {
+          message: "Unsupported parameter max_tokens. Key: " + config.apiKey + " masked: sk-test****real",
+          code: "unsupported_parameter", type: "invalid_request_error", param: "max_tokens"
+        }
+      })
+    })), (error) => {
+      assert.match(error.message, /HTTP 400.*Unsupported parameter max_tokens/);
+      assert.match(error.message, /unsupported_parameter.*invalid_request_error.*max_tokens/);
+      assert.match(error.message, /\[redacted\]/);
+      assert.equal(error.message.includes(config.apiKey), false);
+      assert.equal(error.message.includes("sk-test****real"), false);
+      return true;
+    });
+  }
+  await assert.rejects(api.requestLLMMove(game, config, api.buildLLMPrompt(game), undefined, () => {}, async () => ({
+    ok: false, status: 502, json: async () => { throw new Error("HTML gateway error"); }
+  })), /HTTP 502.*not readable JSON/);
+  await assert.rejects(api.requestLLMMove(game, config, api.buildLLMPrompt(game), undefined, () => {}, async () => ({
+    ok: true, json: async () => ({ choices: [{ message: { content: "" }, finish_reason: "length" }] })
+  })), /Reasoning tokens share this budget/);
+  assert.equal(game.ply, 0);
+});
+
+test("per-side LLM API verification displays its prompt and tests the model without playing a move", async () => {
+  for (const side of ["black", "red"]) {
+    let calls = 0;
+    const { get, timers } = loadPage(side === "black" ? "human-red" : "human-black", async (_url, options) => {
+      calls += 1;
+      const body = JSON.parse(options.body);
+      assert.equal(body.model, "gpt-6-luna");
+      assert.equal(body.max_tokens, undefined);
+      const entry = get("llm-log").children[0];
+      assert.match(entry.children[0].textContent, /API verification/);
+      assert.equal(entry.children[1].textContent, body.messages[0].content, "exact prompt visible before fetch");
+      const move = side === "black" ? "c3-d4" : "b6-c5";
+      return { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify({ move }) } }] }) };
+    });
+    const boardBefore = get("board-text").textContent;
+    get(side + "-controller").value = "llm";
+    get(side + "-controller").emit("change");
+    get(side + "-model").value = "gpt-6-luna";
+    get(side + "-verify-api").emit("click");
+    assert.equal(calls, 0, "missing credentials must not send a request");
+    get(side + "-apiKey").value = "dummy-verification-key";
+    assert.equal(calls, 0, "selecting LLM does not make a verification request");
+    get(side + "-verify-api").emit("click");
+    assert.equal(get(side + "-verify-api").disabled, true, "prevent duplicate requests");
+    await new Promise(setImmediate);
+    assert.equal(calls, 1);
+    assert.equal(get(side + "-api-status").dataset.state, "verified");
+    assert.match(get(side + "-api-status").textContent, /Current game unchanged/);
+    assert.equal(get("board-text").textContent, boardBefore);
+    assert.equal(get("move-counter").textContent, "0");
+    assert.equal(get("move-log").children.length, 0);
+    assert.equal(get(side + "-verify-api").disabled, false);
+    assert.equal([...timers.values()].some((timer) => timer.delay === 60000), false);
+    get(side + "-model").emit("input");
+    assert.match(get(side + "-api-status").textContent, /Verify again/);
+    assert.notEqual(get(side + "-api-status").dataset.state, "verified");
+  }
+});
+
+test("LLM API verification reports failures and ignores replies cancelled by changed credentials", async () => {
+  let resolveRequest;
+  let signal;
+  let mode = "fail";
+  const { get, timers } = loadPage("human-black", async (_url, options) => {
+    signal = options.signal;
+    if (mode === "fail") return { ok: false, status: 400, json: async () => ({ error: { message: "Invalid key dummy-verification-key" } }) };
+    if (mode === "timeout") return new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(new Error("Aborted"))));
+    return new Promise((resolve) => { resolveRequest = resolve; });
+  });
+  get("red-controller").value = "llm";
+  get("red-controller").emit("change");
+  get("red-apiKey").value = "dummy-verification-key";
+  get("red-verify-api").emit("click");
+  await new Promise(setImmediate);
+  assert.equal(get("red-api-status").dataset.state, "failed");
+  assert.match(get("red-api-status").textContent, /HTTP 400.*Invalid key \[redacted\]/);
+  assert.equal(get("red-verify-api").disabled, false);
+  mode = "pending";
+  get("red-verify-api").emit("click");
+  get("red-apiKey").value = "replacement-key";
+  get("red-apiKey").emit("input");
+  assert.equal(signal.aborted, true);
+  resolveRequest({ ok: true, json: async () => ({ choices: [{ message: { content: '{"move":"b6-c5"}' } }] }) });
+  await new Promise(setImmediate);
+  assert.match(get("red-api-status").textContent, /Verify again/);
+  assert.notEqual(get("red-api-status").dataset.state, "verified");
+  assert.match(get("llm-log").children[0].children[2].textContent, /Verification cancelled/);
+  assert.equal(get("move-counter").textContent, "0");
+  mode = "timeout";
+  get("red-verify-api").emit("click");
+  [...timers.values()].find((timer) => timer.delay === 60000).callback();
+  await new Promise(setImmediate);
+  assert.equal(get("red-api-status").dataset.state, "failed");
+  assert.match(get("red-api-status").textContent, /timed out after 60 seconds/);
+  assert.equal(get("red-verify-api").disabled, false);
 });
 
 test("README and docs index list the checkers simulation", () => {

@@ -457,6 +457,15 @@
     }
     .settings-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
     .settings-actions .small { margin: 0; }
+    .llm-settings { margin: 16px 0 0; padding: 16px; border: 1px solid var(--cp-border); border-radius: 0.625rem; }
+    .llm-settings legend { font-weight: 700; }
+    .llm-log { max-height: 480px; overflow: auto; }
+    .llm-log details { margin-top: 12px; border-top: 1px solid var(--cp-border); padding-top: 12px; }
+    .llm-log summary { cursor: pointer; font-size: 13px; font-weight: 700; }
+    .llm-log pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .llm-error { color: var(--cp-danger); }
+    .api-status[data-state="verified"] { color: var(--cp-success); }
+    .api-status[data-state="failed"] { color: var(--cp-danger); }
 
     .notes {
       margin-top: 16px;
@@ -544,6 +553,7 @@
         <button id="hint" type="button" hidden>Hint</button>
         <button id="undo" type="button" hidden>Undo</button>
         <button id="new-game" type="button" class="primary" hidden>New game</button>
+        <button id="retry-llm" type="button" hidden>Retry LLM move</button>
       </div>
     </section>
 
@@ -608,7 +618,7 @@
 
     <form class="card section-block" id="settings">
       <h2 class="section-heading">Set up a match</h2>
-      <p class="small">Playback speed changes immediately. Player mode, strategy, depth, limits, and the seed apply when you start a game. The same seed and settings replay the same computer moves. Everything runs in this page: nothing is uploaded and no Microsoft 365 tenant is contacted.</p>
+      <p class="small">Playback speed changes immediately. Other settings apply when you start a game. Choose who plays with Players, then choose the local engine or an LLM for each computer side. Local engine games stay on this device and replay deterministically. LLM games send the displayed game prompt to your chosen provider; no Microsoft 365 tenant is contacted.</p>
       <div class="presets" aria-label="Match presets">
         <button type="button" class="subtle" data-preset="classic">Classic duel</button>
         <button type="button" class="subtle" data-preset="grind">Material grind</button>
@@ -673,12 +683,40 @@
           <input id="seed" type="text" maxlength="80" value="checkers-01" autocomplete="off" required>
         </label>
       </div>
+      <fieldset class="llm-settings">
+        <legend>Computer players</legend>
+        <div class="settings-grid">
+          <label class="control">Black computer
+            <select id="black-controller">
+              <option value="engine">Local engine</option>
+              <option value="llm">LLM (API key)</option>
+            </select>
+          </label>
+          <label class="control">Red computer
+            <select id="red-controller">
+              <option value="engine">Local engine</option>
+              <option value="llm">LLM (API key)</option>
+            </select>
+          </label>
+        </div>
+        <p class="small">Human sides ignore these settings. Choose computer vs computer for LLM vs LLM or LLM vs local engine, or a human mode for human vs LLM.</p>
+        <div id="llm-player-settings"></div>
+        <p class="small">Use a Model ID available to your API project. Choose <strong>Verify API</strong> before starting a game to test that side's key and model with one potentially billable sample move. The prompt and result appear below; verification never plays a move in your current game. Changing the provider, model, or key invalidates verification. OpenAI requests use <code>max_completion_tokens</code> with a 4,096-token budget shared by reasoning and the final reply. Gemini uses a JSON response schema restricted to this position's legal moves and an 8,192-token budget. Truncated replies stop play with an explicit error; no move is guessed or substituted. Provider error details are displayed with API-key redaction.</p>
+        <p class="small">Starting an LLM match or choosing Verify API authorizes paid requests directly from this browser to the selected providers. Only game state, move history, rules, and legal choices are sent in prompts. Keys are password-masked, kept only in page memory, and never saved to storage, URLs, or the debug log. Use restricted, disposable keys on a trusted device. Browser extensions can still access this page. Providers must allow browser requests (CORS); Anthropic requires its explicit browser-access header. This static page cannot bypass provider restrictions. Requests time out after 60 seconds; Pause, Undo, and New game cancel pending work, but a provider may still charge for a cancelled request. LLM results are not seeded or guaranteed to replay.</p>
+      </fieldset>
       <div class="settings-actions">
         <button id="replay" type="submit" class="primary">Replay seed</button>
         <button id="new-seed" type="button">Random seed &amp; watch</button>
         <p class="small">Difficulty sets a depth and a fixed node budget so the same seed and settings replay the same moves. Depth and strategy still override that for a custom search. In a human game, click a piece, then a highlighted square. Hint shows the engine's move. Add <code>level=expert</code> and <code>mode=human-black</code> to the page address.</p>
       </div>
     </form>
+
+    <section class="card section-block" id="llm-debug" hidden aria-label="LLM tracking and debugging">
+      <h2 class="section-heading">LLM prompts and replies</h2>
+      <p class="small">The exact prompt is shown before each request. Expand an entry to inspect its reply or error. Entries are newest first and reset for a new game; undone and cancelled requests remain here for tracking. API keys are not included.</p>
+      <p id="llm-error" class="llm-error" role="alert" hidden></p>
+      <div id="llm-log" class="llm-log"></div>
+    </section>
 
     <section class="card notes" aria-label="How this checkers game is played">
       <div>
@@ -697,7 +735,7 @@
         <p class="note-copy">You win when the opponent has no pieces left, or has pieces but no legal move. A capture or a new king resets the quiet-ply counter. When that counter reaches the no-progress limit, or the same position has appeared three times, the game is a draw. A ply cap stops a match that would otherwise run on.</p>
       </div>
     </section>
-    <p class="bottom">A rules simulation of English / American checkers. Same seed, same settings, same game.</p>
+    <p class="bottom">A rules simulation of English / American checkers. Local engine: same seed, same settings, same game. Optional LLM players use the same legal moves and rules.</p>
 
     <section class="ciaops-footer" aria-label="CIAOPS footer branding">
       <div class="ciaops-footer-head">
@@ -718,7 +756,7 @@
     (() => {
       "use strict";
       // Checkers (English / American draughts).
-      // Seeded AI-versus-AI playback, local only: no fetch, no tenant, no network.
+      // The rules engine stays local; optional LLM players use provider APIs.
 
       const DEFAULTS = {
         seed: "checkers-01",
@@ -735,6 +773,153 @@
         material: "Material",
         random: "Random"
       };
+
+      const LLM_PROVIDERS = {
+        openai: { label: "OpenAI", model: "gpt-4.1-mini", url: "https://api.openai.com/v1/chat/completions" },
+        anthropic: { label: "Anthropic", model: "claude-sonnet-4-5", url: "https://api.anthropic.com/v1/messages" },
+        gemini: { label: "Google Gemini", model: "gemini-2.5-flash", url: "https://generativelanguage.googleapis.com/v1beta/models/" },
+        deepseek: { label: "DeepSeek", model: "deepseek-chat", url: "https://api.deepseek.com/chat/completions" },
+        groq: { label: "Groq", model: "llama-3.3-70b-versatile", url: "https://api.groq.com/openai/v1/chat/completions" }
+      };
+
+      function buildLLMPrompt(game, history = []) {
+        return [
+          "Play English / American checkers on an 8x8 board. You are " + sideName(game.turn) + ".",
+          "Men move and capture diagonally forward only. Black moves toward rank 8; Red toward rank 1.",
+          "Kings move and capture one diagonal step/jump in either direction, never flying.",
+          "Captures are mandatory. Finish the full jump chain with the same piece; the longest chain is not required.",
+          "Crowning ends the turn, including during a capture. Win by leaving the opponent no pieces or legal moves.",
+          "Threefold repetition, the no-progress limit, or the ply cap draws the game.",
+          "Board: b/r = Black/Red men, B/R = kings, . = empty. Coordinates in the board are authoritative.",
+          formatBoard(game.board),
+          "Ply: " + game.ply + ". Quiet plies: " + game.noProgress + "/" + game.noProgressLimit + ". Ply cap: " + game.maxPlies + ".",
+          "Position repetition counts (side to move|rows; ranks 8 to 1, files a to h, rows separated by /): " + JSON.stringify(game.repetition),
+          "Move history: " + (history.map((move) => move.notation).join(" ") || "(none)"),
+          "Legal complete moves: " + legalMoves(game).map((move) => move.notation).join(", "),
+          'Choose one legal complete move. Reply only with JSON {"move":"exact notation from the legal list"}. No explanation or markdown.'
+        ].join("\n");
+      }
+
+      function buildLLMRequest(config, prompt, game) {
+        const provider = LLM_PROVIDERS[config.provider];
+        if (!provider || !config.model.trim() || !config.apiKey.trim()) {
+          throw new Error("Choose a provider and supply a model and API key.");
+        }
+        const headers = { "Content-Type": "application/json" };
+        let url = provider.url;
+        let body;
+        if (config.provider === "anthropic") {
+          headers["x-api-key"] = config.apiKey;
+          headers["anthropic-version"] = "2023-06-01";
+          headers["anthropic-dangerous-direct-browser-access"] = "true";
+          body = { model: config.model, max_tokens: 256, messages: [{ role: "user", content: prompt }] };
+        } else if (config.provider === "gemini") {
+          headers["x-goog-api-key"] = config.apiKey;
+          url += encodeURIComponent(config.model) + ":generateContent";
+          const choices = legalMoves(game).map((move) => move.notation);
+          if (!choices.length) throw new Error("No legal moves are available for this LLM request.");
+          body = {
+            contents: [{ role: "user", parts: [{ text: prompt }] }],
+            generationConfig: {
+              maxOutputTokens: 8192,
+              responseMimeType: "application/json",
+              responseJsonSchema: {
+                type: "object",
+                properties: { move: { type: "string", enum: choices } },
+                required: ["move"],
+                additionalProperties: false
+              }
+            }
+          };
+        } else {
+          headers.Authorization = "Bearer " + config.apiKey;
+          body = config.provider === "openai"
+            ? { model: config.model, max_completion_tokens: 4096, messages: [{ role: "user", content: prompt }] }
+            : { model: config.model, max_tokens: 256, messages: [{ role: "user", content: prompt }] };
+        }
+        return { url, headers, body };
+      }
+
+      function parseLLMMove(game, text) {
+        let notation = text.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+        if (notation.startsWith("{")) {
+          let parsed;
+          try {
+            parsed = JSON.parse(notation);
+          } catch {
+            throw new Error("LLM reply is not valid JSON. No move was played.");
+          }
+          notation = parsed.move;
+        }
+        const move = legalMoves(game).find((candidate) => candidate.notation === notation);
+        if (!move) {
+          throw new Error('LLM reply did not select a legal complete move. Expected JSON {"move":"notation"} with one of: '
+            + legalMoves(game).map((candidate) => candidate.notation).join(", ") + ". No move was played.");
+        }
+        return move;
+      }
+
+      async function requestLLMMove(game, config, prompt, signal, onReply, fetchImpl = fetch) {
+        const request = buildLLMRequest(config, prompt, game);
+        let response;
+        try {
+          response = await fetchImpl(request.url, {
+            method: "POST", headers: request.headers, body: JSON.stringify(request.body), signal,
+            credentials: "omit", referrerPolicy: "no-referrer", redirect: "error"
+          });
+        } catch {
+          throw new Error("LLM request failed or was cancelled. Check connectivity and provider browser/CORS support.");
+        }
+        if (!response.ok) {
+          let detail;
+          try {
+            const data = await response.json();
+            const error = data?.error;
+            const message = typeof error === "string" ? error : error?.message;
+            const fields = [message, error?.code, error?.type, error?.param].filter((value) => typeof value === "string" && value.trim());
+            detail = fields.length ? fields.join(" | ") : "Provider returned no structured error details. Check the key, model, quota, and provider access.";
+          } catch {
+            detail = "Provider error response was not readable JSON. Check the key, model, quota, and provider access.";
+          }
+          for (const key of [config.apiKey, encodeURIComponent(config.apiKey)]) {
+            detail = detail.split(key).join("[redacted]");
+          }
+          detail = detail.replace(/\bsk-[a-z0-9_*-]+/gi, "[redacted]").replace(/\bBearer\s+[^\s"'<>]+/gi, "Bearer [redacted]");
+          throw new Error("LLM API returned HTTP " + response.status + ". " + detail.slice(0, 1200) + " No move was played.");
+        }
+        let data;
+        try {
+          data = await response.json();
+        } catch {
+          throw new Error("LLM API returned invalid JSON. No move was played.");
+        }
+        let text;
+        if (config.provider === "anthropic") {
+          if (Array.isArray(data?.content)) text = data.content.filter((part) => part?.type === "text").map((part) => part.text).join("\n");
+        } else if (config.provider === "gemini") {
+          const parts = data?.candidates?.[0]?.content?.parts;
+          if (Array.isArray(parts)) text = parts.filter((part) => part && !part.thought).map((part) => part.text || "").join("\n");
+        } else {
+          text = data?.choices?.[0]?.message?.content;
+        }
+        if (typeof text === "string" && text.trim()) onReply(text);
+        if (config.provider === "gemini") {
+          const reason = data?.candidates?.[0]?.finishReason;
+          if (reason === "MAX_TOKENS" || reason === "CONTINUATION") {
+            throw new Error("Gemini reply was truncated (" + reason + ") at the output-token limit before completing its response. Retry or choose another model. No move was played.");
+          }
+          if (typeof reason === "string" && reason !== "STOP") {
+            throw new Error("Gemini stopped without a completed response (" + reason + "). No move was played.");
+          }
+        }
+        if (typeof text !== "string" || !text.trim()) {
+          if (config.provider === "openai" && data?.choices?.[0]?.finish_reason === "length") {
+            throw new Error("OpenAI exhausted the completion-token budget before returning a move. Reasoning tokens share this budget; try a non-reasoning model such as gpt-4.1-mini. No move was played.");
+          }
+          throw new Error("LLM API returned no text reply (possibly blocked or truncated). No move was played.");
+        }
+        return parseLLMMove(game, text);
+      }
 
       const PRESETS = {
         classic: {
@@ -1855,7 +2040,12 @@
         landingChoices,
         attemptHumanMove,
         previewBoard,
-        computerReply
+        computerReply,
+        LLM_PROVIDERS,
+        buildLLMPrompt,
+        buildLLMRequest,
+        parseLLMMove,
+        requestLLMMove
       };
 
       const yearEl = document.getElementById("ciaopsYear");
@@ -1916,6 +2106,70 @@
         first: document.getElementById("first-player")
       };
 
+      const llmControls = {};
+      for (const side of ["black", "red"]) {
+        const fieldset = document.createElement("fieldset");
+        fieldset.className = "llm-settings";
+        fieldset.hidden = true;
+        const legend = document.createElement("legend");
+        legend.textContent = sideName(side) + " LLM";
+        fieldset.appendChild(legend);
+        const grid = document.createElement("div");
+        grid.className = "settings-grid";
+        const controls = { fieldset, controller: document.getElementById(side + "-controller") };
+        for (const [name, title] of [["provider", "Provider"], ["model", "Model ID"], ["apiKey", "API key"]]) {
+          const label = document.createElement("label");
+          label.className = "control";
+          label.textContent = title;
+          const input = document.createElement(name === "provider" ? "select" : "input");
+          input.id = side + "-" + name;
+          if (name === "provider") {
+            for (const [value, provider] of Object.entries(LLM_PROVIDERS)) {
+              const option = document.createElement("option");
+              option.value = value;
+              option.textContent = provider.label;
+              input.appendChild(option);
+            }
+          } else {
+            input.type = name === "apiKey" ? "password" : "text";
+            input.autocomplete = "off";
+            input.spellcheck = false;
+            if (name === "model") input.value = LLM_PROVIDERS.openai.model;
+          }
+          controls[name] = input;
+          label.appendChild(input);
+          grid.appendChild(label);
+        }
+        fieldset.appendChild(grid);
+        const actions = document.createElement("div");
+        actions.className = "settings-actions";
+        const verify = document.createElement("button");
+        verify.id = side + "-verify-api";
+        verify.type = "button";
+        verify.textContent = "Verify API";
+        verify.setAttribute("aria-label", "Verify " + sideName(side) + " API");
+        const verifyStatus = document.createElement("p");
+        verifyStatus.id = side + "-api-status";
+        verifyStatus.className = "small api-status";
+        verifyStatus.setAttribute("role", "status");
+        verifyStatus.textContent = "Not verified.";
+        controls.verify = verify;
+        controls.verifyStatus = verifyStatus;
+        controls.verification = null;
+        actions.append(verify, verifyStatus);
+        fieldset.appendChild(actions);
+        document.getElementById("llm-player-settings").appendChild(fieldset);
+        llmControls[side] = controls;
+      }
+      const llmDebug = document.getElementById("llm-debug");
+      const llmLog = document.getElementById("llm-log");
+      const llmError = document.getElementById("llm-error");
+      const retryLLM = document.getElementById("retry-llm");
+      let players = {};
+      let activeMode = null;
+      let llmController = null;
+      let llmFailure = "";
+      let activeEntry = null;
       let match = null;
       let playing = false;
       let timer = 0;
@@ -1938,6 +2192,93 @@
         timer = 0;
         searchToken += 1;
         busy = false;
+        if (llmController) {
+          llmController.abort();
+          llmController = null;
+          if (activeEntry) activeEntry.textContent = "Cancelled. No move was played; the provider may still process the request.";
+          activeEntry = null;
+        }
+        for (const controls of Object.values(llmControls)) {
+          if (controls.verification) cancelVerification(controls, "Verification cancelled. Verify again before starting a game.");
+        }
+      }
+
+      function readLLMConfig(controls) {
+        return {
+          provider: controls.provider.value,
+          model: controls.model.value.trim(),
+          apiKey: controls.apiKey.value.trim()
+        };
+      }
+
+      function cancelVerification(controls, message = "Settings changed. Verify again.") {
+        const verification = controls.verification;
+        if (verification) {
+          controls.verification = null;
+          verification.controller.abort();
+          clearTimeout(verification.timeout);
+          verification.replyEl.textContent = "Verification cancelled. No game move was played; the provider may still process the request.";
+        }
+        controls.verifyStatus.textContent = message;
+        controls.verifyStatus.dataset.state = "";
+        controls.verify.disabled = controls.fieldset.hidden;
+      }
+
+      function appendLLMLog(title, prompt) {
+        const entry = document.createElement("details");
+        entry.open = true;
+        const summary = document.createElement("summary");
+        summary.textContent = title;
+        const promptEl = document.createElement("pre");
+        promptEl.className = "board-text";
+        promptEl.textContent = prompt;
+        const replyEl = document.createElement("pre");
+        replyEl.className = "board-text";
+        replyEl.textContent = "Waiting for reply...";
+        entry.append(summary, promptEl, replyEl);
+        for (const previous of llmLog.children) previous.open = false;
+        llmLog.prepend(entry);
+        llmDebug.hidden = false;
+        return replyEl;
+      }
+
+      function verifyAPI(side) {
+        const controls = llmControls[side];
+        if (controls.fieldset.hidden || controls.verification) return;
+        for (const input of [controls.provider, controls.model, controls.apiKey]) {
+          if (!input.reportValidity()) return;
+        }
+        const config = readLLMConfig(controls);
+        const sample = createGame({ firstPlayer: side });
+        const prompt = buildLLMPrompt(sample);
+        const label = sideName(side) + " - " + LLM_PROVIDERS[config.provider].label + " / " + config.model;
+        const replyEl = appendLLMLog("API verification - " + label, prompt);
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 60000);
+        const verification = { controller, timeout, replyEl };
+        controls.verification = verification;
+        controls.verify.disabled = true;
+        controls.verifyStatus.dataset.state = "";
+        controls.verifyStatus.textContent = "Verifying " + label + "...";
+        requestLLMMove(sample, config, prompt, controller.signal, (text) => {
+          if (controls.verification === verification) replyEl.textContent = text;
+        }).then((move) => {
+          if (controls.verification !== verification) return;
+          controls.verifyStatus.dataset.state = "verified";
+          controls.verifyStatus.textContent = "Verified " + label + ". Sample legal move: " + move.notation + ". Current game unchanged.";
+          replyEl.textContent += "\nVerification succeeded. No game move was played.";
+        }).catch((error) => {
+          if (controls.verification !== verification) return;
+          const message = controller.signal.aborted ? "Verification timed out after 60 seconds." : error.message;
+          controls.verifyStatus.dataset.state = "failed";
+          controls.verifyStatus.textContent = "Verification failed: " + message;
+          replyEl.textContent += "\nVerification failed: " + message;
+        }).finally(() => {
+          clearTimeout(timeout);
+          if (controls.verification !== verification) return;
+          controls.verification = null;
+          controls.verify.disabled = controls.fieldset.hidden;
+        });
       }
 
       function readConfig() {
@@ -1953,7 +2294,7 @@
       }
 
       function currentMode() {
-        return normalizeMode(els.mode.value);
+        return activeMode || normalizeMode(els.mode.value);
       }
 
       function humanState() {
@@ -1983,9 +2324,21 @@
       }
 
       function syncStrategyLocks() {
-        const mode = currentMode();
-        els.black.disabled = mode === "human-black" || mode === "human";
-        els.red.disabled = mode === "human-red" || mode === "human";
+        const mode = normalizeMode(els.mode.value);
+        for (const side of ["black", "red"]) {
+          const controls = llmControls[side];
+          const human = isHumanTurn(mode, side);
+          const llm = !human && controls.controller.value === "llm";
+          controls.controller.disabled = human;
+          controls.fieldset.hidden = !llm;
+          if (!llm && controls.verification) cancelVerification(controls);
+          controls.verify.disabled = !llm || Boolean(controls.verification);
+          for (const input of [controls.provider, controls.model, controls.apiKey]) {
+            input.disabled = !llm;
+            input.required = llm;
+          }
+          (side === "black" ? els.black : els.red).disabled = human || llm;
+        }
       }
 
       function snapshotMatch() {
@@ -2133,6 +2486,20 @@
           els.statusText.textContent = "Game over · " + described.title;
           if (els.hint) els.hint.textContent = described.body;
         }
+        if (!ended && busy && players[game.turn]?.controller === "llm") {
+          els.statusText.textContent = sideName(game.turn) + " LLM is choosing";
+          els.hint.textContent = "Waiting for the provider. The exact prompt is in the debug log.";
+        }
+        if (llmFailure) {
+          els.status.dataset.state = "paused";
+          els.statusText.textContent = "LLM error - retry or start a new game";
+          els.hint.textContent = llmFailure;
+        }
+        llmError.hidden = !llmFailure;
+        llmError.textContent = llmFailure;
+        retryLLM.hidden = !llmFailure;
+        retryLLM.disabled = busy || ended;
+        llmDebug.hidden = !Object.values(players).some((player) => player.controller === "llm") && !llmLog.childElementCount;
 
         if (game.lastMove) {
           const actor = sideForPly(game.ply - 1, match.cfg.firstPlayer);
@@ -2165,14 +2532,24 @@
         els.newGame.hidden = !humans;
         els.hintButton.disabled = !ourTurn();
         els.playToggle.textContent = ended ? "Watch again" : playing ? "Pause" : "Play";
+        els.playToggle.disabled = Boolean(llmFailure);
         els.step.disabled = ended;
-        els.runOut.disabled = ended;
+        els.runOut.disabled = ended || Boolean(llmFailure);
         els.undo.disabled = !canUndo();
         if (els.replay) els.replay.textContent = humans ? "New game" : "Replay seed";
         if (els.newSeed) els.newSeed.textContent = humans ? "Random seed & play" : "Random seed & watch";
       }
 
       function matchupText(mode) {
+        if (Object.values(players).some((player) => player.controller === "llm")) {
+          return ["black", "red"].map((side) => {
+            if (isHumanTurn(mode, side)) return sideName(side) + " human";
+            const player = players[side];
+            return sideName(side) + " " + (player.controller === "llm"
+              ? LLM_PROVIDERS[player.provider].label + " / " + player.model
+              : "local " + STRATEGIES[match.cfg[side + "Strategy"]].toLowerCase());
+          }).join(" against ");
+        }
         const levelName = LEVELS[normalizeLevel(els.level.value)] ? LEVELS[normalizeLevel(els.level.value)].label : "Custom";
         const depth = levelName + " · depth " + match.cfg.depth;
         if (mode === "human-black") return "You play Black · computer plays Red " + STRATEGIES[match.cfg.redStrategy].toLowerCase() + " · " + depth;
@@ -2271,6 +2648,42 @@
         setTimeout(step, 0);
       }
 
+      function chooseComputerMove(game, strategy, onDone) {
+        const player = players[game.turn];
+        if (player.controller !== "llm") {
+          searchChunked(game, strategy, onDone);
+          return;
+        }
+        const token = ++searchToken;
+        const controller = new AbortController();
+        llmController = controller;
+        busy = true;
+        llmFailure = "";
+        const prompt = buildLLMPrompt(game, match.history);
+        const replyEl = appendLLMLog("Ply " + (game.ply + 1) + " - " + sideName(game.turn) + " - " + LLM_PROVIDERS[player.provider].label + " / " + player.model, prompt);
+        activeEntry = replyEl;
+        render();
+        const timeout = setTimeout(() => controller.abort(), 60000);
+        requestLLMMove(game, player, prompt, controller.signal, (text) => {
+          if (token === searchToken) replyEl.textContent = text;
+        }).then((move) => {
+          if (token !== searchToken) return;
+          busy = false;
+          llmController = null;
+          activeEntry = null;
+          onDone(move);
+        }).catch((error) => {
+          if (token !== searchToken) return;
+          busy = false;
+          playing = false;
+          llmController = null;
+          activeEntry = null;
+          llmFailure = controller.signal.aborted ? "LLM request timed out after 60 seconds. No move was played." : error.message;
+          replyEl.textContent += "\nError: " + llmFailure;
+          render();
+        }).finally(() => clearTimeout(timeout));
+      }
+
       function applyEngineMove(move) {
         if (!move) {
           if (!match.game.result) {
@@ -2292,7 +2705,7 @@
       }
 
       function schedule() {
-        if (!playing || !match || match.game.result || busy) return;
+        if (!playing || !match || match.game.result || busy || llmFailure) return;
         const delay = Number(els.speed.value);
         timer = setTimeout(() => {
           timer = 0;
@@ -2300,7 +2713,7 @@
           const side = match.game.turn;
           const strategy = side === "black" ? match.cfg.blackStrategy : match.cfg.redStrategy;
           render();
-          searchChunked(match.game, strategy, (move) => {
+          chooseComputerMove(match.game, strategy, (move) => {
             if (!playing || !match || match.game.result || match.game.turn !== side) return;
             applyEngineMove(move);
             render();
@@ -2317,7 +2730,7 @@
       }
 
       function queueComputer() {
-        if (!match || match.game.result || !humanPlaying() || ourTurn()) return;
+        if (!match || match.game.result || !humanPlaying() || ourTurn() || llmFailure) return;
         stopTimer();
         const delay = Number(els.speed.value);
         timer = setTimeout(() => {
@@ -2326,7 +2739,7 @@
           const side = match.game.turn;
           const strategy = side === "black" ? match.cfg.blackStrategy : match.cfg.redStrategy;
           render();
-          searchChunked(match.game, strategy, (move) => {
+          chooseComputerMove(match.game, strategy, (move) => {
             if (!match || match.game.result || match.game.turn !== side) return;
             applyEngineMove(move);
             hint = match.game.result ? hint : "Select a piece, then a highlighted square.";
@@ -2339,6 +2752,7 @@
         if (!canUndo()) return;
         stopTimer();
         playing = false;
+        llmFailure = "";
         if (pending) {
           pending = null;
           selected = null;
@@ -2370,8 +2784,20 @@
 
       function startFromForm(generateSeed) {
         if (generateSeed) els.seed.value = makeSeed();
+        syncStrategyLocks();
         if (els.form.reportValidity && !els.form.reportValidity()) return;
         stopTimer();
+        activeMode = normalizeMode(els.mode.value);
+        players = {};
+        for (const side of ["black", "red"]) {
+          const controls = llmControls[side];
+          players[side] = {
+            controller: isHumanTurn(activeMode, side) ? "human" : controls.controller.value,
+            ...readLLMConfig(controls)
+          };
+        }
+        llmFailure = "";
+        llmLog.replaceChildren();
         const cfg = readConfig();
         els.mode.value = currentMode();
         els.seed.value = cfg.seed;
@@ -2454,8 +2880,17 @@
         if (!match || match.game.result || humanPlaying()) return;
         playing = false;
         stopTimer();
-        match.step();
-        render();
+        llmFailure = "";
+        if (players[match.game.turn].controller !== "llm") {
+          match.step();
+          render();
+          return;
+        }
+        const strategy = match.cfg[match.game.turn + "Strategy"];
+        chooseComputerMove(match.game, strategy, (move) => {
+          applyEngineMove(move);
+          render();
+        });
       });
 
       els.runOut.addEventListener("click", () => {
@@ -2480,6 +2915,28 @@
       });
 
       els.undo.addEventListener("click", () => undoLast());
+      retryLLM.addEventListener("click", () => {
+        if (!llmFailure || busy || !match || match.game.result) return;
+        llmFailure = "";
+        if (humanPlaying()) queueComputer();
+        else {
+          playing = true;
+          schedule();
+        }
+        render();
+      });
+      for (const [side, controls] of Object.entries(llmControls)) {
+        controls.verify.addEventListener("click", () => verifyAPI(side));
+        controls.controller.addEventListener("change", () => {
+          cancelVerification(controls);
+          syncStrategyLocks();
+        });
+        controls.provider.addEventListener("change", () => {
+          cancelVerification(controls);
+          controls.model.value = LLM_PROVIDERS[controls.provider.value].model;
+        });
+        for (const input of [controls.model, controls.apiKey]) input.addEventListener("input", () => cancelVerification(controls));
+      }
       els.newGame.addEventListener("click", () => startFromForm(false));
       els.hintButton.addEventListener("click", () => {
         if (!ourTurn()) return;
