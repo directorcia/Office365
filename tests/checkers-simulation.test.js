@@ -210,6 +210,8 @@ test("all LLM adapters send the exact prompt with separate credentials and valid
       if (provider === "openai") {
         assert.equal(body.max_tokens, undefined, "OpenAI reasoning models reject the legacy token parameter");
         assert.equal(body.max_completion_tokens, 4096, "OpenAI budget includes reasoning as well as the reply");
+      } else if (provider === "anthropic") {
+        assert.equal(body.max_tokens, 8192, "Anthropic budget includes adaptive thinking as well as the reply");
       } else if (provider !== "gemini") {
         assert.equal(body.max_tokens, 256, "other chat providers keep their existing token parameter");
       }
@@ -266,6 +268,54 @@ test("OpenAI LLM reasoning requests avoid the unsupported max_tokens parameter",
     });
     assert.equal(move.notation, "c3-d4");
   }
+});
+
+test("Anthropic LLM requests constrain JSON output, handle thinking blocks and stop reasons, and parse wrapped JSON", async () => {
+  assert.equal(api.LLM_PROVIDERS.anthropic.model, "claude-sonnet-4-6");
+  const game = api.createGame({
+    board: ["........", "r.......", ".....r..", "........", "...r....", "..b.....", "........", "........"],
+    turn: "black"
+  });
+  const expected = Array.from(api.legalMoves(game), (move) => move.notation);
+  const prompt = api.buildLLMPrompt(game);
+  for (const model of ["claude-sonnet-4-6", "claude-sonnet-5-5"]) {
+    const config = { provider: "anthropic", model, apiKey: "test-key-not-real" };
+    const move = await api.requestLLMMove(game, config, prompt, undefined, () => {}, async (_url, options) => {
+      const body = JSON.parse(options.body);
+      assert.equal(body.model, model);
+      assert.equal(body.max_tokens, 8192);
+      assert.equal(body.output_config.format.type, "json_schema");
+      const schema = body.output_config.format.schema;
+      assert.deepEqual(schema.properties.move.enum, expected);
+      assert.deepEqual(schema.required, ["move"]);
+      assert.equal(schema.additionalProperties, false);
+      return {
+        ok: true,
+        json: async () => ({
+          stop_reason: "end_turn",
+          content: [
+            { type: "thinking", thinking: "Mandatory double jump available.", signature: "sig-1" },
+            { type: "text", text: JSON.stringify({ move: expected[0].toUpperCase() }) }
+          ]
+        })
+      };
+    });
+    assert.equal(move.notation, expected[0], "canonical lowercase legal move returned even when enum casing varies");
+    assert.equal(game.ply, 0);
+  }
+
+  const config = { provider: "anthropic", model: "claude-sonnet-5-5", apiKey: "test-key-not-real" };
+  await assert.rejects(api.requestLLMMove(game, config, prompt, undefined, () => {}, async () => ({
+    ok: true,
+    json: async () => ({ stop_reason: "max_tokens", content: [{ type: "thinking", thinking: "Still calculating..." }] })
+  })), /Anthropic reply was truncated \(max_tokens\).*No move was played/);
+  await assert.rejects(api.requestLLMMove(game, config, prompt, undefined, () => {}, async () => ({
+    ok: true,
+    json: async () => ({ stop_reason: "refusal", content: [] })
+  })), /Anthropic stopped without a completed response \(refusal\)/);
+
+  assert.equal(api.parseLLMMove(game, 'Reasoning first:\n{"move":"c3xe5xg7"}').notation, "c3xe5xg7");
+  assert.equal(api.parseLLMMove(game, 'Reasoning first:\n```json\n{"move":"C3XE5XG7"}\n```').notation, "c3xe5xg7");
 });
 
 test("Gemini LLM requests constrain JSON output to this position's complete legal moves", async () => {

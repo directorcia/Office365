@@ -1192,7 +1192,7 @@
 
       const LLM_PROVIDERS = {
         openai: { label: "OpenAI", model: "gpt-4.1-mini", url: "https://api.openai.com/v1/chat/completions" },
-        anthropic: { label: "Anthropic", model: "claude-sonnet-4-5", url: "https://api.anthropic.com/v1/messages" },
+        anthropic: { label: "Anthropic", model: "claude-sonnet-4-6", url: "https://api.anthropic.com/v1/messages" },
         gemini: { label: "Google Gemini", model: "gemini-2.5-flash", url: "https://generativelanguage.googleapis.com/v1beta/models/" },
         deepseek: { label: "DeepSeek", model: "deepseek-chat", url: "https://api.deepseek.com/chat/completions" },
         groq: { label: "Groq", model: "llama-3.3-70b-versatile", url: "https://api.groq.com/openai/v1/chat/completions" },
@@ -1255,29 +1255,37 @@
           throw new Error("Custom endpoint URL must start with http:// or https://.");
         }
         let body;
-        if (config.provider === "anthropic") {
-          headers["x-api-key"] = apiKey;
-          headers["anthropic-version"] = "2023-06-01";
-          headers["anthropic-dangerous-direct-browser-access"] = "true";
-          body = { model: config.model, max_tokens: 256, messages: [{ role: "user", content: prompt }] };
-        } else if (config.provider === "gemini") {
-          headers["x-goog-api-key"] = apiKey;
-          url += encodeURIComponent(config.model) + ":generateContent";
+        if (config.provider === "anthropic" || config.provider === "gemini") {
           const choices = legalMoves(game).map((move) => move.notation);
           if (!choices.length) throw new Error("No legal moves are available for this LLM request.");
-          body = {
-            contents: [{ role: "user", parts: [{ text: prompt }] }],
-            generationConfig: {
-              maxOutputTokens: 8192,
-              responseMimeType: "application/json",
-              responseJsonSchema: {
-                type: "object",
-                properties: { move: { type: "string", enum: choices } },
-                required: ["move"],
-                additionalProperties: false
-              }
-            }
+          const schema = {
+            type: "object",
+            properties: { move: { type: "string", enum: choices } },
+            required: ["move"],
+            additionalProperties: false
           };
+          if (config.provider === "anthropic") {
+            headers["x-api-key"] = apiKey;
+            headers["anthropic-version"] = "2023-06-01";
+            headers["anthropic-dangerous-direct-browser-access"] = "true";
+            body = {
+              model: config.model,
+              max_tokens: 8192,
+              messages: [{ role: "user", content: prompt }],
+              output_config: { format: { type: "json_schema", schema } }
+            };
+          } else {
+            headers["x-goog-api-key"] = apiKey;
+            url += encodeURIComponent(config.model) + ":generateContent";
+            body = {
+              contents: [{ role: "user", parts: [{ text: prompt }] }],
+              generationConfig: {
+                maxOutputTokens: 8192,
+                responseMimeType: "application/json",
+                responseJsonSchema: schema
+              }
+            };
+          }
         } else {
           if (apiKey) headers.Authorization = "Bearer " + apiKey;
           body = config.provider === "openai"
@@ -1288,7 +1296,13 @@
       }
 
       function parseLLMMove(game, text) {
-        let notation = text.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+        let notation = text.trim();
+        const fenced = notation.match(/```(?:json)?\s*([\s\S]*?)\s*```\s*$/i);
+        if (fenced) notation = fenced[1].trim();
+        if (!notation.startsWith("{")) {
+          const trailingJson = notation.match(/(\{[^{}]*\})\s*$/);
+          if (trailingJson) notation = trailingJson[1];
+        }
         if (notation.startsWith("{")) {
           let parsed;
           try {
@@ -1298,7 +1312,8 @@
           }
           notation = parsed.move;
         }
-        const move = legalMoves(game).find((candidate) => candidate.notation === notation);
+        const normalized = typeof notation === "string" ? notation.trim().toLowerCase() : "";
+        const move = legalMoves(game).find((candidate) => candidate.notation.toLowerCase() === normalized);
         if (!move) {
           throw new Error('LLM reply did not select a legal complete move. Expected JSON {"move":"notation"} with one of: '
             + legalMoves(game).map((candidate) => candidate.notation).join(", ") + ". No move was played.");
@@ -1380,6 +1395,15 @@
           text = data?.choices?.[0]?.message?.content;
         }
         if (typeof text === "string" && text.trim()) onReply(text, { ms: elapsedMs, usage });
+        if (config.provider === "anthropic") {
+          const reason = data?.stop_reason;
+          if (reason === "max_tokens" || reason === "model_context_window_exceeded") {
+            throw new Error("Anthropic reply was truncated (" + reason + ") at the output-token limit before completing its response. Retry or choose another model. No move was played.");
+          }
+          if (typeof reason === "string" && reason !== "end_turn") {
+            throw new Error("Anthropic stopped without a completed response (" + reason + "). No move was played.");
+          }
+        }
         if (config.provider === "gemini") {
           const reason = data?.candidates?.[0]?.finishReason;
           if (reason === "MAX_TOKENS" || reason === "CONTINUATION") {
