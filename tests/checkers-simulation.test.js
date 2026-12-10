@@ -1147,4 +1147,12 @@ test("timeline scrubbing, Play from here branching, board flip, and side swap wo
   assert.equal(get("red-model").value, "gemini-2.5-flash");
   assert.equal(get("red-apiKey").value, "dummy-swap-key");
   assert.equal(get("black-controller").value, "engine");
+
+  const presetMatches = [...html.matchAll(/<button[^>]*data-preset="([^"]+)"[^>]*>([\s\S]*?)<\/button>/g)];
+  assert.equal(presetMatches.length, Object.keys(api.PRESETS).length);
+  for (const [, key, inner] of presetMatches) {
+    assert.match(inner, /class="preset-desc"/, key + " preset includes a visible description");
+  }
+  assert.ok(html.includes('id="replay-desc"'));
+  assert.ok(html.includes('id="new-seed-desc"'));
 });

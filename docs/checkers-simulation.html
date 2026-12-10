@@ -587,7 +587,80 @@
 
     .section-block { margin-top: 16px; padding: 22px; }
     .section-heading { font-size: 18px; font-weight: 700; margin: 0 0 4px; }
-    .presets { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0 16px; }
+    .presets-label { margin: 16px 0 8px; }
+    .presets {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 10px;
+      margin: 0 0 18px;
+    }
+    button.preset-card {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 4px;
+      min-height: 0;
+      padding: 11px 13px;
+      text-align: left;
+      background: var(--cp-surface-soft);
+      border: 1px solid var(--cp-border);
+      border-radius: 0.625rem;
+    }
+    button.preset-card:hover {
+      border-color: var(--cp-border-strong);
+      background: var(--cp-bg-elevated);
+    }
+    button.preset-card.active {
+      border-color: var(--cp-accent);
+      background: var(--cp-accent-soft);
+    }
+    .preset-name {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--cp-text);
+    }
+    .preset-meta {
+      font: 700 10px/1.3 Consolas, "Courier New", Courier, monospace;
+      color: var(--cp-accent);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+    .preset-desc {
+      font-size: 12px;
+      font-weight: 400;
+      line-height: 1.45;
+      color: var(--cp-text-muted);
+    }
+    .control-help {
+      font-size: 11px;
+      font-weight: 400;
+      line-height: 1.4;
+      color: var(--cp-text-muted);
+      margin: 2px 0 0;
+    }
+    .start-actions-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 16px;
+    }
+    .start-action-item {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 6px;
+      padding: 12px 14px;
+      border: 1px solid var(--cp-border);
+      border-radius: 0.625rem;
+      background: var(--cp-surface-soft);
+    }
+    .start-action-item .small { margin: 0; }
+    .llm-btn-guide {
+      margin: 8px 0 0;
+      font-size: 11px;
+      line-height: 1.45;
+      color: var(--cp-text-muted);
+    }
     .settings-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
     .control { display: flex; flex-direction: column; gap: 6px; color: var(--cp-text-muted); font-size: 12px; font-weight: 700; }
     .control input, .control select {
@@ -740,6 +813,7 @@
     @media (max-width: 560px) {
       .shell { padding: 16px; }
       .settings-grid { grid-template-columns: 1fr; }
+      .start-actions-grid { grid-template-columns: 1fr; }
       .board-stage { max-width: none; }
       .files { max-width: none; }
     }
@@ -891,14 +965,43 @@
     <form class="card section-block" id="settings">
       <h2 class="section-heading">Set up a match</h2>
       <p class="small">Playback speed changes immediately. Other settings apply when you start a game. Choose who plays with Players, then choose the local engine or an LLM for each computer side. Local engine games stay on this device and replay deterministically. LLM games send the displayed game prompt to your chosen provider; no Microsoft 365 tenant is contacted.</p>
+      <p class="section-label presets-label">Match presets — click any preset to load its board, strategies, depth, and seed</p>
       <div class="presets" aria-label="Match presets">
-        <button type="button" class="subtle" data-preset="classic">Classic duel</button>
-        <button type="button" class="subtle" data-preset="grind">Material grind</button>
-        <button type="button" class="subtle" data-preset="chaos">Coin-flip</button>
-        <button type="button" class="subtle" data-preset="mismatch">Positional vs random</button>
-        <button type="button" class="subtle" data-preset="tactic">Double-jump tactic</button>
-        <button type="button" class="subtle" data-preset="crownrace">Crown race</button>
-        <button type="button" class="subtle" data-preset="endgame">King endgame (3v2)</button>
+        <button type="button" class="preset-card" data-preset="classic">
+          <span class="preset-name">Classic duel</span>
+          <span class="preset-meta">12v12 · Positional vs Positional · Club (depth 5)</span>
+          <span class="preset-desc">Balanced strategic match from the standard opening where both sides value center control, back-rank defense, and safe advancement.</span>
+        </button>
+        <button type="button" class="preset-card" data-preset="grind">
+          <span class="preset-name">Material grind</span>
+          <span class="preset-meta">12v12 · Material vs Material · Club (depth 5, fast)</span>
+          <span class="preset-desc">Fast-paced opening duel where both engines prioritize raw piece count and crowning kings over positional structure.</span>
+        </button>
+        <button type="button" class="preset-card" data-preset="chaos">
+          <span class="preset-name">Coin-flip</span>
+          <span class="preset-meta">12v12 · Random vs Random · Beginner (depth 2, fast)</span>
+          <span class="preset-desc">Both sides pick seeded random legal moves with a 60-ply quiet-draw limit—useful for wild, unpredictable board swings.</span>
+        </button>
+        <button type="button" class="preset-card" data-preset="mismatch">
+          <span class="preset-name">Positional vs random</span>
+          <span class="preset-meta">12v12 · Positional vs Random · Casual (depth 4)</span>
+          <span class="preset-desc">Pits a structured Positional Black player against a Random-move Red side to illustrate how lookahead punishes unguided play.</span>
+        </button>
+        <button type="button" class="preset-card" data-preset="tactic">
+          <span class="preset-name">Double-jump tactic</span>
+          <span class="preset-meta">Mid-game · Positional vs Positional · Club (depth 6)</span>
+          <span class="preset-desc">Starts directly in a tactical combination with immediate mandatory captures and multi-jump forks from the first turn.</span>
+        </button>
+        <button type="button" class="preset-card" data-preset="crownrace">
+          <span class="preset-name">Crown race</span>
+          <span class="preset-meta">Late mid-game · Positional vs Positional · Club (depth 6)</span>
+          <span class="preset-desc">Starts in an open race where both sides have advanced men one or two steps from reaching the king row.</span>
+        </button>
+        <button type="button" class="preset-card" data-preset="endgame">
+          <span class="preset-name">King endgame (3v2)</span>
+          <span class="preset-meta">Endgame · 3 Black kings vs 2 Red kings · Expert (depth 7)</span>
+          <span class="preset-desc">Technical king-hunt study testing whether 3 kings can trap 2 defending kings before the 60-ply no-progress or repetition draw.</span>
+        </button>
       </div>
       <div class="settings-grid">
         <label class="control">Players
@@ -984,6 +1087,7 @@
           <div class="control">
             <span>Side order</span>
             <button id="swap-computers" type="button" class="subtle swap-btn">Swap Black &harr; Red</button>
+            <span class="control-help">Exchanges Black and Red computer engines/LLMs, strategies, models, and keys (and flips Human Black &harr; Human Red).</span>
           </div>
         </div>
         <p class="small">Human sides ignore these settings. Choose computer vs computer for LLM vs LLM or LLM vs local engine, or a human mode for human vs LLM.</p>
@@ -991,9 +1095,17 @@
         <p class="small">Use a Model ID available to your API project. Choose <strong>Verify API</strong> before starting a game to test that side's key and model with one potentially billable sample move. The prompt and result appear below; verification never plays a move in your current game. Changing the provider, model, endpoint, or key invalidates verification. OpenAI requests use <code>max_completion_tokens</code> with a 4,096-token budget shared by reasoning and the final reply. Gemini uses a JSON response schema restricted to this position's legal moves and an 8,192-token budget. Custom OpenAI-compatible endpoints support local servers such as Ollama or LM Studio (API key optional for Custom). Truncated replies stop play with an explicit error; no move is guessed or substituted. Provider error details are displayed with API-key redaction.</p>
         <p class="small">Starting an LLM match or choosing Verify API authorizes paid requests directly from this browser to the selected providers. Only game state, move history, rules, and legal choices are sent in prompts. Keys are password-masked, kept only in page memory, and never saved to storage, URLs, or the debug log. Use restricted, disposable keys on a trusted device. Browser extensions can still access this page. Providers must allow browser requests (CORS); Anthropic requires its explicit browser-access header. This static page cannot bypass provider restrictions. Requests time out after 60 seconds; Pause, Undo, and New game cancel pending work, but a provider may still charge for a cancelled request. LLM results are not seeded or guaranteed to replay.</p>
       </fieldset>
+      <div class="start-actions-grid" aria-label="Start match actions">
+        <div class="start-action-item">
+          <button id="replay" type="submit" class="primary">Replay seed</button>
+          <p class="small" id="replay-desc">Starts a fresh match from turn 0 using all settings above and the exact <strong>Match seed</strong>, reproducing the same local-engine game every time.</p>
+        </div>
+        <div class="start-action-item">
+          <button id="new-seed" type="button">Random seed &amp; watch</button>
+          <p class="small" id="new-seed-desc">Generates a new random <strong>Match seed</strong> first and starts a fresh game immediately so engine tie-breaks and random moves play out differently.</p>
+        </div>
+      </div>
       <div class="settings-actions">
-        <button id="replay" type="submit" class="primary">Replay seed</button>
-        <button id="new-seed" type="button">Random seed &amp; watch</button>
         <p class="small">Difficulty sets a depth and a fixed node budget so the same seed and settings replay the same moves. Depth and strategy still override that for a custom search. In a human game, click a piece, then a highlighted square. Hint shows the engine's move. Add <code>level=expert</code> and <code>mode=human-black</code> to the page address.</p>
       </div>
     </form>
@@ -2698,6 +2810,11 @@
         controls.verification = null;
         actions.append(verify, copyOther, verifyStatus);
         fieldset.appendChild(actions);
+        const btnGuide = document.createElement("p");
+        btnGuide.className = "llm-btn-guide";
+        btnGuide.textContent = "Verify API: sends one sample checkers prompt to test this side's key, model, and browser access without moving on the board. Copy to "
+          + sideName(opponent(side)) + ": copies this side's provider, model, endpoint, and API key to " + sideName(opponent(side)) + ".";
+        fieldset.appendChild(btnGuide);
         document.getElementById("llm-player-settings").appendChild(fieldset);
         llmControls[side] = controls;
       }
@@ -4062,10 +4179,15 @@
 
       els.newSeed.addEventListener("click", () => startFromForm(true));
 
-      document.querySelectorAll("[data-preset]").forEach((button) => {
+      const presetButtons = [...document.querySelectorAll("[data-preset]")];
+      presetButtons.forEach((button) => {
         button.addEventListener("click", () => {
-          const preset = PRESETS[button.getAttribute("data-preset")];
+          const presetKey = button.getAttribute("data-preset");
+          const preset = PRESETS[presetKey];
           if (!preset) return;
+          presetButtons.forEach((item) => {
+            item.className = "preset-card" + (item === button ? " active" : "");
+          });
           els.seed.value = preset.seed;
           if (els.scenario && preset.scenario && SCENARIOS[preset.scenario]) els.scenario.value = preset.scenario;
           if (preset.level) els.level.value = preset.level;
