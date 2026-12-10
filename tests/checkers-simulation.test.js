@@ -64,7 +64,7 @@ function loadPage(mode, fetchImpl) {
     element.id = match[2];
   }
   const values = {
-    "play-mode": mode, difficulty: "beginner", seed: "verification-test", "sim-speed": "600",
+    "play-mode": mode, scenario: "standard", difficulty: "beginner", seed: "verification-test", "sim-speed": "600",
     "black-strategy": "positional", "red-strategy": "positional", depth: "2",
     "no-progress-limit": "80", "max-plies": "400", "first-player": "black",
     "black-controller": "engine", "red-controller": "engine"
@@ -730,7 +730,7 @@ test("headless matches finish for several seeds and obey the rules", () => {
     assert.equal(summary.remaining.black + summary.captures.red, 12, seed);
     assert.equal(summary.remaining.red + summary.captures.black, 12, seed);
     assert.match(summary.transcript, /Result:/);
-    assert.match(summary.transcript, /a b c d e f g h/);
+    assert.match(summary.transcript, /h g f e d c b a/);
     replay(summary);
     summaries.push(summary);
     console.log(`${seed}\t${summary.title}\t${summary.reason}\tplies ${summary.plies}\tcaptures ${summary.captures.black + summary.captures.red}`);
@@ -1026,4 +1026,125 @@ test("a deeper seeded match also runs to a result", () => {
   assert.equal(summary.history.length, summary.plies);
   replay(summary);
   console.log(`checkers-01 depth 3\t${summary.title}\t${summary.reason}\tplies ${summary.plies}`);
+});
+
+test("engine avoids a threefold repetition draw when ahead in material", () => {
+  const game = api.createGame({
+    board: [
+      "...B....",
+      "........",
+      ".B...R..",
+      "........",
+      "...B....",
+      "........",
+      "........",
+      "........"
+    ],
+    turn: "black"
+  });
+  const candidates = api.legalMoves(game);
+  assert.ok(candidates.length >= 2);
+  const trapMove = api.chooseEngineMove(game, { strategy: "positional", depth: 4, nodes: 16000, quiescence: true, seed: "rep" });
+  const trapAfter = api.applyMove(game, trapMove);
+  const trapKey = "red|" + trapAfter.board.map((row) => row.map((c) => c || ".").join("")).join("/");
+  game.repetition[trapKey] = 2;
+  const avoided = api.chooseEngineMove(game, { strategy: "positional", depth: 4, nodes: 16000, quiescence: true, seed: "rep" });
+  assert.notEqual(avoided.notation, trapMove.notation, "winning side avoids walking into a 3rd repetition");
+});
+
+test("scenarios, position evaluation, and series benchmark obey rules and determinism", () => {
+  const openingEval = api.evaluatePosition(api.createGame());
+  assert.equal(openingEval.score, 0);
+  assert.equal(openingEval.blackPct, 50);
+  for (const [name, spec] of Object.entries(api.SCENARIOS)) {
+    const game = api.createGame({ board: spec.board, firstPlayer: spec.firstPlayer });
+    assertDarkSquaresAndCrowning(game);
+    assert.ok(api.legalMoves(game).length > 0, name + " has legal moves");
+  }
+  const seriesA = api.runSeries({ seed: "lab", games: 4, depth: 2, noProgressLimit: 36, maxPlies: 100 });
+  const seriesB = api.runSeries({ seed: "lab", games: 4, depth: 2, noProgressLimit: 36, maxPlies: 100 });
+  assert.equal(seriesA.games, 4);
+  assert.equal(seriesA.blackWins + seriesA.redWins + seriesA.draws, 4);
+  assert.equal(seriesA.results[0].firstPlayer, "black");
+  assert.equal(seriesA.results[1].firstPlayer, "red");
+  assert.deepEqual(
+    seriesA.results.map((r) => r.history),
+    seriesB.results.map((r) => r.history)
+  );
+});
+
+test("LLM prompt stays compact with explicit piece coordinates and custom endpoints allow local keyless servers", async () => {
+  let game = api.createGame();
+  const history = [];
+  for (let i = 0; i < 16; i++) {
+    const move = api.legalMoves(game)[0];
+    history.push(move);
+    game = api.applyMove(game, move);
+  }
+  const prompt = api.buildLLMPrompt(game, history);
+  assert.match(prompt, /Black pieces: men \[/);
+  assert.match(prompt, /Red pieces: men \[/);
+  assert.ok(prompt.length < 2200, "late-game prompt stays compact without raw repetition board dumps");
+
+  let seenAuth = "unset";
+  let seenMeta = null;
+  const move = await api.requestLLMMove(
+    game,
+    { provider: "custom", model: "qwen2.5:7b", endpoint: "http://127.0.0.1:11434/v1/chat/completions", apiKey: "" },
+    prompt,
+    undefined,
+    (_text, meta) => { seenMeta = meta; },
+    async (url, options) => {
+      assert.equal(url, "http://127.0.0.1:11434/v1/chat/completions");
+      seenAuth = options.headers.Authorization;
+      const choice = api.legalMoves(game)[0].notation;
+      return {
+        ok: true,
+        json: async () => ({
+          choices: [{ message: { content: JSON.stringify({ move: choice }) } }],
+          usage: { prompt_tokens: 240, completion_tokens: 8 }
+        })
+      };
+    }
+  );
+  assert.equal(seenAuth, undefined);
+  assert.equal(move.notation, api.legalMoves(game)[0].notation);
+  assert.equal(seenMeta.usage.inputTokens, 240);
+  assert.equal(seenMeta.usage.outputTokens, 8);
+});
+
+test("timeline scrubbing, Play from here branching, board flip, and side swap work cleanly", () => {
+  const { get } = loadPage("computer", async () => { throw new Error("unexpected network"); });
+  get("step").emit("click");
+  get("step").emit("click");
+  get("step").emit("click");
+  assert.equal(get("move-counter").textContent, "3");
+  assert.equal(get("move-log").children.length, 3);
+
+  get("scrub-first").emit("click");
+  assert.equal(get("move-counter").textContent, "0");
+  assert.equal(get("branch-here").hidden, false);
+
+  get("scrub-next").emit("click");
+  assert.equal(get("move-counter").textContent, "1");
+
+  get("branch-here").emit("click");
+  assert.equal(get("branch-here").hidden, true);
+  assert.equal(get("move-counter").textContent, "1");
+  assert.equal(get("move-log").children.length, 1);
+
+  assert.equal(get("file-labels").children[0].textContent, "h");
+  get("flip-board").emit("click");
+  assert.equal(get("file-labels").children[0].textContent, "a");
+
+  get("black-controller").value = "llm";
+  get("black-provider").value = "gemini";
+  get("black-model").value = "gemini-2.5-flash";
+  get("black-apiKey").value = "dummy-swap-key";
+  get("swap-computers").emit("click");
+  assert.equal(get("red-controller").value, "llm");
+  assert.equal(get("red-provider").value, "gemini");
+  assert.equal(get("red-model").value, "gemini-2.5-flash");
+  assert.equal(get("red-apiKey").value, "dummy-swap-key");
+  assert.equal(get("black-controller").value, "engine");
 });

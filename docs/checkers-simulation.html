@@ -243,17 +243,54 @@
       font: 700 11px Consolas, "Courier New", Courier, monospace;
     }
     .ranks span { display: grid; place-items: center; }
-    .board {
+    .board-stage {
       grid-column: 2;
       grid-row: 1;
+      position: relative;
+      max-width: 640px;
+    }
+    .board {
       display: grid;
       grid-template-columns: repeat(8, 1fr);
       aspect-ratio: 1;
       border: 1px solid var(--cp-border-strong);
       border-radius: 12px;
       overflow: hidden;
-      max-width: 640px;
     }
+    .board-overlay {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 2;
+    }
+    .overlay-path {
+      fill: none;
+      stroke: var(--cp-accent);
+      stroke-width: 1.15;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-dasharray: 2.4 1.6;
+      opacity: 0.9;
+    }
+    .overlay-path.hint {
+      stroke: var(--cp-success);
+      stroke-dasharray: none;
+    }
+    .overlay-hop {
+      fill: var(--cp-surface);
+      stroke: var(--cp-accent);
+      stroke-width: 0.8;
+    }
+    .overlay-hop-label {
+      fill: var(--cp-text);
+      font: 800 3.4px Consolas, "Courier New", Courier, monospace;
+      text-anchor: middle;
+      dominant-baseline: central;
+    }
+    .overlay-end { fill: var(--cp-accent); }
+    .overlay-end.hint { fill: var(--cp-success); }
     .files {
       grid-column: 2;
       grid-row: 2;
@@ -280,9 +317,18 @@
       cursor: pointer;
     }
     button.square:hover { border-color: transparent; }
+    button.square.selectable:hover .piece { transform: scale(1.05); }
     button.square:focus-visible { outline: 3px solid var(--cp-accent); outline-offset: -3px; z-index: 1; }
     .square.light { background: var(--cp-board-light); }
     .square.dark, button.square.dark { background: var(--cp-board-dark); }
+    .square.selectable::before {
+      content: "";
+      position: absolute;
+      inset: 8%;
+      border-radius: 50%;
+      border: 2px dashed var(--cp-sheen);
+      pointer-events: none;
+    }
     .square.last-from { box-shadow: inset 0 0 0 3px var(--cp-link); }
     .square.last-to { box-shadow: inset 0 0 0 4px var(--cp-accent); }
     .square.jumped { box-shadow: inset 0 0 0 3px var(--cp-warning); }
@@ -293,10 +339,10 @@
     .square.target::after {
       content: "";
       position: absolute;
-      width: 22%;
-      height: 22%;
-      left: 39%;
-      top: 39%;
+      width: 24%;
+      height: 24%;
+      left: 38%;
+      top: 38%;
       border-radius: 50%;
       background: var(--cp-success);
       box-shadow: 0 0 0 3px var(--cp-board-light);
@@ -315,10 +361,19 @@
     }
     .piece {
       position: absolute;
-      inset: 15%;
+      inset: 14%;
       border-radius: 50%;
       display: grid;
       place-items: center;
+      transition: transform 120ms ease;
+    }
+    .piece::after {
+      content: "";
+      position: absolute;
+      inset: 14%;
+      border-radius: 50%;
+      border: 1.5px solid var(--cp-sheen);
+      pointer-events: none;
     }
     .piece.red { background: var(--cp-piece-red); border: 3px solid var(--cp-piece-red-edge); }
     .piece.black {
@@ -329,9 +384,28 @@
     .king-mark {
       font: 800 0.95rem Consolas, "Courier New", Courier, monospace;
       line-height: 1;
+      z-index: 1;
     }
     .piece.red .king-mark { color: var(--cp-king-on-red); }
     .piece.black .king-mark { color: var(--cp-king-on-black); }
+
+    .board-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .pill-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--cp-warning);
+      background: var(--cp-surface-soft);
+      color: var(--cp-text);
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .pill-badge[data-tone="review"] {
+      border-color: var(--cp-link);
+      color: var(--cp-link);
+    }
 
     .field-footer {
       display: flex;
@@ -356,28 +430,58 @@
     .legend-dot.jumped { background: var(--cp-warning); }
 
     .log-wrap { padding: 12px 22px 18px; }
-    .log-title { margin: 0 0 8px; font-size: 12px; font-weight: 700; color: var(--cp-text-muted); }
+    .log-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin: 0 0 8px;
+    }
+    .log-title { margin: 0; font-size: 12px; font-weight: 700; color: var(--cp-text-muted); }
+    .log-toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .log-toolbar button.subtle { min-height: 28px; padding: 0 9px; font-size: 11px; }
     .move-log {
       list-style: none;
       margin: 0;
       padding: 0;
-      max-height: 168px;
+      max-height: 176px;
       overflow: auto;
       border: 1px solid var(--cp-border);
       border-radius: 0.625rem;
       background: var(--cp-surface-soft);
     }
     .move-log li {
-      display: grid;
-      grid-template-columns: 52px 64px 1fr;
-      gap: 8px;
-      padding: 6px 10px;
-      font: 12px/1.4 Consolas, "Courier New", Courier, monospace;
       border-bottom: 1px solid var(--cp-border);
     }
     .move-log li:last-child { border-bottom: none; }
-    .move-log .who-black { color: var(--cp-text); }
-    .move-log .who-red { color: var(--cp-accent); }
+    .move-row {
+      width: 100%;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 48px 58px 1fr auto;
+      gap: 8px;
+      align-items: center;
+      text-align: left;
+      padding: 6px 10px;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      font: 12px/1.4 Consolas, "Courier New", Courier, monospace;
+      cursor: pointer;
+    }
+    .move-row:hover { background: var(--cp-highlight); border-color: transparent; }
+    .move-row.active { background: var(--cp-accent-soft); box-shadow: inset 3px 0 0 var(--cp-accent); }
+    .move-tag {
+      font-size: 10px;
+      color: var(--cp-text-muted);
+      padding: 1px 6px;
+      border-radius: 999px;
+      border: 1px solid var(--cp-border);
+      background: var(--cp-surface);
+    }
+    .move-log .who-black { color: var(--cp-text); font-weight: 700; }
+    .move-log .who-red { color: var(--cp-accent); font-weight: 700; }
     .log-empty { margin: 0; }
 
     .side-card { padding: 20px; display: flex; flex-direction: column; gap: 4px; }
@@ -390,6 +494,48 @@
       margin: 6px 0 0;
     }
     .small { color: var(--cp-text-muted); font-size: 12px; line-height: 1.5; }
+    .stable-line {
+      margin: 2px 0 0;
+      min-height: 18px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .eval-wrap { margin: 8px 0 4px; }
+    .eval-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--cp-text-muted);
+      margin-bottom: 5px;
+      font-variant-numeric: tabular-nums;
+    }
+    .eval-bar {
+      height: 10px;
+      border-radius: 999px;
+      border: 1px solid var(--cp-border-strong);
+      background: var(--cp-piece-red);
+      overflow: hidden;
+      position: relative;
+    }
+    .eval-fill {
+      height: 100%;
+      width: 50%;
+      background: var(--cp-piece-black);
+      transition: width 160ms ease;
+    }
+    .eval-mid {
+      position: absolute;
+      left: 50%;
+      top: 0;
+      bottom: 0;
+      width: 2px;
+      margin-left: -1px;
+      background: var(--cp-surface);
+      opacity: 0.85;
+    }
     .verdict-card {
       border: 1px solid var(--cp-border);
       background: var(--cp-bg-elevated);
@@ -458,14 +604,79 @@
     .settings-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
     .settings-actions .small { margin: 0; }
     .llm-settings { margin: 16px 0 0; padding: 16px; border: 1px solid var(--cp-border); border-radius: 0.625rem; }
-    .llm-settings legend { font-weight: 700; }
+    .llm-settings legend { font-weight: 700; padding: 0 4px; }
+    .llm-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
     .llm-log { max-height: 480px; overflow: auto; }
     .llm-log details { margin-top: 12px; border-top: 1px solid var(--cp-border); padding-top: 12px; }
     .llm-log summary { cursor: pointer; font-size: 13px; font-weight: 700; }
     .llm-log pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .llm-entry-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
     .llm-error { color: var(--cp-danger); }
     .api-status[data-state="verified"] { color: var(--cp-success); }
     .api-status[data-state="failed"] { color: var(--cp-danger); }
+
+    .analytics-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+      gap: 20px;
+      align-items: start;
+    }
+    .chart-box {
+      border: 1px solid var(--cp-border);
+      border-radius: 0.625rem;
+      background: var(--cp-bg-elevated);
+      padding: 12px;
+      margin-top: 8px;
+    }
+    .eval-chart {
+      display: block;
+      width: 100%;
+      height: 148px;
+      cursor: pointer;
+    }
+    .chart-zero { stroke: var(--cp-border-strong); stroke-width: 1; stroke-dasharray: 3 3; }
+    .chart-line { fill: none; stroke: var(--cp-accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+    .chart-area { fill: var(--cp-accent-soft); }
+    .chart-cursor { stroke: var(--cp-link); stroke-width: 1.5; }
+    .chart-dot { fill: var(--cp-accent); stroke: var(--cp-surface); stroke-width: 1.5; }
+    .series-panel {
+      border: 1px solid var(--cp-border);
+      border-radius: 0.625rem;
+      background: var(--cp-surface-soft);
+      padding: 14px;
+      margin-top: 8px;
+    }
+    .series-select {
+      height: 32px;
+      padding: 0 8px;
+      border: 1px solid var(--cp-border);
+      border-radius: 0.625rem;
+      background: var(--cp-surface);
+      color: var(--cp-text);
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .series-actions { margin-top: 0; }
+    .swap-btn { height: 38px; }
+    .series-metrics {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .series-metric {
+      border: 1px solid var(--cp-border);
+      border-radius: 0.625rem;
+      background: var(--cp-surface);
+      padding: 8px 10px;
+      text-align: center;
+    }
+    .series-metric strong {
+      display: block;
+      font: 700 18px Consolas, "Courier New", Courier, monospace;
+      color: var(--cp-text);
+    }
+    .series-metric span { font-size: 11px; color: var(--cp-text-muted); }
 
     .notes {
       margin-top: 16px;
@@ -522,13 +733,14 @@
 
     @media (max-width: 960px) {
       .dashboard { grid-template-columns: 1fr; }
+      .analytics-grid { grid-template-columns: 1fr; }
       .settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .notes { grid-template-columns: 1fr; }
     }
     @media (max-width: 560px) {
       .shell { padding: 16px; }
       .settings-grid { grid-template-columns: 1fr; }
-      .board { max-width: none; }
+      .board-stage { max-width: none; }
       .files { max-width: none; }
     }
   </style>
@@ -554,6 +766,8 @@
         <button id="undo" type="button" hidden>Undo</button>
         <button id="new-game" type="button" class="primary" hidden>New game</button>
         <button id="retry-llm" type="button" hidden>Retry LLM move</button>
+        <button id="flip-board" type="button" class="subtle" title="Flip board orientation">Flip board</button>
+        <button id="sound-toggle" type="button" class="subtle" aria-pressed="false" title="Toggle board sound effects">Sound: Off</button>
       </div>
     </section>
 
@@ -564,16 +778,22 @@
             <div class="field-title">The board</div>
             <div class="field-subtitle" id="matchup">Black positional against Red positional</div>
           </div>
-          <div id="status" class="status" data-state="running" role="status">
-            <span class="status-dot"></span>
-            <span id="status-text">Ready</span>
+          <div class="board-tools">
+            <span id="board-badge" class="pill-badge" hidden>Forced jump</span>
+            <div id="status" class="status" data-state="running" role="status">
+              <span class="status-dot"></span>
+              <span id="status-text">Ready</span>
+            </div>
           </div>
         </div>
         <p id="board-help" class="sr-only">On your turn, tab to a piece and press Enter, or click it, then choose a highlighted square. When a capture exists, only a capturing piece can move. A multi-jump stays with the same piece until the chain ends. Reaching the king row ends the turn.</p>
         <div class="board-layout">
-          <div class="ranks" aria-hidden="true"><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span><span>7</span><span>8</span></div>
-          <div id="board" class="board" role="grid" aria-describedby="board-help" aria-label="Checkers board, rank 1 at the top"></div>
-          <div class="files" aria-hidden="true"><span>h</span><span>g</span><span>f</span><span>e</span><span>d</span><span>c</span><span>b</span><span>a</span></div>
+          <div id="rank-labels" class="ranks" aria-hidden="true"><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span><span>7</span><span>8</span></div>
+          <div class="board-stage">
+            <div id="board" class="board" role="grid" aria-describedby="board-help" aria-label="Checkers board, rank 1 at the top"></div>
+            <svg id="board-overlay" class="board-overlay" viewBox="0 0 80 80" aria-hidden="true"></svg>
+          </div>
+          <div id="file-labels" class="files" aria-hidden="true"><span>h</span><span>g</span><span>f</span><span>e</span><span>d</span><span>c</span><span>b</span><span>a</span></div>
         </div>
         <div class="field-footer">
           <div class="legend">
@@ -587,17 +807,37 @@
           <span id="last-move">No move yet.</span>
         </div>
         <div class="log-wrap">
-          <p class="log-title">Moves this game</p>
+          <div class="log-head">
+            <p class="log-title">Moves this game</p>
+            <div class="log-toolbar" aria-label="Move history navigation">
+              <button id="scrub-first" type="button" class="subtle" title="Start of game">|&lt;</button>
+              <button id="scrub-prev" type="button" class="subtle" title="Previous ply">&lt;</button>
+              <button id="scrub-next" type="button" class="subtle" title="Next ply">&gt;</button>
+              <button id="scrub-last" type="button" class="subtle" title="Latest ply">&gt;|</button>
+              <button id="branch-here" type="button" class="subtle" hidden>Play from here</button>
+              <button id="copy-transcript" type="button" class="subtle">Copy transcript</button>
+            </div>
+          </div>
           <ol id="move-log" class="move-log"></ol>
-          <p class="small log-empty" id="log-empty">The list fills as each ply is played. Replay the same seed to see the same game.</p>
+          <p class="small log-empty" id="log-empty">Click any move as the list fills to inspect that ply, or replay the same seed to see the same local-engine game.</p>
         </div>
       </section>
 
       <aside class="side-card card" aria-label="Game summary">
         <p class="section-label">Move counter</p>
         <div class="elapsed-number" id="move-counter">0</div>
-        <p class="small" id="turn-label">Black to move</p>
-        <p class="small" id="move-hint">Select a piece, then a highlighted square.</p>
+        <p class="small stable-line" id="turn-label">Black to move</p>
+        <p class="small stable-line" id="move-hint">Select a piece, then a highlighted square.</p>
+        <div class="eval-wrap" aria-label="Position evaluation">
+          <div class="eval-head">
+            <span>Evaluation</span>
+            <span id="eval-label">Even (0.0)</span>
+          </div>
+          <div class="eval-bar">
+            <div id="eval-fill" class="eval-fill"></div>
+            <span class="eval-mid" aria-hidden="true"></span>
+          </div>
+        </div>
         <div class="verdict-card" id="verdict" data-state="playing">
           <p class="verdict-kicker" id="verdict-kicker">Result</p>
           <h2 class="verdict-title" id="verdict-title">In progress</h2>
@@ -616,6 +856,38 @@
       </aside>
     </div>
 
+    <section class="card section-block" id="analytics-card" aria-label="Match analytics and series lab">
+      <div class="analytics-grid">
+        <div>
+          <h2 class="section-heading">Advantage trajectory</h2>
+          <p class="small">Positional balance by ply (up favors Black, down favors Red). Click any point along the curve to inspect that board state.</p>
+          <div class="chart-box">
+            <svg id="eval-chart" class="eval-chart" viewBox="0 0 600 148" role="img" aria-label="Positional advantage chart across plies"></svg>
+          </div>
+        </div>
+        <div>
+          <h2 class="section-heading">Series benchmark</h2>
+          <p class="small">Run a fast multi-game local-engine series using the current strategies, depth, and starting scenario, alternating who moves first.</p>
+          <div class="series-panel">
+            <div class="settings-actions series-actions">
+              <select id="series-games" class="series-select" aria-label="Number of games in series">
+                <option value="6">6 games</option>
+                <option value="10" selected>10 games</option>
+                <option value="20">20 games</option>
+              </select>
+              <button id="run-series" type="button" class="subtle">Run series</button>
+              <span id="series-status" class="small">Ready</span>
+            </div>
+            <div class="series-metrics">
+              <div class="series-metric"><strong id="series-black">0</strong><span>Black wins</span></div>
+              <div class="series-metric"><strong id="series-draws">0</strong><span>Draws</span></div>
+              <div class="series-metric"><strong id="series-red">0</strong><span>Red wins</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <form class="card section-block" id="settings">
       <h2 class="section-heading">Set up a match</h2>
       <p class="small">Playback speed changes immediately. Other settings apply when you start a game. Choose who plays with Players, then choose the local engine or an LLM for each computer side. Local engine games stay on this device and replay deterministically. LLM games send the displayed game prompt to your chosen provider; no Microsoft 365 tenant is contacted.</p>
@@ -624,6 +896,9 @@
         <button type="button" class="subtle" data-preset="grind">Material grind</button>
         <button type="button" class="subtle" data-preset="chaos">Coin-flip</button>
         <button type="button" class="subtle" data-preset="mismatch">Positional vs random</button>
+        <button type="button" class="subtle" data-preset="tactic">Double-jump tactic</button>
+        <button type="button" class="subtle" data-preset="crownrace">Crown race</button>
+        <button type="button" class="subtle" data-preset="endgame">King endgame (3v2)</button>
       </div>
       <div class="settings-grid">
         <label class="control">Players
@@ -632,6 +907,14 @@
             <option value="human-red">Human (Red) vs computer</option>
             <option value="human-black">Human (Black) vs computer</option>
             <option value="human">Human vs human</option>
+          </select>
+        </label>
+        <label class="control">Starting position
+          <select id="scenario">
+            <option value="standard" selected>Standard opening (12 vs 12)</option>
+            <option value="tactic">Double-jump combination</option>
+            <option value="crownrace">Crown race</option>
+            <option value="endgame">King endgame (3 vs 2)</option>
           </select>
         </label>
         <label class="control">Difficulty
@@ -698,10 +981,14 @@
               <option value="llm">LLM (API key)</option>
             </select>
           </label>
+          <div class="control">
+            <span>Side order</span>
+            <button id="swap-computers" type="button" class="subtle swap-btn">Swap Black &harr; Red</button>
+          </div>
         </div>
         <p class="small">Human sides ignore these settings. Choose computer vs computer for LLM vs LLM or LLM vs local engine, or a human mode for human vs LLM.</p>
         <div id="llm-player-settings"></div>
-        <p class="small">Use a Model ID available to your API project. Choose <strong>Verify API</strong> before starting a game to test that side's key and model with one potentially billable sample move. The prompt and result appear below; verification never plays a move in your current game. Changing the provider, model, or key invalidates verification. OpenAI requests use <code>max_completion_tokens</code> with a 4,096-token budget shared by reasoning and the final reply. Gemini uses a JSON response schema restricted to this position's legal moves and an 8,192-token budget. Truncated replies stop play with an explicit error; no move is guessed or substituted. Provider error details are displayed with API-key redaction.</p>
+        <p class="small">Use a Model ID available to your API project. Choose <strong>Verify API</strong> before starting a game to test that side's key and model with one potentially billable sample move. The prompt and result appear below; verification never plays a move in your current game. Changing the provider, model, endpoint, or key invalidates verification. OpenAI requests use <code>max_completion_tokens</code> with a 4,096-token budget shared by reasoning and the final reply. Gemini uses a JSON response schema restricted to this position's legal moves and an 8,192-token budget. Custom OpenAI-compatible endpoints support local servers such as Ollama or LM Studio (API key optional for Custom). Truncated replies stop play with an explicit error; no move is guessed or substituted. Provider error details are displayed with API-key redaction.</p>
         <p class="small">Starting an LLM match or choosing Verify API authorizes paid requests directly from this browser to the selected providers. Only game state, move history, rules, and legal choices are sent in prompts. Keys are password-masked, kept only in page memory, and never saved to storage, URLs, or the debug log. Use restricted, disposable keys on a trusted device. Browser extensions can still access this page. Providers must allow browser requests (CORS); Anthropic requires its explicit browser-access header. This static page cannot bypass provider restrictions. Requests time out after 60 seconds; Pause, Undo, and New game cancel pending work, but a provider may still charge for a cancelled request. LLM results are not seeded or guaranteed to replay.</p>
       </fieldset>
       <div class="settings-actions">
@@ -712,8 +999,14 @@
     </form>
 
     <section class="card section-block" id="llm-debug" hidden aria-label="LLM tracking and debugging">
-      <h2 class="section-heading">LLM prompts and replies</h2>
-      <p class="small">The exact prompt is shown before each request. Expand an entry to inspect its reply or error. Entries are newest first and reset for a new game; undone and cancelled requests remain here for tracking. API keys are not included.</p>
+      <div class="llm-head">
+        <h2 class="section-heading">LLM prompts and replies</h2>
+        <div class="log-toolbar">
+          <span id="llm-stats" class="small"></span>
+          <button id="clear-llm-log" type="button" class="subtle">Clear log</button>
+        </div>
+      </div>
+      <p class="small">The exact prompt is shown before each request. Expand an entry to inspect its reply, latency, token usage, or error. Entries are newest first and reset for a new game; undone and cancelled requests remain here for tracking. API keys are not included.</p>
       <p id="llm-error" class="llm-error" role="alert" hidden></p>
       <div id="llm-log" class="llm-log"></div>
     </section>
@@ -722,7 +1015,7 @@
       <div>
         <span class="note-number">01 / THE BOARD</span>
         <p class="note-title">English draughts, short kings</p>
-        <p class="note-copy">An 8×8 board, pieces on the dark squares, Black at the bottom moving first toward rank 8. Men step one square diagonally forward. Kings step one square diagonally in any direction, including backward. This is not international draughts: kings do not fly the long diagonal.</p>
+        <p class="note-copy">An 8×8 board with pieces on the dark squares and square a1 at the top right by default (use Flip board to switch perspective). Black starts on ranks 1–3 moving toward rank 8; Red starts on ranks 6–8 moving toward rank 1. Men step one square diagonally forward; kings step one square diagonally in any direction, without flying.</p>
       </div>
       <div>
         <span class="note-number">02 / CAPTURES</span>
@@ -779,10 +1072,33 @@
         anthropic: { label: "Anthropic", model: "claude-sonnet-4-5", url: "https://api.anthropic.com/v1/messages" },
         gemini: { label: "Google Gemini", model: "gemini-2.5-flash", url: "https://generativelanguage.googleapis.com/v1beta/models/" },
         deepseek: { label: "DeepSeek", model: "deepseek-chat", url: "https://api.deepseek.com/chat/completions" },
-        groq: { label: "Groq", model: "llama-3.3-70b-versatile", url: "https://api.groq.com/openai/v1/chat/completions" }
+        groq: { label: "Groq", model: "llama-3.3-70b-versatile", url: "https://api.groq.com/openai/v1/chat/completions" },
+        xai: { label: "xAI Grok", model: "grok-3-mini", url: "https://api.x.ai/v1/chat/completions" },
+        openrouter: { label: "OpenRouter", model: "openai/gpt-4.1-mini", url: "https://openrouter.ai/api/v1/chat/completions" },
+        custom: { label: "Custom (OpenAI-compatible)", model: "llama3.2", url: "http://127.0.0.1:11434/v1/chat/completions", keyOptional: true }
       };
 
+      function pieceCoordinates(board, side) {
+        const men = [];
+        const kings = [];
+        for (let r = 7; r >= 0; r--) {
+          for (let c = 0; c < 8; c++) {
+            const piece = board[r][c];
+            if (pieceSide(piece) !== side) continue;
+            if (isKing(piece)) kings.push(squareName(r, c));
+            else men.push(squareName(r, c));
+          }
+        }
+        return "men [" + (men.join(", ") || "none") + "], kings [" + (kings.join(", ") || "none") + "]";
+      }
+
       function buildLLMPrompt(game, history = []) {
+        const currentSeen = (game.repetition && game.repetition[positionKey(game)]) || 1;
+        const twofoldCount = game.repetition
+          ? Object.values(game.repetition).filter((count) => count >= 2).length
+          : 0;
+        const moves = legalMoves(game);
+        const captureForced = moves.length > 0 && moves[0].captures.length > 0;
         return [
           "Play English / American checkers on an 8x8 board. You are " + sideName(game.turn) + ".",
           "Men move and capture diagonally forward only. Black moves toward rank 8; Red toward rank 1.",
@@ -792,29 +1108,37 @@
           "Threefold repetition, the no-progress limit, or the ply cap draws the game.",
           "Board: b/r = Black/Red men, B/R = kings, . = empty. Coordinates in the board are authoritative.",
           formatBoard(game.board),
-          "Ply: " + game.ply + ". Quiet plies: " + game.noProgress + "/" + game.noProgressLimit + ". Ply cap: " + game.maxPlies + ".",
-          "Position repetition counts (side to move|rows; ranks 8 to 1, files a to h, rows separated by /): " + JSON.stringify(game.repetition),
+          "Black pieces: " + pieceCoordinates(game.board, "black") + ".",
+          "Red pieces: " + pieceCoordinates(game.board, "red") + ".",
+          "Ply: " + game.ply + ". Quiet plies: " + game.noProgress + "/" + game.noProgressLimit + ". Ply cap: " + game.maxPlies + "." + (captureForced ? " Mandatory capture active." : ""),
+          "Position repetition counts: current position seen " + currentSeen + "/3 times; positions at 2/3 toward draw: " + twofoldCount + ".",
           "Move history: " + (history.map((move) => move.notation).join(" ") || "(none)"),
-          "Legal complete moves: " + legalMoves(game).map((move) => move.notation).join(", "),
+          "Legal complete moves: " + moves.map((move) => move.notation).join(", "),
           'Choose one legal complete move. Reply only with JSON {"move":"exact notation from the legal list"}. No explanation or markdown.'
         ].join("\n");
       }
 
       function buildLLMRequest(config, prompt, game) {
         const provider = LLM_PROVIDERS[config.provider];
-        if (!provider || !config.model.trim() || !config.apiKey.trim()) {
+        const keyRequired = !provider || !provider.keyOptional;
+        const apiKey = typeof config.apiKey === "string" ? config.apiKey.trim() : "";
+        const customUrl = config.provider === "custom" && typeof config.endpoint === "string" ? config.endpoint.trim() : "";
+        if (!provider || !config.model.trim() || (keyRequired && !apiKey)) {
           throw new Error("Choose a provider and supply a model and API key.");
         }
         const headers = { "Content-Type": "application/json" };
-        let url = provider.url;
+        let url = customUrl || provider.url;
+        if (config.provider === "custom" && !/^https?:\/\//i.test(url)) {
+          throw new Error("Custom endpoint URL must start with http:// or https://.");
+        }
         let body;
         if (config.provider === "anthropic") {
-          headers["x-api-key"] = config.apiKey;
+          headers["x-api-key"] = apiKey;
           headers["anthropic-version"] = "2023-06-01";
           headers["anthropic-dangerous-direct-browser-access"] = "true";
           body = { model: config.model, max_tokens: 256, messages: [{ role: "user", content: prompt }] };
         } else if (config.provider === "gemini") {
-          headers["x-goog-api-key"] = config.apiKey;
+          headers["x-goog-api-key"] = apiKey;
           url += encodeURIComponent(config.model) + ":generateContent";
           const choices = legalMoves(game).map((move) => move.notation);
           if (!choices.length) throw new Error("No legal moves are available for this LLM request.");
@@ -832,7 +1156,7 @@
             }
           };
         } else {
-          headers.Authorization = "Bearer " + config.apiKey;
+          if (apiKey) headers.Authorization = "Bearer " + apiKey;
           body = config.provider === "openai"
             ? { model: config.model, max_completion_tokens: 4096, messages: [{ role: "user", content: prompt }] }
             : { model: config.model, max_tokens: 256, messages: [{ role: "user", content: prompt }] };
@@ -859,8 +1183,35 @@
         return move;
       }
 
+      function extractLLMUsage(provider, data) {
+        if (provider === "anthropic" && data?.usage) {
+          return {
+            inputTokens: Number(data.usage.input_tokens) || 0,
+            outputTokens: Number(data.usage.output_tokens) || 0,
+            reasoningTokens: 0
+          };
+        }
+        if (provider === "gemini" && data?.usageMetadata) {
+          return {
+            inputTokens: Number(data.usageMetadata.promptTokenCount) || 0,
+            outputTokens: Number(data.usageMetadata.candidatesTokenCount) || 0,
+            reasoningTokens: Number(data.usageMetadata.thoughtsTokenCount) || 0
+          };
+        }
+        if (data?.usage) {
+          return {
+            inputTokens: Number(data.usage.prompt_tokens) || 0,
+            outputTokens: Number(data.usage.completion_tokens) || 0,
+            reasoningTokens: Number(data.usage.completion_tokens_details?.reasoning_tokens) || 0
+          };
+        }
+        return null;
+      }
+
       async function requestLLMMove(game, config, prompt, signal, onReply, fetchImpl = fetch) {
         const request = buildLLMRequest(config, prompt, game);
+        const now = () => (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now());
+        const started = now();
         let response;
         try {
           response = await fetchImpl(request.url, {
@@ -881,7 +1232,8 @@
           } catch {
             detail = "Provider error response was not readable JSON. Check the key, model, quota, and provider access.";
           }
-          for (const key of [config.apiKey, encodeURIComponent(config.apiKey)]) {
+          const rawKey = typeof config.apiKey === "string" ? config.apiKey.trim() : "";
+          for (const key of [rawKey, rawKey ? encodeURIComponent(rawKey) : ""].filter(Boolean)) {
             detail = detail.split(key).join("[redacted]");
           }
           detail = detail.replace(/\bsk-[a-z0-9_*-]+/gi, "[redacted]").replace(/\bBearer\s+[^\s"'<>]+/gi, "Bearer [redacted]");
@@ -893,6 +1245,8 @@
         } catch {
           throw new Error("LLM API returned invalid JSON. No move was played.");
         }
+        const elapsedMs = Math.max(0, Math.round(now() - started));
+        const usage = extractLLMUsage(config.provider, data);
         let text;
         if (config.provider === "anthropic") {
           if (Array.isArray(data?.content)) text = data.content.filter((part) => part?.type === "text").map((part) => part.text).join("\n");
@@ -902,7 +1256,7 @@
         } else {
           text = data?.choices?.[0]?.message?.content;
         }
-        if (typeof text === "string" && text.trim()) onReply(text);
+        if (typeof text === "string" && text.trim()) onReply(text, { ms: elapsedMs, usage });
         if (config.provider === "gemini") {
           const reason = data?.candidates?.[0]?.finishReason;
           if (reason === "MAX_TOKENS" || reason === "CONTINUATION") {
@@ -921,22 +1275,84 @@
         return parseLLMMove(game, text);
       }
 
+      const SCENARIOS = {
+        standard: {
+          label: "Standard opening (12 vs 12)",
+          board: null,
+          firstPlayer: "black"
+        },
+        tactic: {
+          label: "Double-jump combination",
+          board: [
+            ".r...r.r",
+            "r.r...r.",
+            "...r.r..",
+            "..r.....",
+            ".b.r.b..",
+            "b.b...b.",
+            ".b...b.b",
+            "..b.b..."
+          ],
+          firstPlayer: "black"
+        },
+        crownrace: {
+          label: "Crown race",
+          board: [
+            ".......r",
+            "..b.....",
+            ".....b.r",
+            "r.......",
+            ".b...r..",
+            "..r...b.",
+            ".r......",
+            "b......."
+          ],
+          firstPlayer: "black"
+        },
+        endgame: {
+          label: "King endgame (3 vs 2)",
+          board: [
+            "...B....",
+            "........",
+            ".B...R..",
+            "....R...",
+            "...B....",
+            "........",
+            "........",
+            "........"
+          ],
+          firstPlayer: "black"
+        }
+      };
+
       const PRESETS = {
         classic: {
-          seed: "checkers-01", blackStrategy: "positional", redStrategy: "positional",
+          seed: "checkers-01", scenario: "standard", blackStrategy: "positional", redStrategy: "positional",
           depth: 5, level: "club", noProgressLimit: 80, maxPlies: 400, firstPlayer: "black", speed: "600"
         },
         grind: {
-          seed: "material-grind", blackStrategy: "material", redStrategy: "material",
+          seed: "material-grind", scenario: "standard", blackStrategy: "material", redStrategy: "material",
           depth: 5, level: "club", noProgressLimit: 80, maxPlies: 400, firstPlayer: "black", speed: "250"
         },
         chaos: {
-          seed: "coin-flip", blackStrategy: "random", redStrategy: "random",
+          seed: "coin-flip", scenario: "standard", blackStrategy: "random", redStrategy: "random",
           depth: 2, level: "beginner", noProgressLimit: 60, maxPlies: 240, firstPlayer: "black", speed: "250"
         },
         mismatch: {
-          seed: "tutor-vs-chance", blackStrategy: "positional", redStrategy: "random",
+          seed: "tutor-vs-chance", scenario: "standard", blackStrategy: "positional", redStrategy: "random",
           depth: 4, level: "casual", noProgressLimit: 80, maxPlies: 400, firstPlayer: "black", speed: "600"
+        },
+        tactic: {
+          seed: "double-jump-01", scenario: "tactic", blackStrategy: "positional", redStrategy: "positional",
+          depth: 6, level: "club", noProgressLimit: 80, maxPlies: 300, firstPlayer: "black", speed: "600"
+        },
+        crownrace: {
+          seed: "crown-race-01", scenario: "crownrace", blackStrategy: "positional", redStrategy: "positional",
+          depth: 6, level: "club", noProgressLimit: 80, maxPlies: 300, firstPlayer: "black", speed: "600"
+        },
+        endgame: {
+          seed: "endgame-3v2", scenario: "endgame", blackStrategy: "positional", redStrategy: "positional",
+          depth: 7, level: "expert", noProgressLimit: 60, maxPlies: 240, firstPlayer: "black", speed: "600"
         }
       };
 
@@ -1420,7 +1836,15 @@
         }
         const promoted = !isKing(piece) && move.to.r === promoRank(side);
         board[move.to.r][move.to.c] = promoted ? kingChar(side) : piece;
-        return { board, turn: opponent(side), ply: (node.ply || 0) + 1, result: null };
+        const noProgress = move.captures.length > 0 || promoted ? 0 : (node.noProgress || 0) + 1;
+        return {
+          board,
+          turn: opponent(side),
+          ply: (node.ply || 0) + 1,
+          noProgress,
+          noProgressLimit: node.noProgressLimit,
+          result: null
+        };
       }
 
       function pieceValue(piece) {
@@ -1577,15 +2001,21 @@
           return evaluateStrong(node, ctx.strategy);
         }
         const key = hashBoard(node.board, node.turn);
+        if (countSide(node.board, node.turn).total === 0) return -(100000 - ply);
+        const moves = legalMoves(node);
+        if (moves.length === 0) return -(100000 - ply);
+        if (node.noProgressLimit && node.noProgress >= node.noProgressLimit) return 0;
+        const reversible = Math.min(ply, node.noProgress || 0);
+        for (let back = 2; back <= reversible; back += 2) {
+          if (ctx.stack[ply - back] === key) return 0;
+        }
+        ctx.stack[ply] = key;
         const hit = ctx.tt.probe(key);
         if (hit && hit.depth >= depth) {
           if (hit.flag === 0) return hit.score;
           if (hit.flag === 1 && hit.score >= beta) return hit.score;
           if (hit.flag === 2 && hit.score <= alpha) return hit.score;
         }
-        if (countSide(node.board, node.turn).total === 0) return -(100000 - ply);
-        const moves = legalMoves(node);
-        if (moves.length === 0) return -(100000 - ply);
         const forced = moves[0].captures.length > 0;
         if (depth <= 0) {
           if (forced && ctx.quiescence && ply < 20) {
@@ -1648,13 +2078,15 @@
           quiescence: options.quiescence !== false,
           tt: createTT(),
           killers: [],
-          history: Object.create(null)
+          history: Object.create(null),
+          stack: new Uint32Array(64)
         };
       }
 
       function searchRoot(game, depth, ctx) {
         const moves = legalMoves(game);
         if (moves.length === 0) return { move: null, score: -(100000), depth };
+        ctx.stack[0] = hashBoard(game.board, game.turn);
         orderMoves(moves, ctx.ttMove || null, 0, game.board, ctx);
         let bestScore = -100000000;
         let tied = [];
@@ -1665,7 +2097,13 @@
             ctx.aborted = true;
             break;
           }
-          const score = -negamax(applySearch(game, moves[i]), depth - 1, -beta, -alpha, 1, ctx);
+          const child = applySearch(game, moves[i]);
+          let score;
+          if (game.repetition && (game.repetition[positionKey(child)] || 0) >= 2 && legalMoves(child).length > 0) {
+            score = 0;
+          } else {
+            score = -negamax(child, depth - 1, -beta, -alpha, 1, ctx);
+          }
           if (score > bestScore) {
             bestScore = score;
             tied = [moves[i]];
@@ -1678,6 +2116,66 @@
         const bestMove = tied[0] || moves[0];
         if (!ctx.aborted) ctx.ttMove = bestMove.notation;
         return { move: bestMove, tied, score: bestScore, depth, nodes: ctx.nodes };
+      }
+
+      function evaluatePosition(game) {
+        if (!game) return { score: 0, pawns: 0, label: "Even (0.0)", blackPct: 50 };
+        if (game.result) {
+          if (game.result.type === "draw") return { score: 0, pawns: 0, label: "Draw (0.0)", blackPct: 50 };
+          const blackWon = game.result.winner === "black";
+          return {
+            score: blackWon ? 10000 : -10000,
+            pawns: blackWon ? 10 : -10,
+            label: sideName(game.result.winner) + " wins",
+            blackPct: blackWon ? 100 : 0
+          };
+        }
+        const blackView = evaluateStrong({ board: game.board, turn: "black" }, "positional");
+        const redView = evaluateStrong({ board: game.board, turn: "red" }, "positional");
+        const score = Math.round((blackView - redView) / 2);
+        const pawns = score / 100;
+        const blackPct = clamp(Math.round(50 + Math.tanh(score / 450) * 48), 2, 98);
+        let label = "Even (0.0)";
+        if (score >= 15) label = "Black +" + pawns.toFixed(1);
+        else if (score <= -15) label = "Red +" + (-pawns).toFixed(1);
+        return { score, pawns, label, blackPct };
+      }
+
+      function runSeries(options) {
+        const base = normalize(options);
+        const count = clamp(Number(options && options.games) || 10, 1, 100);
+        const scenarioKey = options && SCENARIOS[options.scenario] ? options.scenario : "standard";
+        const board = options && options.board
+          ? options.board
+          : SCENARIOS[scenarioKey].board;
+        let blackWins = 0;
+        let redWins = 0;
+        let draws = 0;
+        let totalPlies = 0;
+        const results = [];
+        for (let i = 0; i < count; i++) {
+          const firstPlayer = i % 2 === 0 ? base.firstPlayer : opponent(base.firstPlayer);
+          const gameSeed = base.seed + "-g" + (i + 1);
+          const summary = playGame({
+            ...base,
+            seed: gameSeed,
+            firstPlayer,
+            board
+          });
+          if (summary.result === "draw") draws += 1;
+          else if (summary.winner === "black") blackWins += 1;
+          else redWins += 1;
+          totalPlies += summary.plies;
+          results.push(summary);
+        }
+        return {
+          games: count,
+          blackWins,
+          redWins,
+          draws,
+          averagePlies: Math.round((totalPlies / count) * 10) / 10,
+          results
+        };
       }
 
       function chooseEngineMove(game, options) {
@@ -2041,6 +2539,9 @@
         attemptHumanMove,
         previewBoard,
         computerReply,
+        SCENARIOS,
+        evaluatePosition,
+        runSeries,
         LLM_PROVIDERS,
         buildLLMPrompt,
         buildLLMRequest,
@@ -2066,11 +2567,20 @@
       const els = {
         form: document.getElementById("settings"),
         board: boardEl,
+        overlay: document.getElementById("board-overlay"),
+        ranks: document.getElementById("rank-labels"),
+        files: document.getElementById("file-labels"),
+        badge: document.getElementById("board-badge"),
+        flipBoard: document.getElementById("flip-board"),
+        soundToggle: document.getElementById("sound-toggle"),
         status: document.getElementById("status"),
         statusText: document.getElementById("status-text"),
         matchup: document.getElementById("matchup"),
         moveCounter: document.getElementById("move-counter"),
         turnLabel: document.getElementById("turn-label"),
+        evalLabel: document.getElementById("eval-label"),
+        evalFill: document.getElementById("eval-fill"),
+        evalChart: document.getElementById("eval-chart"),
         fullMoves: document.getElementById("full-moves"),
         blackCount: document.getElementById("black-count"),
         redCount: document.getElementById("red-count"),
@@ -2085,6 +2595,18 @@
         lastMove: document.getElementById("last-move"),
         moveLog: document.getElementById("move-log"),
         logEmpty: document.getElementById("log-empty"),
+        scrubFirst: document.getElementById("scrub-first"),
+        scrubPrev: document.getElementById("scrub-prev"),
+        scrubNext: document.getElementById("scrub-next"),
+        scrubLast: document.getElementById("scrub-last"),
+        branchHere: document.getElementById("branch-here"),
+        copyTranscript: document.getElementById("copy-transcript"),
+        seriesGames: document.getElementById("series-games"),
+        runSeriesBtn: document.getElementById("run-series"),
+        seriesStatus: document.getElementById("series-status"),
+        seriesBlack: document.getElementById("series-black"),
+        seriesDraws: document.getElementById("series-draws"),
+        seriesRed: document.getElementById("series-red"),
         playToggle: document.getElementById("play-toggle"),
         step: document.getElementById("step"),
         runOut: document.getElementById("run-out"),
@@ -2095,6 +2617,7 @@
         newSeed: document.getElementById("new-seed"),
         hint: document.getElementById("move-hint"),
         mode: document.getElementById("play-mode"),
+        scenario: document.getElementById("scenario"),
         level: document.getElementById("difficulty"),
         seed: document.getElementById("seed"),
         speed: document.getElementById("sim-speed"),
@@ -2103,7 +2626,8 @@
         depth: document.getElementById("depth"),
         limit: document.getElementById("no-progress-limit"),
         maxPlies: document.getElementById("max-plies"),
-        first: document.getElementById("first-player")
+        first: document.getElementById("first-player"),
+        swapComputers: document.getElementById("swap-computers")
       };
 
       const llmControls = {};
@@ -2117,7 +2641,12 @@
         const grid = document.createElement("div");
         grid.className = "settings-grid";
         const controls = { fieldset, controller: document.getElementById(side + "-controller") };
-        for (const [name, title] of [["provider", "Provider"], ["model", "Model ID"], ["apiKey", "API key"]]) {
+        for (const [name, title] of [
+          ["provider", "Provider"],
+          ["model", "Model ID"],
+          ["endpoint", "Endpoint URL"],
+          ["apiKey", "API key"]
+        ]) {
           const label = document.createElement("label");
           label.className = "control";
           label.textContent = title;
@@ -2135,8 +2664,13 @@
             input.autocomplete = "off";
             input.spellcheck = false;
             if (name === "model") input.value = LLM_PROVIDERS.openai.model;
+            if (name === "endpoint") {
+              input.value = LLM_PROVIDERS.custom.url;
+              label.hidden = true;
+            }
           }
           controls[name] = input;
+          if (name === "endpoint") controls.endpointLabel = label;
           label.appendChild(input);
           grid.appendChild(label);
         }
@@ -2148,15 +2682,21 @@
         verify.type = "button";
         verify.textContent = "Verify API";
         verify.setAttribute("aria-label", "Verify " + sideName(side) + " API");
+        const copyOther = document.createElement("button");
+        copyOther.id = side + "-copy-llm";
+        copyOther.type = "button";
+        copyOther.className = "subtle";
+        copyOther.textContent = "Copy to " + sideName(opponent(side));
         const verifyStatus = document.createElement("p");
         verifyStatus.id = side + "-api-status";
         verifyStatus.className = "small api-status";
         verifyStatus.setAttribute("role", "status");
         verifyStatus.textContent = "Not verified.";
         controls.verify = verify;
+        controls.copyOther = copyOther;
         controls.verifyStatus = verifyStatus;
         controls.verification = null;
-        actions.append(verify, verifyStatus);
+        actions.append(verify, copyOther, verifyStatus);
         fieldset.appendChild(actions);
         document.getElementById("llm-player-settings").appendChild(fieldset);
         llmControls[side] = controls;
@@ -2164,12 +2704,16 @@
       const llmDebug = document.getElementById("llm-debug");
       const llmLog = document.getElementById("llm-log");
       const llmError = document.getElementById("llm-error");
+      const llmStatsEl = document.getElementById("llm-stats");
+      const clearLLMLogBtn = document.getElementById("clear-llm-log");
       const retryLLM = document.getElementById("retry-llm");
       let players = {};
       let activeMode = null;
+      let activeScenario = "standard";
       let llmController = null;
       let llmFailure = "";
       let activeEntry = null;
+      let llmTelemetry = { calls: 0, totalMs: 0, inputTokens: 0, outputTokens: 0, reasoningTokens: 0 };
       let match = null;
       let playing = false;
       let timer = 0;
@@ -2177,9 +2721,93 @@
       let selected = null;
       let hint = "Select a piece, then a highlighted square.";
       let undoStack = [];
+      let timeline = [];
+      let evalHistory = [];
+      let reviewPly = null;
+      let flipped = false;
+      let soundEnabled = false;
+      let audioCtx = null;
+      let seriesRunning = false;
+      let seriesToken = 0;
       let busy = false;
       let searchToken = 0;
       let hinted = null;
+
+      function svgEl(tag) {
+        return document.createElementNS
+          ? document.createElementNS("http://www.w3.org/2000/svg", tag)
+          : document.createElement(tag);
+      }
+
+      function playTone(kind) {
+        if (!soundEnabled) return;
+        const AudioCtor = root.AudioContext || root.webkitAudioContext;
+        if (!AudioCtor) return;
+        try {
+          if (!audioCtx) audioCtx = new AudioCtor();
+          if (audioCtx.state === "suspended") audioCtx.resume();
+          const now = audioCtx.currentTime;
+          const osc = audioCtx.createOscillator();
+          const gain = audioCtx.createGain();
+          osc.type = kind === "crown" ? "triangle" : "sine";
+          const startFreq = kind === "capture" ? 310 : kind === "crown" ? 440 : 220;
+          const endFreq = kind === "capture" ? 180 : kind === "crown" ? 660 : 170;
+          osc.frequency.setValueAtTime(startFreq, now);
+          osc.frequency.exponentialRampToValueAtTime(endFreq, now + (kind === "crown" ? 0.16 : 0.08));
+          gain.gain.setValueAtTime(0.06, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + (kind === "crown" ? 0.18 : 0.09));
+          osc.connect(gain);
+          gain.connect(audioCtx.destination);
+          osc.start(now);
+          osc.stop(now + (kind === "crown" ? 0.19 : 0.1));
+        } catch {
+          // Ignore blocked audio contexts.
+        }
+      }
+
+      function soundForMove(move) {
+        if (!move) return;
+        if (move.promote) playTone("crown");
+        else if (move.captures && move.captures.length > 0) playTone("capture");
+        else playTone("step");
+      }
+
+      function cloneSnapshot(game) {
+        const copy = cloneGame(game);
+        copy.result = game.result
+          ? { type: game.result.type, winner: game.result.winner, reason: game.result.reason }
+          : null;
+        return copy;
+      }
+
+      function recordPlyState(game) {
+        timeline = timeline.slice(0, game.ply);
+        evalHistory = evalHistory.slice(0, game.ply);
+        timeline.push(cloneSnapshot(game));
+        evalHistory.push(evaluatePosition(game));
+      }
+
+      function formatTelemetrySummary() {
+        if (!llmTelemetry.calls) return "";
+        const avgMs = Math.round(llmTelemetry.totalMs / llmTelemetry.calls);
+        const parts = [llmTelemetry.calls + (llmTelemetry.calls === 1 ? " call" : " calls"), "avg " + avgMs + " ms"];
+        const totalTokens = llmTelemetry.inputTokens + llmTelemetry.outputTokens + llmTelemetry.reasoningTokens;
+        if (totalTokens > 0) {
+          parts.push("tokens in " + llmTelemetry.inputTokens + " / out " + llmTelemetry.outputTokens
+            + (llmTelemetry.reasoningTokens ? " (" + llmTelemetry.reasoningTokens + " reasoning)" : ""));
+        }
+        return parts.join(" · ");
+      }
+
+      function formatEntryMeta(meta) {
+        if (!meta) return "";
+        const parts = [meta.ms + " ms"];
+        if (meta.usage) {
+          parts.push("in " + meta.usage.inputTokens + " / out " + meta.usage.outputTokens
+            + (meta.usage.reasoningTokens ? " (" + meta.usage.reasoningTokens + " reasoning)" : "") + " tok");
+        }
+        return parts.join(" · ");
+      }
 
       function piecePhrase(counts) {
         if (!counts.kings) return String(counts.total);
@@ -2207,6 +2835,7 @@
         return {
           provider: controls.provider.value,
           model: controls.model.value.trim(),
+          endpoint: controls.endpoint ? controls.endpoint.value.trim() : "",
           apiKey: controls.apiKey.value.trim()
         };
       }
@@ -2235,35 +2864,56 @@
         const replyEl = document.createElement("pre");
         replyEl.className = "board-text";
         replyEl.textContent = "Waiting for reply...";
-        entry.append(summary, promptEl, replyEl);
+        const actionsRow = document.createElement("div");
+        actionsRow.className = "llm-entry-actions";
+        const copyPromptBtn = document.createElement("button");
+        copyPromptBtn.type = "button";
+        copyPromptBtn.className = "subtle";
+        copyPromptBtn.textContent = "Copy prompt";
+        copyPromptBtn.addEventListener("click", () => {
+          if (root.navigator && root.navigator.clipboard) {
+            root.navigator.clipboard.writeText(prompt).then(() => {
+              copyPromptBtn.textContent = "Copied";
+              setTimeout(() => { copyPromptBtn.textContent = "Copy prompt"; }, 1200);
+            }).catch(() => {});
+          }
+        });
+        actionsRow.appendChild(copyPromptBtn);
+        entry.append(summary, promptEl, replyEl, actionsRow);
         for (const previous of llmLog.children) previous.open = false;
         llmLog.prepend(entry);
         llmDebug.hidden = false;
-        return replyEl;
+        return { replyEl, summary };
       }
 
       function verifyAPI(side) {
         const controls = llmControls[side];
         if (controls.fieldset.hidden || controls.verification) return;
-        for (const input of [controls.provider, controls.model, controls.apiKey]) {
-          if (!input.reportValidity()) return;
+        for (const input of [controls.provider, controls.model, controls.endpoint, controls.apiKey]) {
+          if (input && !input.reportValidity()) return;
         }
         const config = readLLMConfig(controls);
         const sample = createGame({ firstPlayer: side });
         const prompt = buildLLMPrompt(sample);
         const label = sideName(side) + " - " + LLM_PROVIDERS[config.provider].label + " / " + config.model;
-        const replyEl = appendLLMLog("API verification - " + label, prompt);
+        const { replyEl, summary } = appendLLMLog("API verification - " + label, prompt);
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 60000);
         const verification = { controller, timeout, replyEl };
+        let lastMeta = null;
         controls.verification = verification;
         controls.verify.disabled = true;
         controls.verifyStatus.dataset.state = "";
         controls.verifyStatus.textContent = "Verifying " + label + "...";
-        requestLLMMove(sample, config, prompt, controller.signal, (text) => {
-          if (controls.verification === verification) replyEl.textContent = text;
+        requestLLMMove(sample, config, prompt, controller.signal, (text, meta) => {
+          if (controls.verification === verification) {
+            replyEl.textContent = text;
+            lastMeta = meta;
+          }
         }).then((move) => {
           if (controls.verification !== verification) return;
+          const timing = formatEntryMeta(lastMeta);
+          if (timing) summary.textContent = "API verification - " + label + " (" + timing + ")";
           controls.verifyStatus.dataset.state = "verified";
           controls.verifyStatus.textContent = "Verified " + label + ". Sample legal move: " + move.notation + ". Current game unchanged.";
           replyEl.textContent += "\nVerification succeeded. No game move was played.";
@@ -2297,8 +2947,18 @@
         return activeMode || normalizeMode(els.mode.value);
       }
 
+      function isReviewing() {
+        return Boolean(match) && reviewPly !== null && reviewPly >= 0 && reviewPly < match.game.ply;
+      }
+
+      function displayedGame() {
+        if (!match) return null;
+        if (isReviewing() && timeline[reviewPly]) return timeline[reviewPly];
+        return match.game;
+      }
+
       function humanState() {
-        return { game: match.game, pending };
+        return { game: displayedGame(), pending: isReviewing() ? null : pending };
       }
 
       function humanPlaying() {
@@ -2306,7 +2966,7 @@
       }
 
       function ourTurn() {
-        return Boolean(match) && !busy && !match.game.result && isHumanTurn(currentMode(), match.game.turn);
+        return Boolean(match) && !isReviewing() && !busy && !match.game.result && isHumanTurn(currentMode(), match.game.turn);
       }
 
       function engineSettings(strategy) {
@@ -2329,28 +2989,34 @@
           const controls = llmControls[side];
           const human = isHumanTurn(mode, side);
           const llm = !human && controls.controller.value === "llm";
+          const providerSpec = LLM_PROVIDERS[controls.provider.value];
+          const custom = llm && controls.provider.value === "custom";
           controls.controller.disabled = human;
           controls.fieldset.hidden = !llm;
           if (!llm && controls.verification) cancelVerification(controls);
           controls.verify.disabled = !llm || Boolean(controls.verification);
-          for (const input of [controls.provider, controls.model, controls.apiKey]) {
-            input.disabled = !llm;
-            input.required = llm;
+          controls.provider.disabled = !llm;
+          controls.provider.required = llm;
+          controls.model.disabled = !llm;
+          controls.model.required = llm;
+          if (controls.endpointLabel && controls.endpoint) {
+            controls.endpointLabel.hidden = !custom;
+            controls.endpoint.disabled = !custom;
+            controls.endpoint.required = custom;
           }
+          controls.apiKey.disabled = !llm;
+          controls.apiKey.required = llm && !(providerSpec && providerSpec.keyOptional);
           (side === "black" ? els.black : els.red).disabled = human || llm;
         }
+        if (els.swapComputers) els.swapComputers.disabled = mode === "human";
       }
 
       function snapshotMatch() {
-        const game = cloneGame(match.game);
-        game.result = match.game.result
-          ? { type: match.game.result.type, winner: match.game.result.winner, reason: match.game.result.reason }
-          : null;
-        return { game, history: match.history.slice() };
+        return { game: cloneSnapshot(match.game), history: match.history.slice() };
       }
 
       function canUndo() {
-        if (!match) return false;
+        if (!match || isReviewing()) return false;
         if (pending) return true;
         const mode = currentMode();
         if (mode === "computer") return false;
@@ -2366,10 +3032,189 @@
         return "That is not a legal move.";
       }
 
+      function squareOverlayPoint(sq) {
+        const gridRow = flipped ? sq.r : 7 - sq.r;
+        const gridCol = flipped ? sq.c : 7 - sq.c;
+        return { x: gridCol * 10 + 5, y: gridRow * 10 + 5 };
+      }
+
+      function renderBoardOverlay(shownGame, reviewing) {
+        if (!els.overlay) return;
+        els.overlay.replaceChildren();
+        const drawPath = (path, kind) => {
+          if (!path || path.length < 2) return;
+          const pts = path.map(squareOverlayPoint);
+          const line = svgEl("polyline");
+          line.setAttribute("class", kind === "hint" ? "overlay-path hint" : "overlay-path");
+          line.setAttribute("points", pts.map((p) => p.x + "," + p.y).join(" "));
+          els.overlay.appendChild(line);
+          if (pts.length > 2) {
+            for (let i = 1; i < pts.length - 1; i++) {
+              const hop = svgEl("circle");
+              hop.setAttribute("class", "overlay-hop");
+              hop.setAttribute("cx", String(pts[i].x));
+              hop.setAttribute("cy", String(pts[i].y));
+              hop.setAttribute("r", "2.5");
+              els.overlay.appendChild(hop);
+              const num = svgEl("text");
+              num.setAttribute("class", "overlay-hop-label");
+              num.setAttribute("x", String(pts[i].x));
+              num.setAttribute("y", String(pts[i].y));
+              num.textContent = String(i);
+              els.overlay.appendChild(num);
+            }
+          }
+          const end = svgEl("circle");
+          end.setAttribute("class", kind === "hint" ? "overlay-end hint" : "overlay-end");
+          end.setAttribute("cx", String(pts[pts.length - 1].x));
+          end.setAttribute("cy", String(pts[pts.length - 1].y));
+          end.setAttribute("r", "1.7");
+          els.overlay.appendChild(end);
+        };
+        if (shownGame && shownGame.lastMove && (!pending || reviewing)) {
+          drawPath(shownGame.lastMove.path, "last");
+        }
+        if (!reviewing && hinted) {
+          drawPath(hinted.path, "hint");
+        }
+      }
+
+      function renderCoordinateLabels() {
+        if (els.ranks) {
+          const rankNums = flipped ? ["8", "7", "6", "5", "4", "3", "2", "1"] : ["1", "2", "3", "4", "5", "6", "7", "8"];
+          els.ranks.replaceChildren(...rankNums.map((txt) => {
+            const sp = document.createElement("span");
+            sp.textContent = txt;
+            return sp;
+          }));
+        }
+        if (els.files) {
+          const fileChars = flipped ? ["a", "b", "c", "d", "e", "f", "g", "h"] : ["h", "g", "f", "e", "d", "c", "b", "a"];
+          els.files.replaceChildren(...fileChars.map((txt) => {
+            const sp = document.createElement("span");
+            sp.textContent = txt;
+            return sp;
+          }));
+        }
+        els.board.setAttribute("aria-label", flipped
+          ? "Checkers board, rank 8 at the top, Black at the bottom"
+          : "Checkers board, rank 1 at the top, square a1 at top right");
+      }
+
+      function renderEvalChart(activePly) {
+        if (!els.evalChart) return;
+        els.evalChart.replaceChildren();
+        const width = 600;
+        const height = 148;
+        const padX = 16;
+        const padY = 16;
+        const midY = height / 2;
+        const zero = svgEl("line");
+        zero.setAttribute("class", "chart-zero");
+        zero.setAttribute("x1", String(padX));
+        zero.setAttribute("y1", String(midY));
+        zero.setAttribute("x2", String(width - padX));
+        zero.setAttribute("y2", String(midY));
+        els.evalChart.appendChild(zero);
+        if (!evalHistory.length) return;
+        const maxIndex = Math.max(1, evalHistory.length - 1);
+        const xFor = (idx) => padX + (idx / maxIndex) * (width - padX * 2);
+        const yFor = (ev) => {
+          const clamped = clamp(ev.pawns, -6, 6);
+          return midY - (clamped / 6) * (midY - padY);
+        };
+        const coords = evalHistory.map((ev, idx) => ({ x: xFor(idx), y: yFor(ev) }));
+        if (coords.length >= 2) {
+          const area = svgEl("polygon");
+          area.setAttribute("class", "chart-area");
+          const areaPts = [
+            coords[0].x + "," + midY,
+            ...coords.map((pt) => pt.x.toFixed(1) + "," + pt.y.toFixed(1)),
+            coords[coords.length - 1].x + "," + midY
+          ];
+          area.setAttribute("points", areaPts.join(" "));
+          els.evalChart.appendChild(area);
+          const poly = svgEl("polyline");
+          poly.setAttribute("class", "chart-line");
+          poly.setAttribute("points", coords.map((pt) => pt.x.toFixed(1) + "," + pt.y.toFixed(1)).join(" "));
+          els.evalChart.appendChild(poly);
+        }
+        const safePly = clamp(activePly, 0, coords.length - 1);
+        const cur = coords[safePly];
+        const cursor = svgEl("line");
+        cursor.setAttribute("class", "chart-cursor");
+        cursor.setAttribute("x1", cur.x.toFixed(1));
+        cursor.setAttribute("y1", String(padY - 4));
+        cursor.setAttribute("x2", cur.x.toFixed(1));
+        cursor.setAttribute("y2", String(height - padY + 4));
+        els.evalChart.appendChild(cursor);
+        const dot = svgEl("circle");
+        dot.setAttribute("class", "chart-dot");
+        dot.setAttribute("cx", cur.x.toFixed(1));
+        dot.setAttribute("cy", cur.y.toFixed(1));
+        dot.setAttribute("r", "4");
+        els.evalChart.appendChild(dot);
+      }
+
+      function scrubTo(targetPly) {
+        if (!match || !timeline.length) return;
+        const maxPly = match.game.ply;
+        const clamped = clamp(targetPly, 0, maxPly);
+        if (clamped < maxPly && playing) {
+          playing = false;
+          stopTimer();
+        }
+        reviewPly = clamped === maxPly ? null : clamped;
+        render();
+      }
+
+      function branchFromReview() {
+        if (!isReviewing()) return;
+        const target = reviewPly;
+        stopTimer();
+        playing = false;
+        llmFailure = "";
+        pending = null;
+        selected = null;
+        hinted = null;
+        match.game = cloneSnapshot(timeline[target]);
+        match.history = match.history.slice(0, target);
+        timeline = timeline.slice(0, target + 1);
+        evalHistory = evalHistory.slice(0, target + 1);
+        undoStack = [];
+        for (let p = 0; p < target; p++) {
+          undoStack.push({ game: cloneSnapshot(timeline[p]), history: match.history.slice(0, p) });
+        }
+        reviewPly = null;
+        hint = "Select a piece, then a highlighted square.";
+        render();
+        if (humanPlaying()) queueComputer();
+      }
+
+      function buildMatchTranscript() {
+        if (!match) return "";
+        const described = describeResult(match.game);
+        const moveLines = match.history.map((m, i) => {
+          const actor = sideForPly(i, match.cfg.firstPlayer);
+          return (i + 1) + ". " + sideName(actor) + " " + m.notation + (m.promote ? " (king)" : "");
+        });
+        return [
+          "Checkers Lab — " + matchupText(currentMode()),
+          "Seed: " + match.cfg.seed + " | Scenario: " + (SCENARIOS[activeScenario]?.label || "Standard"),
+          "Plies: " + match.game.ply + " | Result: " + described.title + " (" + described.body + ")",
+          "",
+          moveLines.length ? moveLines.join("\n") : "(no moves played)",
+          "",
+          formatBoard(match.game.board)
+        ].join("\n");
+      }
+
       function render() {
-        const game = match.game;
+        const liveGame = match.game;
+        const reviewing = isReviewing();
+        const game = displayedGame();
         const described = describeResult(game);
-        const ended = Boolean(game.result);
+        const ended = Boolean(liveGame.result);
         const mode = currentMode();
         const humans = mode !== "computer";
         const state = humanState();
@@ -2378,19 +3223,20 @@
           ? document.activeElement.dataset.square
           : "";
         const selectable = ourTurn() ? selectablePieces(state) : [];
-        const fromSquare = pending
+        const fromSquare = !reviewing && pending
           ? pending.moves[0].path[pending.step]
-          : selected;
+          : (!reviewing ? selected : null);
         const landings = ourTurn() && fromSquare ? landingChoices(state, fromSquare) : [];
         const selectableKeys = new Set(selectable.map((sq) => sq.r + "," + sq.c));
         const landingKeys = new Set(landings.map((sq) => sq.r + "," + sq.c));
+        renderCoordinateLabels();
         els.board.replaceChildren();
         const lastFrom = game.lastMove ? game.lastMove.from.r + "," + game.lastMove.from.c : "";
         const lastTo = game.lastMove ? game.lastMove.to.r + "," + game.lastMove.to.c : "";
         const jumped = new Set((game.lastMove ? game.lastMove.captures : []).map((sq) => sq.r + "," + sq.c));
-        const hintFrom = hinted ? hinted.from.r + "," + hinted.from.c : "";
-        const hintTo = hinted ? hinted.to.r + "," + hinted.to.c : "";
-        if (pending) {
+        const hintFrom = !reviewing && hinted ? hinted.from.r + "," + hinted.from.c : "";
+        const hintTo = !reviewing && hinted ? hinted.to.r + "," + hinted.to.c : "";
+        if (!reviewing && pending) {
           for (let i = 0; i < pending.step; i++) {
             const cap = pending.moves[0].captures[i];
             jumped.add(cap.r + "," + cap.c);
@@ -2398,8 +3244,12 @@
           const at = pending.moves[0].path[pending.step];
           jumped.add(at.r + "," + at.c);
         }
-        for (let r = 7; r >= 0; r--) {
-          for (let c = 7; c >= 0; c--) {
+        const rowOrder = flipped ? [0, 1, 2, 3, 4, 5, 6, 7] : [7, 6, 5, 4, 3, 2, 1, 0];
+        const colOrder = flipped ? [0, 1, 2, 3, 4, 5, 6, 7] : [7, 6, 5, 4, 3, 2, 1, 0];
+        for (let ri = 0; ri < 8; ri++) {
+          const r = rowOrder[ri];
+          for (let ci = 0; ci < 8; ci++) {
+            const c = colOrder[ci];
             const key = r + "," + c;
             const dark = (r + c) % 2 === 1;
             const classes = ["square", dark ? "dark" : "light"];
@@ -2450,6 +3300,28 @@
           const nextFocus = els.board.querySelector('[data-square="' + focusName + '"]');
           if (nextFocus) nextFocus.focus();
         }
+        renderBoardOverlay(game, reviewing);
+
+        const currentMoves = legalMoves(game);
+        const captureForced = !game.result && currentMoves.length > 0 && currentMoves[0].captures.length > 0;
+        if (els.badge) {
+          if (reviewing) {
+            els.badge.hidden = false;
+            els.badge.dataset.tone = "review";
+            els.badge.textContent = "Viewing ply " + game.ply + " of " + liveGame.ply;
+          } else if (captureForced) {
+            els.badge.hidden = false;
+            els.badge.dataset.tone = "capture";
+            els.badge.textContent = "Forced jump";
+          } else {
+            els.badge.hidden = true;
+          }
+        }
+
+        const evaluation = evalHistory[game.ply] || evaluatePosition(game);
+        if (els.evalLabel) els.evalLabel.textContent = evaluation.label;
+        if (els.evalFill && els.evalFill.style) els.evalFill.style.width = evaluation.blackPct + "%";
+        renderEvalChart(game.ply);
 
         const black = countSide(game.board, "black");
         const red = countSide(game.board, "red");
@@ -2465,38 +3337,49 @@
         els.verdictTitle.textContent = described.title;
         els.verdictBody.textContent = described.body;
         els.verdict.dataset.state = !game.result ? "playing" : game.result.type === "draw" ? "draw" : "win";
-        els.verdictKicker.textContent = ended ? "Final result" : "Result";
+        els.verdictKicker.textContent = game.result ? "Final result" : reviewing ? "Snapshot" : "Result";
         syncStrategyLocks();
 
-        if (!ended && humans) {
-          const actor = sideName(game.turn);
-          const yours = isHumanTurn(mode, game.turn);
+        if (reviewing) {
+          els.turnLabel.textContent = "Inspecting ply " + game.ply + " of " + liveGame.ply;
+          els.status.dataset.state = "paused";
+          els.statusText.textContent = "History · ply " + game.ply + "/" + liveGame.ply;
+          if (els.hint) els.hint.textContent = "Choose >| for latest ply, or Play from here.";
+        } else if (!ended && humans) {
+          const actor = sideName(liveGame.turn);
+          const yours = isHumanTurn(mode, liveGame.turn);
           els.turnLabel.textContent = busy && !yours ? actor + " to move · computer" : yours ? "Your turn · " + actor : actor + " to move · computer";
           els.status.dataset.state = busy ? "running" : yours ? "paused" : "running";
           els.statusText.textContent = busy ? "Computer is choosing" : yours ? actor + " · " + hint : actor + " to move · computer";
           if (els.hint) els.hint.textContent = busy ? "Computer is choosing a move." : yours ? hint : "The computer is using depth " + match.cfg.depth + ".";
         } else if (!ended) {
-          els.turnLabel.textContent = sideName(game.turn) + " to move";
+          els.turnLabel.textContent = sideName(liveGame.turn) + " to move";
           els.status.dataset.state = playing ? "running" : "paused";
-          els.statusText.textContent = playing ? "Watching · move " + game.ply : "Paused · move " + game.ply;
-          if (els.hint) els.hint.textContent = "Computer vs computer. Pause to inspect the board.";
+          els.statusText.textContent = playing ? "Watching · move " + liveGame.ply : "Paused · move " + liveGame.ply;
+          if (els.hint) els.hint.textContent = "Computer vs computer. Click any move to inspect.";
         } else {
           els.turnLabel.textContent = described.title;
           els.status.dataset.state = "ended";
           els.statusText.textContent = "Game over · " + described.title;
           if (els.hint) els.hint.textContent = described.body;
         }
-        if (!ended && busy && players[game.turn]?.controller === "llm") {
-          els.statusText.textContent = sideName(game.turn) + " LLM is choosing";
-          els.hint.textContent = "Waiting for the provider. The exact prompt is in the debug log.";
+        if (!reviewing && !ended && busy && players[liveGame.turn]?.controller === "llm") {
+          els.statusText.textContent = sideName(liveGame.turn) + " LLM is choosing";
+          if (els.hint) els.hint.textContent = "Waiting for LLM reply — prompt logged below.";
         }
-        if (llmFailure) {
+        if (!reviewing && llmFailure) {
           els.status.dataset.state = "paused";
           els.statusText.textContent = "LLM error - retry or start a new game";
-          els.hint.textContent = llmFailure;
+          if (els.hint) {
+            els.hint.textContent = "LLM stopped — inspect error below or retry.";
+            els.hint.setAttribute("title", llmFailure);
+          }
+        } else if (els.hint) {
+          els.hint.setAttribute("title", "");
         }
         llmError.hidden = !llmFailure;
         llmError.textContent = llmFailure;
+        if (llmStatsEl) llmStatsEl.textContent = formatTelemetrySummary();
         retryLLM.hidden = !llmFailure;
         retryLLM.disabled = busy || ended;
         llmDebug.hidden = !Object.values(players).some((player) => player.controller === "llm") && !llmLog.childElementCount;
@@ -2508,22 +3391,40 @@
           els.lastMove.textContent = "No move yet.";
         }
 
+        const activePly = game.ply;
         els.moveLog.replaceChildren();
         match.history.forEach((move, index) => {
+          const plyNumber = index + 1;
           const actor = sideForPly(index, match.cfg.firstPlayer);
           const item = document.createElement("li");
+          const rowBtn = document.createElement("button");
+          rowBtn.type = "button";
+          rowBtn.className = "move-row" + (plyNumber === activePly ? " active" : "");
           const n = document.createElement("span");
-          n.textContent = String(index + 1) + ".";
+          n.textContent = String(plyNumber) + ".";
           const who = document.createElement("span");
           who.className = actor === "black" ? "who-black" : "who-red";
           who.textContent = sideName(actor);
           const what = document.createElement("span");
           what.textContent = move.notation + (move.promote ? " (king)" : "");
-          item.append(n, who, what);
+          const tag = document.createElement("span");
+          tag.className = "move-tag";
+          if (move.captures.length > 1) tag.textContent = "x" + move.captures.length;
+          else if (move.captures.length === 1) tag.textContent = "jump";
+          else if (move.promote) tag.textContent = "crown";
+          else tag.textContent = evalHistory[plyNumber] ? evalHistory[plyNumber].label.replace("Even (0.0)", "0.0") : "";
+          rowBtn.append(n, who, what, tag);
+          rowBtn.addEventListener("click", () => scrubTo(plyNumber));
+          item.appendChild(rowBtn);
           els.moveLog.appendChild(item);
         });
         els.logEmpty.hidden = match.history.length > 0;
-        els.moveLog.scrollTop = els.moveLog.scrollHeight;
+        if (!reviewing) els.moveLog.scrollTop = els.moveLog.scrollHeight;
+        if (els.scrubFirst) els.scrubFirst.disabled = activePly <= 0;
+        if (els.scrubPrev) els.scrubPrev.disabled = activePly <= 0;
+        if (els.scrubNext) els.scrubNext.disabled = activePly >= liveGame.ply;
+        if (els.scrubLast) els.scrubLast.disabled = !reviewing;
+        if (els.branchHere) els.branchHere.hidden = !reviewing;
         els.playToggle.hidden = humans;
         els.step.hidden = humans;
         els.runOut.hidden = humans;
@@ -2533,7 +3434,7 @@
         els.hintButton.disabled = !ourTurn();
         els.playToggle.textContent = ended ? "Watch again" : playing ? "Pause" : "Play";
         els.playToggle.disabled = Boolean(llmFailure);
-        els.step.disabled = ended;
+        els.step.disabled = ended && !reviewing;
         els.runOut.disabled = ended || Boolean(llmFailure);
         els.undo.disabled = !canUndo();
         if (els.replay) els.replay.textContent = humans ? "New game" : "Replay seed";
@@ -2541,6 +3442,9 @@
       }
 
       function matchupText(mode) {
+        const scenarioTag = activeScenario !== "standard" && SCENARIOS[activeScenario]
+          ? " · " + SCENARIOS[activeScenario].label
+          : "";
         if (Object.values(players).some((player) => player.controller === "llm")) {
           return ["black", "red"].map((side) => {
             if (isHumanTurn(mode, side)) return sideName(side) + " human";
@@ -2548,10 +3452,10 @@
             return sideName(side) + " " + (player.controller === "llm"
               ? LLM_PROVIDERS[player.provider].label + " / " + player.model
               : "local " + STRATEGIES[match.cfg[side + "Strategy"]].toLowerCase());
-          }).join(" against ");
+          }).join(" against ") + scenarioTag;
         }
         const levelName = LEVELS[normalizeLevel(els.level.value)] ? LEVELS[normalizeLevel(els.level.value)].label : "Custom";
-        const depth = levelName + " · depth " + match.cfg.depth;
+        const depth = levelName + " · depth " + match.cfg.depth + scenarioTag;
         if (mode === "human-black") return "You play Black · computer plays Red " + STRATEGIES[match.cfg.redStrategy].toLowerCase() + " · " + depth;
         if (mode === "human-red") return "You play Red · computer plays Black " + STRATEGIES[match.cfg.blackStrategy].toLowerCase() + " · " + depth;
         if (mode === "human") return "Two players on this device · " + depth;
@@ -2592,6 +3496,7 @@
           return;
         }
         if (result.reason === "continue") {
+          playTone("capture");
           pending = result.state.pending;
           selected = pending.moves[0].path[pending.step];
           hint = "Continue the jump with the same piece.";
@@ -2601,6 +3506,9 @@
         undoStack.push(snapshotMatch());
         match.game = result.state.game;
         match.history.push(result.move);
+        reviewPly = null;
+        recordPlyState(match.game);
+        soundForMove(result.move);
         pending = null;
         selected = null;
         hinted = null;
@@ -2660,17 +3568,35 @@
         busy = true;
         llmFailure = "";
         const prompt = buildLLMPrompt(game, match.history);
-        const replyEl = appendLLMLog("Ply " + (game.ply + 1) + " - " + sideName(game.turn) + " - " + LLM_PROVIDERS[player.provider].label + " / " + player.model, prompt);
+        const baseTitle = "Ply " + (game.ply + 1) + " - " + sideName(game.turn) + " - " + LLM_PROVIDERS[player.provider].label + " / " + player.model;
+        const { replyEl, summary } = appendLLMLog(baseTitle, prompt);
         activeEntry = replyEl;
+        let lastMeta = null;
         render();
         const timeout = setTimeout(() => controller.abort(), 60000);
-        requestLLMMove(game, player, prompt, controller.signal, (text) => {
-          if (token === searchToken) replyEl.textContent = text;
+        requestLLMMove(game, player, prompt, controller.signal, (text, meta) => {
+          if (token === searchToken) {
+            replyEl.textContent = text;
+            lastMeta = meta;
+          }
         }).then((move) => {
           if (token !== searchToken) return;
           busy = false;
           llmController = null;
           activeEntry = null;
+          if (lastMeta) {
+            llmTelemetry.calls += 1;
+            llmTelemetry.totalMs += lastMeta.ms || 0;
+            if (lastMeta.usage) {
+              llmTelemetry.inputTokens += lastMeta.usage.inputTokens || 0;
+              llmTelemetry.outputTokens += lastMeta.usage.outputTokens || 0;
+              llmTelemetry.reasoningTokens += lastMeta.usage.reasoningTokens || 0;
+            }
+            const metaText = formatEntryMeta(lastMeta);
+            summary.textContent = baseTitle + " → " + move.notation + (metaText ? " (" + metaText + ")" : "");
+          } else {
+            summary.textContent = baseTitle + " → " + move.notation;
+          }
           onDone(move);
         }).catch((error) => {
           if (token !== searchToken) return;
@@ -2695,6 +3621,9 @@
         undoStack.push(snapshotMatch());
         match.game = applyMove(match.game, move);
         match.history.push(move);
+        reviewPly = null;
+        recordPlyState(match.game);
+        soundForMove(move);
         pending = null;
         selected = null;
         hinted = null;
@@ -2730,7 +3659,7 @@
       }
 
       function queueComputer() {
-        if (!match || match.game.result || !humanPlaying() || ourTurn() || llmFailure) return;
+        if (!match || match.game.result || !humanPlaying() || ourTurn() || llmFailure || isReviewing()) return;
         stopTimer();
         const delay = Number(els.speed.value);
         timer = setTimeout(() => {
@@ -2778,8 +3707,94 @@
             guard += 1;
           } while (match.game.turn !== side && undoStack.length > 0 && guard < 4);
         }
+        reviewPly = null;
+        timeline = timeline.slice(0, match.game.ply + 1);
+        evalHistory = evalHistory.slice(0, match.game.ply + 1);
         hint = "Select a piece, then a highlighted square.";
         render();
+      }
+
+      function swapComputerSides() {
+        const blackCtrl = llmControls.black;
+        const redCtrl = llmControls.red;
+        const snapSide = (ctrl, stratEl) => ({
+          controller: ctrl.controller.value,
+          strategy: stratEl.value,
+          provider: ctrl.provider.value,
+          model: ctrl.model.value,
+          endpoint: ctrl.endpoint ? ctrl.endpoint.value : "",
+          apiKey: ctrl.apiKey.value
+        });
+        const applySide = (ctrl, stratEl, data) => {
+          ctrl.controller.value = data.controller;
+          stratEl.value = data.strategy;
+          ctrl.provider.value = data.provider;
+          ctrl.model.value = data.model;
+          if (ctrl.endpoint) ctrl.endpoint.value = data.endpoint;
+          ctrl.apiKey.value = data.apiKey;
+          cancelVerification(ctrl, "Sides swapped. Verify again if changed.");
+        };
+        const b = snapSide(blackCtrl, els.black);
+        const r = snapSide(redCtrl, els.red);
+        applySide(blackCtrl, els.black, r);
+        applySide(redCtrl, els.red, b);
+        if (els.mode.value === "human-black") els.mode.value = "human-red";
+        else if (els.mode.value === "human-red") els.mode.value = "human-black";
+        syncStrategyLocks();
+      }
+
+      function runBenchmarkSeries() {
+        if (seriesRunning) {
+          seriesToken += 1;
+          seriesRunning = false;
+          if (els.runSeriesBtn) els.runSeriesBtn.textContent = "Run series";
+          if (els.seriesStatus) els.seriesStatus.textContent = "Cancelled";
+          return;
+        }
+        const token = ++seriesToken;
+        seriesRunning = true;
+        const totalGames = clamp(Number(els.seriesGames ? els.seriesGames.value : 10) || 10, 2, 50);
+        const cfg = readConfig();
+        const scenarioKey = els.scenario && SCENARIOS[els.scenario.value] ? els.scenario.value : "standard";
+        const board = SCENARIOS[scenarioKey].board;
+        let idx = 0;
+        let bWins = 0;
+        let rWins = 0;
+        let draws = 0;
+        let pliesSum = 0;
+        if (els.runSeriesBtn) els.runSeriesBtn.textContent = "Stop";
+        if (els.seriesBlack) els.seriesBlack.textContent = "0";
+        if (els.seriesDraws) els.seriesDraws.textContent = "0";
+        if (els.seriesRed) els.seriesRed.textContent = "0";
+        function nextGame() {
+          if (token !== seriesToken) return;
+          if (idx >= totalGames) {
+            seriesRunning = false;
+            if (els.runSeriesBtn) els.runSeriesBtn.textContent = "Run series";
+            const avg = Math.round((pliesSum / totalGames) * 10) / 10;
+            if (els.seriesStatus) els.seriesStatus.textContent = "Done · avg " + avg + " plies";
+            return;
+          }
+          if (els.seriesStatus) els.seriesStatus.textContent = "Game " + (idx + 1) + "/" + totalGames + "...";
+          const firstPlayer = idx % 2 === 0 ? cfg.firstPlayer : opponent(cfg.firstPlayer);
+          const summary = playGame({
+            ...cfg,
+            depth: Math.min(cfg.depth, 5),
+            seed: cfg.seed + "-s" + (idx + 1),
+            firstPlayer,
+            board
+          });
+          if (summary.result === "draw") draws += 1;
+          else if (summary.winner === "black") bWins += 1;
+          else rWins += 1;
+          pliesSum += summary.plies;
+          idx += 1;
+          if (els.seriesBlack) els.seriesBlack.textContent = String(bWins);
+          if (els.seriesDraws) els.seriesDraws.textContent = String(draws);
+          if (els.seriesRed) els.seriesRed.textContent = String(rWins);
+          setTimeout(nextGame, 0);
+        }
+        setTimeout(nextGame, 0);
       }
 
       function startFromForm(generateSeed) {
@@ -2788,6 +3803,7 @@
         if (els.form.reportValidity && !els.form.reportValidity()) return;
         stopTimer();
         activeMode = normalizeMode(els.mode.value);
+        activeScenario = els.scenario && SCENARIOS[els.scenario.value] ? els.scenario.value : "standard";
         players = {};
         for (const side of ["black", "red"]) {
           const controls = llmControls[side];
@@ -2797,6 +3813,7 @@
           };
         }
         llmFailure = "";
+        llmTelemetry = { calls: 0, totalMs: 0, inputTokens: 0, outputTokens: 0, reasoningTokens: 0 };
         llmLog.replaceChildren();
         const cfg = readConfig();
         els.mode.value = currentMode();
@@ -2807,9 +3824,13 @@
         pending = null;
         selected = null;
         hinted = null;
+        reviewPly = null;
         undoStack = [];
         hint = "Select a piece, then a highlighted square.";
-        match = createMatch(cfg);
+        const scenarioBoard = SCENARIOS[activeScenario].board;
+        match = createMatch(scenarioBoard ? { ...cfg, board: scenarioBoard } : cfg);
+        timeline = [cloneSnapshot(match.game)];
+        evalHistory = [evaluatePosition(match.game)];
         if (humanPlaying()) {
           playing = false;
           render();
@@ -2840,6 +3861,9 @@
         if (max) els.maxPlies.value = max;
         const first = params.get("first");
         if (first === "black" || first === "red") els.first.value = first;
+        const scenario = params.get("scenario");
+        if (scenario && els.scenario && SCENARIOS[scenario]) els.scenario.value = scenario;
+        if (params.get("flip") === "1" || params.get("flip") === "true") flipped = true;
         const mode = params.get("mode");
         if (mode) els.mode.value = normalizeMode(mode);
         const level = params.get("level") || params.get("difficulty");
@@ -2866,6 +3890,7 @@
       }
 
       els.playToggle.addEventListener("click", () => {
+        if (isReviewing()) reviewPly = null;
         if (!match || match.game.result) {
           startFromForm(false);
           return;
@@ -2877,12 +3902,20 @@
       });
 
       els.step.addEventListener("click", () => {
-        if (!match || match.game.result || humanPlaying()) return;
+        if (!match || humanPlaying()) return;
+        if (isReviewing()) {
+          scrubTo(reviewPly + 1);
+          return;
+        }
+        if (match.game.result) return;
         playing = false;
         stopTimer();
         llmFailure = "";
         if (players[match.game.turn].controller !== "llm") {
-          match.step();
+          undoStack.push(snapshotMatch());
+          const move = match.step();
+          recordPlyState(match.game);
+          soundForMove(move);
           render();
           return;
         }
@@ -2895,6 +3928,7 @@
 
       els.runOut.addEventListener("click", () => {
         if (!match || match.game.result || humanPlaying()) return;
+        reviewPly = null;
         playing = true;
         els.speed.value = "0";
         stopTimer();
@@ -2915,8 +3949,57 @@
       });
 
       els.undo.addEventListener("click", () => undoLast());
+      if (els.flipBoard) {
+        els.flipBoard.addEventListener("click", () => {
+          flipped = !flipped;
+          render();
+        });
+      }
+      if (els.soundToggle) {
+        els.soundToggle.addEventListener("click", () => {
+          soundEnabled = !soundEnabled;
+          els.soundToggle.textContent = soundEnabled ? "Sound: On" : "Sound: Off";
+          els.soundToggle.setAttribute("aria-pressed", soundEnabled ? "true" : "false");
+          if (soundEnabled) playTone("step");
+        });
+      }
+      if (els.scrubFirst) els.scrubFirst.addEventListener("click", () => scrubTo(0));
+      if (els.scrubPrev) els.scrubPrev.addEventListener("click", () => scrubTo((isReviewing() ? reviewPly : match.game.ply) - 1));
+      if (els.scrubNext) els.scrubNext.addEventListener("click", () => scrubTo((isReviewing() ? reviewPly : match.game.ply) + 1));
+      if (els.scrubLast) els.scrubLast.addEventListener("click", () => scrubTo(match.game.ply));
+      if (els.branchHere) els.branchHere.addEventListener("click", () => branchFromReview());
+      if (els.copyTranscript) {
+        els.copyTranscript.addEventListener("click", () => {
+          const text = buildMatchTranscript();
+          if (root.navigator && root.navigator.clipboard && text) {
+            root.navigator.clipboard.writeText(text).then(() => {
+              els.copyTranscript.textContent = "Copied";
+              setTimeout(() => { els.copyTranscript.textContent = "Copy transcript"; }, 1200);
+            }).catch(() => {});
+          }
+        });
+      }
+      if (els.evalChart) {
+        els.evalChart.addEventListener("click", (event) => {
+          if (!evalHistory || evalHistory.length <= 1 || !els.evalChart.getBoundingClientRect) return;
+          const rect = els.evalChart.getBoundingClientRect();
+          if (!rect.width) return;
+          const ratio = clamp((event.clientX - rect.left) / rect.width, 0, 1);
+          const targetPly = Math.round(ratio * (evalHistory.length - 1));
+          scrubTo(targetPly);
+        });
+      }
+      if (els.runSeriesBtn) els.runSeriesBtn.addEventListener("click", () => runBenchmarkSeries());
+      if (els.swapComputers) els.swapComputers.addEventListener("click", () => swapComputerSides());
+      if (clearLLMLogBtn) {
+        clearLLMLogBtn.addEventListener("click", () => {
+          llmLog.replaceChildren();
+          render();
+        });
+      }
       retryLLM.addEventListener("click", () => {
         if (!llmFailure || busy || !match || match.game.result) return;
+        reviewPly = null;
         llmFailure = "";
         if (humanPlaying()) queueComputer();
         else {
@@ -2927,6 +4010,16 @@
       });
       for (const [side, controls] of Object.entries(llmControls)) {
         controls.verify.addEventListener("click", () => verifyAPI(side));
+        controls.copyOther.addEventListener("click", () => {
+          const other = llmControls[opponent(side)];
+          other.controller.value = "llm";
+          other.provider.value = controls.provider.value;
+          other.model.value = controls.model.value;
+          if (other.endpoint && controls.endpoint) other.endpoint.value = controls.endpoint.value;
+          other.apiKey.value = controls.apiKey.value;
+          cancelVerification(other, "Copied from " + sideName(side) + ". Verify if needed.");
+          syncStrategyLocks();
+        });
         controls.controller.addEventListener("change", () => {
           cancelVerification(controls);
           syncStrategyLocks();
@@ -2934,8 +4027,14 @@
         controls.provider.addEventListener("change", () => {
           cancelVerification(controls);
           controls.model.value = LLM_PROVIDERS[controls.provider.value].model;
+          if (controls.endpoint && controls.provider.value === "custom" && !controls.endpoint.value.trim()) {
+            controls.endpoint.value = LLM_PROVIDERS.custom.url;
+          }
+          syncStrategyLocks();
         });
-        for (const input of [controls.model, controls.apiKey]) input.addEventListener("input", () => cancelVerification(controls));
+        for (const input of [controls.model, controls.endpoint, controls.apiKey]) {
+          if (input) input.addEventListener("input", () => cancelVerification(controls));
+        }
       }
       els.newGame.addEventListener("click", () => startFromForm(false));
       els.hintButton.addEventListener("click", () => {
@@ -2950,6 +4049,7 @@
         });
       });
       els.mode.addEventListener("change", () => startFromForm(false));
+      if (els.scenario) els.scenario.addEventListener("change", () => startFromForm(false));
       els.level.addEventListener("change", () => {
         applyDifficulty(els.level.value);
         startFromForm(false);
@@ -2967,6 +4067,7 @@
           const preset = PRESETS[button.getAttribute("data-preset")];
           if (!preset) return;
           els.seed.value = preset.seed;
+          if (els.scenario && preset.scenario && SCENARIOS[preset.scenario]) els.scenario.value = preset.scenario;
           if (preset.level) els.level.value = preset.level;
           els.black.value = preset.blackStrategy;
           els.red.value = preset.redStrategy;
