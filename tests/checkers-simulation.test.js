@@ -1156,4 +1156,15 @@ test("timeline scrubbing, Play from here branching, board flip, and side swap wo
   }
   assert.ok(html.includes('id="replay-desc"'));
   assert.ok(html.includes('id="new-seed-desc"'));
+
+  get("red-controller").value = "engine";
+  get("max-plies").value = "2";
+  get("settings").emit("submit");
+  get("step").emit("click");
+  get("step").emit("click");
+  assert.equal(get("new-game").hidden, false, "New game button appears at top when a computer match ends");
+  const finishedSeed = get("seed").value;
+  get("new-game").emit("click");
+  assert.equal(get("move-counter").textContent, "0");
+  assert.notEqual(get("seed").value, finishedSeed, "New game in engine-vs-engine rolls a fresh seed distinct from Watch again");
 });

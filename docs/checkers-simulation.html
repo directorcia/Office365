@@ -3607,10 +3607,11 @@
         if (els.branchHere) els.branchHere.hidden = !reviewing;
         els.playToggle.hidden = humans;
         els.step.hidden = humans;
-        els.runOut.hidden = humans;
+        els.runOut.hidden = humans || ended;
         els.undo.hidden = !humans;
         els.hintButton.hidden = !humans;
-        els.newGame.hidden = !humans;
+        els.newGame.hidden = !humans && !ended;
+        els.newGame.className = "primary";
         els.hintButton.disabled = !ourTurn();
         els.playToggle.textContent = ended ? "Watch again" : playing ? "Pause" : "Play";
         els.playToggle.disabled = Boolean(llmFailure);
@@ -4216,7 +4217,10 @@
           if (input) input.addEventListener("input", () => cancelVerification(controls));
         }
       }
-      els.newGame.addEventListener("click", () => startFromForm(false));
+      els.newGame.addEventListener("click", () => {
+        const generateFreshSeed = !humanPlaying() && !Object.values(players).some((p) => p.controller === "llm");
+        startFromForm(generateFreshSeed);
+      });
       els.hintButton.addEventListener("click", () => {
         if (!ourTurn()) return;
         const side = match.game.turn;
