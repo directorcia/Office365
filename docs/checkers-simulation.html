@@ -695,6 +695,17 @@
     .llm-log summary { cursor: pointer; font-size: 13px; font-weight: 700; }
     .llm-log pre { white-space: pre-wrap; overflow-wrap: anywhere; }
     .llm-entry-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+    .llm-file-actions { margin-top: 12px; }
+    .llm-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--cp-text-muted);
+      cursor: pointer;
+    }
+    .llm-check input { accent-color: var(--cp-accent); margin: 0; }
     .llm-error { color: var(--cp-danger); }
     .api-status[data-state="verified"] { color: var(--cp-success); }
     .api-status[data-state="failed"] { color: var(--cp-danger); }
@@ -1101,10 +1112,20 @@
             <span class="control-help">Exchanges Black and Red computer engines/LLMs, strategies, models, and keys (and flips Human Black &harr; Human Red).</span>
           </div>
         </div>
-        <p class="small">Human sides ignore these settings. Choose computer vs computer for LLM vs LLM or LLM vs local engine, or a human mode for human vs LLM.</p>
+        <div class="settings-actions llm-file-actions">
+          <button id="import-llm-config" type="button" class="subtle">Import LLM JSON</button>
+          <button id="export-llm-config" type="button" class="subtle">Export LLM JSON</button>
+          <label class="llm-check">
+            <input id="llm-include-keys" type="checkbox" checked>
+            Include API keys in exported JSON
+          </label>
+          <input id="llm-config-file" type="file" accept=".json,application/json" hidden>
+          <p id="llm-config-status" class="small api-status" role="status"></p>
+        </div>
+        <p class="small">Human sides ignore these settings. Choose computer vs computer for LLM vs LLM or LLM vs local engine, or a human mode for human vs LLM. Use <strong>Export LLM JSON</strong> and <strong>Import LLM JSON</strong> (or each side's JSON buttons) to save and reload provider, model, endpoint, and optional API-key settings from a local file without retyping.</p>
         <div id="llm-player-settings"></div>
-        <p class="small">Use a Model ID available to your API project. Choose <strong>Verify API</strong> before starting a game to test that side's key and model with one potentially billable sample move. The prompt and result appear below; verification never plays a move in your current game. Changing the provider, model, endpoint, or key invalidates verification. OpenAI requests use <code>max_completion_tokens</code> with a 4,096-token budget shared by reasoning and the final reply. Gemini uses a JSON response schema restricted to this position's legal moves and an 8,192-token budget. Custom OpenAI-compatible endpoints support local servers such as Ollama or LM Studio (API key optional for Custom). Truncated replies stop play with an explicit error; no move is guessed or substituted. Provider error details are displayed with API-key redaction.</p>
-        <p class="small">Starting an LLM match or choosing Verify API authorizes paid requests directly from this browser to the selected providers. Only game state, move history, rules, and legal choices are sent in prompts. Keys are password-masked, kept only in page memory, and never saved to storage, URLs, or the debug log. Use restricted, disposable keys on a trusted device. Browser extensions can still access this page. Providers must allow browser requests (CORS); Anthropic requires its explicit browser-access header. This static page cannot bypass provider restrictions. Requests time out after 60 seconds; Pause, Undo, and New game cancel pending work, but a provider may still charge for a cancelled request. LLM results are not seeded or guaranteed to replay.</p>
+        <p class="small">Use a Model ID available to your API project. Choose <strong>Verify API</strong> before starting a game to test that side's key and model with one potentially billable sample move. The prompt and result appear below; verification never plays a move in your current game. Changing the provider, model, endpoint, or key invalidates verification. OpenAI requests use <code>max_completion_tokens</code> with a 4,096-token budget shared by reasoning and the final reply. Anthropic and Gemini use JSON output schemas restricted to this position's legal moves and an 8,192-token budget. Custom OpenAI-compatible endpoints support local servers such as Ollama or LM Studio (API key optional for Custom). Truncated replies stop play with an explicit error; no move is guessed or substituted. Provider error details are displayed with API-key redaction.</p>
+        <p class="small">Starting an LLM match or choosing Verify API authorizes paid requests directly from this browser to the selected providers. Only game state, move history, rules, and legal choices are sent in prompts. Keys are password-masked, kept in page memory, and never saved to browser storage, URLs, or the debug log. If <strong>Include API keys in exported JSON</strong> is enabled, the downloaded JSON file contains plain-text keys—keep it private and never commit or share it. Use restricted, disposable keys on a trusted device. Browser extensions can still access this page. Providers must allow browser requests (CORS); Anthropic requires its explicit browser-access header. This static page cannot bypass provider restrictions. Requests time out after 60 seconds; Pause, Undo, and New game cancel pending work, but a provider may still charge for a cancelled request. LLM results are not seeded or guaranteed to replay.</p>
       </fieldset>
       <div class="start-actions-grid" aria-label="Start match actions">
         <div class="start-action-item">
@@ -2653,6 +2674,155 @@
         };
       }
 
+      const LLM_CONFIG_SCHEMA = "checkers-llm-config-v1";
+      const LLM_SIDE_SCHEMA = "checkers-llm-side-v1";
+
+      function serializeSideFields(raw, includeKeys, includeEngineFields) {
+        const src = raw && typeof raw === "object" ? raw : {};
+        const provider = LLM_PROVIDERS[src.provider] ? src.provider : "openai";
+        const model = typeof src.model === "string" && src.model.trim()
+          ? src.model.trim()
+          : LLM_PROVIDERS[provider].model;
+        const endpoint = typeof src.endpoint === "string" && src.endpoint.trim()
+          ? src.endpoint.trim()
+          : LLM_PROVIDERS.custom.url;
+        const out = {};
+        if (includeEngineFields) {
+          out.controller = src.controller === "llm" ? "llm" : "engine";
+          out.strategy = STRATEGIES[src.strategy] ? src.strategy : DEFAULTS.blackStrategy;
+        }
+        out.provider = provider;
+        out.model = model;
+        out.endpoint = endpoint;
+        if (includeKeys) {
+          out.apiKey = typeof src.apiKey === "string" ? src.apiKey.trim() : "";
+        }
+        return out;
+      }
+
+      function serializeLLMConfig(state, options = {}) {
+        const src = state && typeof state === "object" ? state : {};
+        const includeKeys = options.includeKeys !== false;
+        if (options.side === "black" || options.side === "red") {
+          const sideSrc = src.players && src.players[options.side] ? src.players[options.side] : src;
+          return {
+            schema: LLM_SIDE_SCHEMA,
+            side: options.side,
+            ...serializeSideFields(sideSrc, includeKeys, false)
+          };
+        }
+        return {
+          schema: LLM_CONFIG_SCHEMA,
+          playMode: normalizeMode(src.playMode),
+          players: {
+            black: serializeSideFields(src.players && src.players.black, includeKeys, true),
+            red: serializeSideFields(src.players && src.players.red, includeKeys, true)
+          }
+        };
+      }
+
+      function validateImportedSideSpec(raw, label, requireProvider) {
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          throw new Error(label + " settings must be a JSON object.");
+        }
+        const out = {};
+        if ("controller" in raw && raw.controller !== undefined) {
+          if (raw.controller !== "engine" && raw.controller !== "llm") {
+            throw new Error(label + ' controller must be "engine" or "llm".');
+          }
+          out.controller = raw.controller;
+        }
+        if ("strategy" in raw && raw.strategy !== undefined) {
+          if (typeof raw.strategy !== "string" || !STRATEGIES[raw.strategy]) {
+            throw new Error(label + " strategy must be one of: " + Object.keys(STRATEGIES).join(", ") + ".");
+          }
+          out.strategy = raw.strategy;
+        }
+        if (requireProvider || ("provider" in raw && raw.provider !== undefined)) {
+          if (typeof raw.provider !== "string" || !LLM_PROVIDERS[raw.provider]) {
+            throw new Error(label + " provider must be one of: " + Object.keys(LLM_PROVIDERS).join(", ") + ".");
+          }
+          out.provider = raw.provider;
+        }
+        if ("model" in raw && raw.model !== undefined) {
+          if (typeof raw.model !== "string") {
+            throw new Error(label + " model must be a string.");
+          }
+          const trimmedModel = raw.model.trim();
+          out.model = trimmedModel || (out.provider ? LLM_PROVIDERS[out.provider].model : "");
+        } else if (out.provider) {
+          out.model = LLM_PROVIDERS[out.provider].model;
+        }
+        if ("endpoint" in raw && raw.endpoint !== undefined) {
+          if (typeof raw.endpoint !== "string") {
+            throw new Error(label + " endpoint must be a string.");
+          }
+          out.endpoint = raw.endpoint.trim();
+        }
+        if (out.provider === "custom") {
+          const effectiveEndpoint = out.endpoint || LLM_PROVIDERS.custom.url;
+          if (!/^https?:\/\//i.test(effectiveEndpoint)) {
+            throw new Error(label + " custom endpoint URL must start with http:// or https://.");
+          }
+          out.endpoint = effectiveEndpoint;
+        }
+        if ("apiKey" in raw && raw.apiKey !== undefined && raw.apiKey !== null) {
+          if (typeof raw.apiKey !== "string") {
+            throw new Error(label + " apiKey must be a string.");
+          }
+          out.hasApiKey = true;
+          out.apiKey = raw.apiKey.trim();
+        } else {
+          out.hasApiKey = false;
+        }
+        return out;
+      }
+
+      function parseLLMConfigJSON(rawText) {
+        let parsed;
+        try {
+          parsed = JSON.parse(String(rawText));
+        } catch {
+          throw new Error("LLM config file is not valid JSON.");
+        }
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("LLM config file must contain a JSON object.");
+        }
+        const playersObj = parsed.players && typeof parsed.players === "object" && !Array.isArray(parsed.players)
+          ? parsed.players
+          : (("black" in parsed || "red" in parsed) ? parsed : null);
+        if (playersObj && ("black" in playersObj || "red" in playersObj)) {
+          let playMode = null;
+          if ("playMode" in parsed && parsed.playMode !== undefined && parsed.playMode !== null) {
+            if (typeof parsed.playMode !== "string" || !PLAY_MODES[parsed.playMode]) {
+              throw new Error("playMode must be one of: " + Object.keys(PLAY_MODES).join(", ") + ".");
+            }
+            playMode = parsed.playMode;
+          }
+          const players = {};
+          for (const side of ["black", "red"]) {
+            if (playersObj[side] !== undefined) {
+              const spec = validateImportedSideSpec(playersObj[side], sideName(side), false);
+              if (!spec.controller && spec.provider) spec.controller = "llm";
+              players[side] = spec;
+            }
+          }
+          return { kind: "full", playMode, players };
+        }
+        if ("provider" in parsed) {
+          let side = null;
+          if ("side" in parsed && parsed.side !== undefined && parsed.side !== null) {
+            if (parsed.side !== "black" && parsed.side !== "red") {
+              throw new Error('side must be "black" or "red".');
+            }
+            side = parsed.side;
+          }
+          const config = validateImportedSideSpec(parsed, "LLM", true);
+          return { kind: "side", side, config };
+        }
+        throw new Error("JSON file does not contain recognizable LLM parameters.");
+      }
+
       const root = typeof window !== "undefined" ? window : globalThis;
       root.__CHECKERS_SIM__ = {
         RULESET: "english-american-8x8",
@@ -2690,10 +2860,14 @@
         evaluatePosition,
         runSeries,
         LLM_PROVIDERS,
+        LLM_CONFIG_SCHEMA,
+        LLM_SIDE_SCHEMA,
         buildLLMPrompt,
         buildLLMRequest,
         parseLLMMove,
-        requestLLMMove
+        requestLLMMove,
+        serializeLLMConfig,
+        parseLLMConfigJSON
       };
 
       const yearEl = document.getElementById("ciaopsYear");
@@ -2774,7 +2948,12 @@
         limit: document.getElementById("no-progress-limit"),
         maxPlies: document.getElementById("max-plies"),
         first: document.getElementById("first-player"),
-        swapComputers: document.getElementById("swap-computers")
+        swapComputers: document.getElementById("swap-computers"),
+        importLLMConfig: document.getElementById("import-llm-config"),
+        exportLLMConfig: document.getElementById("export-llm-config"),
+        llmIncludeKeys: document.getElementById("llm-include-keys"),
+        llmConfigFile: document.getElementById("llm-config-file"),
+        llmConfigStatus: document.getElementById("llm-config-status")
       };
 
       const llmControls = {};
@@ -2834,6 +3013,23 @@
         copyOther.type = "button";
         copyOther.className = "subtle";
         copyOther.textContent = "Copy to " + sideName(opponent(side));
+        const importSide = document.createElement("button");
+        importSide.id = side + "-import-llm";
+        importSide.type = "button";
+        importSide.className = "subtle";
+        importSide.textContent = "Import JSON";
+        importSide.setAttribute("aria-label", "Import " + sideName(side) + " LLM JSON");
+        const exportSide = document.createElement("button");
+        exportSide.id = side + "-export-llm";
+        exportSide.type = "button";
+        exportSide.className = "subtle";
+        exportSide.textContent = "Export JSON";
+        exportSide.setAttribute("aria-label", "Export " + sideName(side) + " LLM JSON");
+        const sideFile = document.createElement("input");
+        sideFile.id = side + "-llm-file";
+        sideFile.type = "file";
+        sideFile.accept = ".json,application/json";
+        sideFile.hidden = true;
         const verifyStatus = document.createElement("p");
         verifyStatus.id = side + "-api-status";
         verifyStatus.className = "small api-status";
@@ -2841,14 +3037,18 @@
         verifyStatus.textContent = "Not verified.";
         controls.verify = verify;
         controls.copyOther = copyOther;
+        controls.importSide = importSide;
+        controls.exportSide = exportSide;
+        controls.sideFile = sideFile;
         controls.verifyStatus = verifyStatus;
         controls.verification = null;
-        actions.append(verify, copyOther, verifyStatus);
+        actions.append(verify, copyOther, importSide, exportSide, sideFile, verifyStatus);
         fieldset.appendChild(actions);
         const btnGuide = document.createElement("p");
         btnGuide.className = "llm-btn-guide";
         btnGuide.textContent = "Verify API: sends one sample checkers prompt to test this side's key, model, and browser access without moving on the board. Copy to "
-          + sideName(opponent(side)) + ": copies this side's provider, model, endpoint, and API key to " + sideName(opponent(side)) + ".";
+          + sideName(opponent(side)) + ": copies this side's provider, model, endpoint, and API key to " + sideName(opponent(side))
+          + ". Import / Export JSON: loads or saves this side's LLM parameters locally.";
         fieldset.appendChild(btnGuide);
         document.getElementById("llm-player-settings").appendChild(fieldset);
         llmControls[side] = controls;
@@ -2990,6 +3190,199 @@
           endpoint: controls.endpoint ? controls.endpoint.value.trim() : "",
           apiKey: controls.apiKey.value.trim()
         };
+      }
+
+      function setLLMConfigStatus(state, message) {
+        if (!els.llmConfigStatus) return;
+        els.llmConfigStatus.dataset.state = state || "";
+        els.llmConfigStatus.textContent = message || "";
+      }
+
+      function shouldIncludeExportKeys() {
+        return !els.llmIncludeKeys || els.llmIncludeKeys.checked !== false;
+      }
+
+      function collectFormLLMConfig() {
+        return {
+          playMode: normalizeMode(els.mode.value),
+          players: {
+            black: {
+              controller: llmControls.black.controller.value,
+              strategy: els.black.value,
+              ...readLLMConfig(llmControls.black)
+            },
+            red: {
+              controller: llmControls.red.controller.value,
+              strategy: els.red.value,
+              ...readLLMConfig(llmControls.red)
+            }
+          }
+        };
+      }
+
+      function downloadJSONFile(filename, payload) {
+        const json = JSON.stringify(payload, null, 2) + "\n";
+        const BlobCtor = root.Blob || (typeof Blob !== "undefined" ? Blob : null);
+        const urlApi = root.URL || (typeof URL !== "undefined" ? URL : null);
+        if (!BlobCtor || !urlApi || typeof urlApi.createObjectURL !== "function") {
+          throw new Error("Local file download is not supported in this browser.");
+        }
+        const blob = new BlobCtor([json], { type: "application/json" });
+        const objectUrl = urlApi.createObjectURL(blob);
+        const anchor = document.createElement("a");
+        anchor.href = objectUrl;
+        anchor.download = filename;
+        anchor.hidden = true;
+        if (document.body && typeof document.body.appendChild === "function") document.body.appendChild(anchor);
+        if (typeof anchor.click === "function") anchor.click();
+        if (anchor.remove) anchor.remove();
+        setTimeout(() => {
+          if (typeof urlApi.revokeObjectURL === "function") urlApi.revokeObjectURL(objectUrl);
+        }, 0);
+      }
+
+      function exportLLMParameters(side) {
+        try {
+          const includeKeys = shouldIncludeExportKeys();
+          const payload = serializeLLMConfig(collectFormLLMConfig(), side ? { side, includeKeys } : { includeKeys });
+          const providerSlug = side
+            ? "-" + String(payload.provider || "llm").replace(/[^a-z0-9_-]+/gi, "-")
+            : "";
+          const filename = side
+            ? "checkers-llm-" + side + providerSlug + ".json"
+            : "checkers-llm-config.json";
+          downloadJSONFile(filename, payload);
+          const keyNote = includeKeys ? "with API keys" : "without API keys";
+          setLLMConfigStatus("verified", "Exported " + (side ? sideName(side) + " " : "") + "LLM parameters to " + filename + " (" + keyNote + ").");
+        } catch (error) {
+          setLLMConfigStatus("failed", "Export failed: " + error.message);
+        }
+      }
+
+      function applySideSpecToControls(side, spec, reasonMessage) {
+        const controls = llmControls[side];
+        const stratEl = side === "black" ? els.black : els.red;
+        if (spec.controller) controls.controller.value = spec.controller;
+        if (spec.strategy && stratEl) stratEl.value = spec.strategy;
+        if (spec.provider) {
+          controls.provider.value = spec.provider;
+          controls.model.value = spec.model || LLM_PROVIDERS[spec.provider].model;
+        } else if (spec.model) {
+          controls.model.value = spec.model;
+        }
+        if (controls.endpoint && spec.endpoint !== undefined) {
+          controls.endpoint.value = spec.endpoint || LLM_PROVIDERS.custom.url;
+        }
+        if (spec.hasApiKey) {
+          controls.apiKey.value = spec.apiKey;
+        }
+        cancelVerification(controls, reasonMessage);
+      }
+
+      function syncIdleMatchAfterImport() {
+        const formMode = normalizeMode(els.mode.value);
+        const anyLLMSelected = ["black", "red"].some((side) => !isHumanTurn(formMode, side) && llmControls[side].controller.value === "llm");
+        if (playing && anyLLMSelected && Object.values(players).every((p) => p.controller !== "llm")) {
+          playing = false;
+          stopTimer();
+        }
+        if (match && match.game.ply === 0 && !busy && !playing && isHumanTurn(formMode, match.game.turn)) {
+          activeMode = formMode;
+          for (const side of ["black", "red"]) {
+            players[side] = {
+              controller: isHumanTurn(activeMode, side) ? "human" : llmControls[side].controller.value,
+              ...readLLMConfig(llmControls[side])
+            };
+          }
+        }
+        render();
+      }
+
+      function applyImportedLLMText(rawText, targetSide, sourceName) {
+        const imported = parseLLMConfigJSON(rawText);
+        const fileNote = sourceName ? " from " + sourceName : "";
+        const verifyPrompt = "Imported" + fileNote + ". Verify API before starting if needed.";
+        if (targetSide === "black" || targetSide === "red") {
+          let spec = null;
+          if (imported.kind === "side") {
+            spec = { ...imported.config, controller: "llm" };
+          } else if (imported.kind === "full") {
+            const candidate = imported.players[targetSide] || imported.players[opponent(targetSide)];
+            if (candidate) spec = { ...candidate, controller: "llm" };
+          }
+          if (!spec) throw new Error("No LLM parameters found for " + sideName(targetSide) + ".");
+          if (isHumanTurn(normalizeMode(els.mode.value), targetSide)) {
+            els.mode.value = normalizeMode(els.mode.value) === "human"
+              ? (targetSide === "black" ? "human-red" : "human-black")
+              : "computer";
+          }
+          applySideSpecToControls(targetSide, spec, verifyPrompt);
+          syncStrategyLocks();
+          syncIdleMatchAfterImport();
+          setLLMConfigStatus("verified", "Imported " + sideName(targetSide) + " LLM parameters" + fileNote + ". Choose Verify API or Replay seed to apply.");
+          return;
+        }
+        if (imported.kind === "full") {
+          if (imported.playMode) {
+            els.mode.value = imported.playMode;
+          } else if (normalizeMode(els.mode.value) === "human" && Object.values(imported.players).some((s) => s.controller === "llm")) {
+            els.mode.value = "computer";
+          }
+          for (const side of ["black", "red"]) {
+            if (imported.players[side]) applySideSpecToControls(side, imported.players[side], verifyPrompt);
+          }
+        } else {
+          const singleSide = imported.side;
+          let targets;
+          if (singleSide === "black" || singleSide === "red") {
+            if (isHumanTurn(normalizeMode(els.mode.value), singleSide)) {
+              els.mode.value = normalizeMode(els.mode.value) === "human"
+                ? (singleSide === "black" ? "human-red" : "human-black")
+                : "computer";
+            }
+            targets = [singleSide];
+          } else {
+            if (normalizeMode(els.mode.value) === "human") els.mode.value = "computer";
+            const mode = normalizeMode(els.mode.value);
+            targets = ["black", "red"].filter((side) => !isHumanTurn(mode, side));
+          }
+          for (const side of targets) {
+            applySideSpecToControls(side, { ...imported.config, controller: "llm" }, verifyPrompt);
+          }
+        }
+        syncStrategyLocks();
+        syncIdleMatchAfterImport();
+        setLLMConfigStatus("verified", "Imported LLM parameters" + fileNote + ". Choose Verify API or Replay seed to apply.");
+      }
+
+      function readFileAsText(file) {
+        if (typeof file.text === "function") return file.text();
+        const ReaderCtor = root.FileReader || (typeof FileReader !== "undefined" ? FileReader : null);
+        if (!ReaderCtor) return Promise.reject(new Error("Local file reading is not supported in this browser."));
+        return new Promise((resolve, reject) => {
+          const reader = new ReaderCtor();
+          reader.onload = () => resolve(String(reader.result || ""));
+          reader.onerror = () => reject(new Error("Could not read the selected JSON file."));
+          reader.readAsText(file);
+        });
+      }
+
+      function handleLLMFileInput(fileInput, targetSide) {
+        const file = fileInput && fileInput.files ? fileInput.files[0] : null;
+        if (fileInput) fileInput.value = "";
+        if (!file) return;
+        const safeName = typeof file.name === "string" ? file.name.trim() : "";
+        readFileAsText(file).then((rawText) => {
+          applyImportedLLMText(rawText, targetSide, safeName);
+        }).catch((error) => {
+          const message = String(error && error.message ? error.message : "Invalid JSON file.")
+            .replace(/\bsk-[a-z0-9_*-]+/gi, "[redacted]");
+          setLLMConfigStatus("failed", "Import failed: " + message);
+          if (targetSide && llmControls[targetSide]) {
+            llmControls[targetSide].verifyStatus.dataset.state = "failed";
+            llmControls[targetSide].verifyStatus.textContent = "Import failed: " + message;
+          }
+        });
       }
 
       function cancelVerification(controls, message = "Settings changed. Verify again.") {
@@ -4196,6 +4589,13 @@
       }
       if (els.runSeriesBtn) els.runSeriesBtn.addEventListener("click", () => runBenchmarkSeries());
       if (els.swapComputers) els.swapComputers.addEventListener("click", () => swapComputerSides());
+      if (els.exportLLMConfig) els.exportLLMConfig.addEventListener("click", () => exportLLMParameters(null));
+      if (els.importLLMConfig && els.llmConfigFile) {
+        els.importLLMConfig.addEventListener("click", () => {
+          if (typeof els.llmConfigFile.click === "function") els.llmConfigFile.click();
+        });
+        els.llmConfigFile.addEventListener("change", () => handleLLMFileInput(els.llmConfigFile, null));
+      }
       if (clearLLMLogBtn) {
         clearLLMLogBtn.addEventListener("click", () => {
           llmLog.replaceChildren();
@@ -4215,6 +4615,11 @@
       });
       for (const [side, controls] of Object.entries(llmControls)) {
         controls.verify.addEventListener("click", () => verifyAPI(side));
+        controls.exportSide.addEventListener("click", () => exportLLMParameters(side));
+        controls.importSide.addEventListener("click", () => {
+          if (controls.sideFile && typeof controls.sideFile.click === "function") controls.sideFile.click();
+        });
+        controls.sideFile.addEventListener("change", () => handleLLMFileInput(controls.sideFile, side));
         controls.copyOther.addEventListener("click", () => {
           const other = llmControls[opponent(side)];
           other.controller.value = "llm";

@@ -30,6 +30,9 @@ const api = loadApi();
 
 function loadPage(mode, fetchImpl) {
   const elements = new Map();
+  const downloads = [];
+  const blobs = new Map();
+  let nextBlobId = 1;
   class Element {
     constructor(tag = "div") {
       this.tag = tag;
@@ -52,6 +55,12 @@ function loadPage(mode, fetchImpl) {
     replaceChildren(...children) { this.children = children; }
     setAttribute() {}
     querySelector() { return null; }
+    click() {
+      if (this.tag === "a" && this.download) {
+        downloads.push({ filename: this.download, blob: blobs.get(this.href) });
+      }
+      this.emit("click");
+    }
     reportValidity() { return this.disabled || !this.required || Boolean(this.value); }
     addEventListener(name, callback) {
       if (!this.listeners.has(name)) this.listeners.set(name, []);
@@ -72,21 +81,29 @@ function loadPage(mode, fetchImpl) {
   for (const [id, value] of Object.entries(values)) elements.get(id).value = value;
   const timers = new Map();
   let nextTimer = 1;
+  const mockURL = {
+    createObjectURL(blob) {
+      const url = "blob:mock-" + (nextBlobId++);
+      blobs.set(url, blob);
+      return url;
+    },
+    revokeObjectURL(url) { blobs.delete(url); }
+  };
   const sandbox = {
-    window: { location: { search: "" } },
+    window: { location: { search: "" }, Blob, URL: mockURL },
     document: {
       lastModified: "2026-12-10T12:00:00Z",
       getElementById: (id) => elements.get(id),
       createElement: (tag) => new Element(tag),
       querySelectorAll: () => []
     },
-    URLSearchParams, AbortController, console,
+    Blob, URL: mockURL, URLSearchParams, AbortController, console,
     fetch: fetchImpl,
     setTimeout(callback, delay) { const id = nextTimer++; timers.set(id, { callback, delay }); return id; },
     clearTimeout(id) { timers.delete(id); }
   };
   vm.runInNewContext(simulation, sandbox, { filename: "checkers-simulation.html" });
-  return { get: (id) => elements.get(id), timers };
+  return { get: (id) => elements.get(id), timers, downloads };
 }
 
 function notations(game) {
@@ -1218,3 +1235,82 @@ test("timeline scrubbing, Play from here branching, board flip, and side swap wo
   assert.equal(get("move-counter").textContent, "0");
   assert.notEqual(get("seed").value, finishedSeed, "New game in engine-vs-engine rolls a fresh seed distinct from Watch again");
 });
+
+test("LLM parameters export and import cleanly via local JSON files without auto-sending billable requests", async () => {
+  let networkCalls = 0;
+  const pageA = loadPage("human-black", async () => {
+    networkCalls += 1;
+    throw new Error("unexpected network call during export/import");
+  });
+  pageA.get("red-controller").value = "llm";
+  pageA.get("red-controller").emit("change");
+  pageA.get("red-provider").value = "anthropic";
+  pageA.get("red-provider").emit("change");
+  pageA.get("red-model").value = "claude-sonnet-4-6";
+  pageA.get("red-apiKey").value = "sk-ant-test-not-real";
+  pageA.get("black-strategy").value = "material";
+
+  pageA.get("export-llm-config").emit("click");
+  assert.equal(pageA.downloads.length, 1);
+  assert.equal(pageA.downloads[0].filename, "checkers-llm-config.json");
+  const fullWithKeysText = await pageA.downloads[0].blob.text();
+  const fullWithKeys = JSON.parse(fullWithKeysText);
+  assert.equal(fullWithKeys.schema, api.LLM_CONFIG_SCHEMA);
+  assert.equal(fullWithKeys.playMode, "human-black");
+  assert.equal(fullWithKeys.players.red.controller, "llm");
+  assert.equal(fullWithKeys.players.red.provider, "anthropic");
+  assert.equal(fullWithKeys.players.red.model, "claude-sonnet-4-6");
+  assert.equal(fullWithKeys.players.red.apiKey, "sk-ant-test-not-real");
+
+  pageA.get("llm-include-keys").checked = false;
+  pageA.get("red-export-llm").emit("click");
+  assert.equal(pageA.downloads.length, 2);
+  assert.equal(pageA.downloads[1].filename, "checkers-llm-red-anthropic.json");
+  const redWithoutKeysText = await pageA.downloads[1].blob.text();
+  const redWithoutKeys = JSON.parse(redWithoutKeysText);
+  assert.equal(redWithoutKeys.schema, api.LLM_SIDE_SCHEMA);
+  assert.equal("apiKey" in redWithoutKeys, false, "unchecked key toggle omits API keys from exported file");
+
+  const pageB = loadPage("computer", async () => {
+    networkCalls += 1;
+    throw new Error("importing JSON must not trigger API requests");
+  });
+  pageB.get("llm-config-file").files = [{ name: "saved-llm.json", text: async () => fullWithKeysText }];
+  pageB.get("llm-config-file").emit("change");
+  await new Promise(setImmediate);
+
+  assert.equal(networkCalls, 0, "importing LLM JSON never fires unsolicited network requests");
+  assert.equal(pageB.get("play-mode").value, "human-black");
+  assert.equal(pageB.get("red-controller").value, "llm");
+  assert.equal(pageB.get("red-provider").value, "anthropic");
+  assert.equal(pageB.get("red-model").value, "claude-sonnet-4-6");
+  assert.equal(pageB.get("red-apiKey").value, "sk-ant-test-not-real");
+  assert.equal(pageB.get("black-strategy").value, "material");
+  assert.equal(pageB.get("llm-config-status").dataset.state, "verified");
+  assert.equal(pageB.get("llm-config-status").textContent.includes("sk-ant-test-not-real"), false);
+
+  pageB.get("red-model").value = "claude-opus-5-5";
+  pageB.get("red-llm-file").files = [{ name: "red-no-key.json", text: async () => redWithoutKeysText }];
+  pageB.get("red-llm-file").emit("change");
+  await new Promise(setImmediate);
+  assert.equal(pageB.get("red-model").value, "claude-sonnet-4-6");
+  assert.equal(pageB.get("red-apiKey").value, "sk-ant-test-not-real", "importing a key-free profile preserves an existing typed key");
+
+  pageB.get("llm-config-file").files = [{ name: "bad.json", text: async () => "sk-secret-accidental-paste" }];
+  pageB.get("llm-config-file").emit("change");
+  await new Promise(setImmediate);
+  assert.equal(pageB.get("llm-config-status").dataset.state, "failed");
+  assert.equal(pageB.get("llm-config-status").textContent.includes("sk-secret-accidental-paste"), false);
+  assert.equal(pageB.get("red-provider").value, "anthropic", "failed import leaves prior settings intact");
+
+  for (const bad of [
+    "[]",
+    '{"provider":"unknown-provider"}',
+    '{"provider":"custom","endpoint":"ftp://127.0.0.1"}',
+    '{"playMode":"invalid","players":{"black":{"provider":"openai"}}}',
+    '{"hello":"world"}'
+  ]) {
+    assert.throws(() => api.parseLLMConfigJSON(bad));
+  }
+});
+
