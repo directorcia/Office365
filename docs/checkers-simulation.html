@@ -278,6 +278,12 @@
       stroke: var(--cp-success);
       stroke-dasharray: none;
     }
+    .overlay-origin {
+      fill: var(--cp-surface);
+      stroke: var(--cp-accent);
+      stroke-width: 0.75;
+    }
+    .overlay-origin.hint { stroke: var(--cp-success); }
     .overlay-hop {
       fill: var(--cp-surface);
       stroke: var(--cp-accent);
@@ -289,8 +295,13 @@
       text-anchor: middle;
       dominant-baseline: central;
     }
-    .overlay-end { fill: var(--cp-accent); }
-    .overlay-end.hint { fill: var(--cp-success); }
+    .overlay-arrow {
+      fill: var(--cp-accent);
+      stroke: var(--cp-surface);
+      stroke-width: 0.55;
+      stroke-linejoin: round;
+    }
+    .overlay-arrow.hint { fill: var(--cp-success); }
     .files {
       grid-column: 2;
       grid-row: 2;
@@ -3155,17 +3166,70 @@
         return { x: gridCol * 10 + 5, y: gridRow * 10 + 5 };
       }
 
+      function buildArrowPoints(fromPt, toPt, scale = 1, pullBack = 0.4) {
+        const dx = toPt.x - fromPt.x;
+        const dy = toPt.y - fromPt.y;
+        const len = Math.hypot(dx, dy) || 1;
+        const ux = dx / len;
+        const uy = dy / len;
+        const px = -uy;
+        const py = ux;
+        const tipX = toPt.x - ux * pullBack;
+        const tipY = toPt.y - uy * pullBack;
+        const arrowLen = 3.5 * scale;
+        const halfWidth = 2.15 * scale;
+        const notchDepth = 2.65 * scale;
+        const baseX = tipX - ux * arrowLen;
+        const baseY = tipY - uy * arrowLen;
+        const notchX = tipX - ux * notchDepth;
+        const notchY = tipY - uy * notchDepth;
+        const leftX = baseX + px * halfWidth;
+        const leftY = baseY + py * halfWidth;
+        const rightX = baseX - px * halfWidth;
+        const rightY = baseY - py * halfWidth;
+        return {
+          shaftEnd: { x: notchX, y: notchY },
+          points: [
+            tipX.toFixed(2) + "," + tipY.toFixed(2),
+            leftX.toFixed(2) + "," + leftY.toFixed(2),
+            notchX.toFixed(2) + "," + notchY.toFixed(2),
+            rightX.toFixed(2) + "," + rightY.toFixed(2)
+          ].join(" ")
+        };
+      }
+
       function renderBoardOverlay(shownGame, reviewing) {
         if (!els.overlay) return;
         els.overlay.replaceChildren();
         const drawPath = (path, kind) => {
           if (!path || path.length < 2) return;
           const pts = path.map(squareOverlayPoint);
+          const arrowClass = kind === "hint" ? "overlay-arrow hint" : "overlay-arrow";
+          const finalHead = buildArrowPoints(pts[pts.length - 2], pts[pts.length - 1], 1, 0.35);
+          const linePts = pts.slice(0, -1).concat([finalHead.shaftEnd]);
           const line = svgEl("polyline");
           line.setAttribute("class", kind === "hint" ? "overlay-path hint" : "overlay-path");
-          line.setAttribute("points", pts.map((p) => p.x + "," + p.y).join(" "));
+          line.setAttribute("points", linePts.map((p) => p.x.toFixed(2) + "," + p.y.toFixed(2)).join(" "));
           els.overlay.appendChild(line);
+
+          const origin = svgEl("circle");
+          origin.setAttribute("class", kind === "hint" ? "overlay-origin hint" : "overlay-origin");
+          origin.setAttribute("cx", pts[0].x.toFixed(2));
+          origin.setAttribute("cy", pts[0].y.toFixed(2));
+          origin.setAttribute("r", "1.35");
+          els.overlay.appendChild(origin);
+
           if (pts.length > 2) {
+            for (let i = 0; i < pts.length - 2; i++) {
+              const midPt = {
+                x: (pts[i].x + pts[i + 1].x) / 2,
+                y: (pts[i].y + pts[i + 1].y) / 2
+              };
+              const midArrow = svgEl("polygon");
+              midArrow.setAttribute("class", arrowClass);
+              midArrow.setAttribute("points", buildArrowPoints(pts[i], midPt, 0.72, 0).points);
+              els.overlay.appendChild(midArrow);
+            }
             for (let i = 1; i < pts.length - 1; i++) {
               const hop = svgEl("circle");
               hop.setAttribute("class", "overlay-hop");
@@ -3181,12 +3245,11 @@
               els.overlay.appendChild(num);
             }
           }
-          const end = svgEl("circle");
-          end.setAttribute("class", kind === "hint" ? "overlay-end hint" : "overlay-end");
-          end.setAttribute("cx", String(pts[pts.length - 1].x));
-          end.setAttribute("cy", String(pts[pts.length - 1].y));
-          end.setAttribute("r", "1.7");
-          els.overlay.appendChild(end);
+
+          const arrow = svgEl("polygon");
+          arrow.setAttribute("class", arrowClass);
+          arrow.setAttribute("points", finalHead.points);
+          els.overlay.appendChild(arrow);
         };
         if (shownGame && shownGame.lastMove && (!pending || reviewing)) {
           drawPath(shownGame.lastMove.path, "last");

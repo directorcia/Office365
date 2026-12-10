@@ -1116,6 +1116,7 @@ test("LLM prompt stays compact with explicit piece coordinates and custom endpoi
 test("timeline scrubbing, Play from here branching, board flip, and side swap work cleanly", () => {
   const { get } = loadPage("computer", async () => { throw new Error("unexpected network"); });
   get("step").emit("click");
+  assert.equal(get("board-overlay").children.some((el) => el.tag === "polygon"), true, "move overlay includes a directional arrowhead");
   get("step").emit("click");
   get("step").emit("click");
   assert.equal(get("move-counter").textContent, "3");
