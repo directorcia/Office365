@@ -287,7 +287,6 @@
     .square.last-to { box-shadow: inset 0 0 0 4px var(--cp-accent); }
     .square.jumped { box-shadow: inset 0 0 0 3px var(--cp-warning); }
     .square.hint-from, .square.hint-to { box-shadow: inset 0 0 0 4px var(--cp-success); }
-    .thinking { margin: 8px 0 0; color: var(--cp-accent); font-weight: 700; min-height: 1.2em; }
     .legend-dot.hint { background: var(--cp-success); }
     .legend-dot.last { background: var(--cp-accent); }
     .square.selected { box-shadow: inset 0 0 0 4px var(--cp-link); }
@@ -590,7 +589,6 @@
         <div class="elapsed-number" id="move-counter">0</div>
         <p class="small" id="turn-label">Black to move</p>
         <p class="small" id="move-hint">Select a piece, then a highlighted square.</p>
-        <p id="thinking" class="thinking" hidden>Thinking…</p>
         <div class="verdict-card" id="verdict" data-state="playing">
           <p class="verdict-kicker" id="verdict-kicker">Result</p>
           <h2 class="verdict-title" id="verdict-title">In progress</h2>
@@ -1906,7 +1904,6 @@
         undo: document.getElementById("undo"),
         newGame: document.getElementById("new-game"),
         hintButton: document.getElementById("hint"),
-        thinking: document.getElementById("thinking"),
         replay: document.getElementById("replay"),
         newSeed: document.getElementById("new-seed"),
         hint: document.getElementById("move-hint"),
@@ -1932,7 +1929,6 @@
       let busy = false;
       let searchToken = 0;
       let hinted = null;
-      let thinkNote = "Thinking…";
 
       function piecePhrase(counts) {
         if (!counts.kings) return String(counts.total);
@@ -2123,17 +2119,13 @@
         els.verdictKicker.textContent = ended ? "Final result" : "Result";
         syncStrategyLocks();
 
-        if (els.thinking) {
-          els.thinking.hidden = !busy;
-          els.thinking.textContent = thinkNote;
-        }
         if (!ended && humans) {
           const actor = sideName(game.turn);
           const yours = isHumanTurn(mode, game.turn);
           els.turnLabel.textContent = busy && !yours ? actor + " to move · computer" : yours ? "Your turn · " + actor : actor + " to move · computer";
           els.status.dataset.state = busy ? "running" : yours ? "paused" : "running";
-          els.statusText.textContent = busy ? thinkNote : yours ? actor + " · " + hint : actor + " to move · computer";
-          if (els.hint) els.hint.textContent = busy ? thinkNote : yours ? hint : "The computer is using depth " + match.cfg.depth + ".";
+          els.statusText.textContent = busy ? "Computer is choosing" : yours ? actor + " · " + hint : actor + " to move · computer";
+          if (els.hint) els.hint.textContent = busy ? "Computer is choosing a move." : yours ? hint : "The computer is using depth " + match.cfg.depth + ".";
         } else if (!ended) {
           els.turnLabel.textContent = sideName(game.turn) + " to move";
           els.status.dataset.state = playing ? "running" : "paused";
@@ -2252,12 +2244,7 @@
         let depth = 1;
         let best = null;
         busy = true;
-        thinkNote = "Thinking…";
-        if (els.thinking) {
-          els.thinking.hidden = false;
-          els.thinking.textContent = thinkNote;
-        }
-        if (els.statusText) els.statusText.textContent = thinkNote;
+        if (els.statusText) els.statusText.textContent = "Computer is choosing";
         function finish() {
           if (token !== searchToken) return;
           busy = false;
@@ -2276,8 +2263,6 @@
           if (!ctx.aborted && found && found.move) {
             best = found;
             best.depth = depth;
-            thinkNote = "Thinking… depth " + depth;
-            if (els.thinking) els.thinking.textContent = thinkNote;
           }
           const mate = best && (best.score > 90000 || best.score < -90000);
           if (ctx.aborted || depth >= settings.depth || mate) {
@@ -2318,7 +2303,6 @@
           if (!playing || !match || match.game.result) return;
           const side = match.game.turn;
           const strategy = side === "black" ? match.cfg.blackStrategy : match.cfg.redStrategy;
-          thinkNote = "Thinking…";
           render();
           searchChunked(match.game, strategy, (move) => {
             if (!playing || !match || match.game.result || match.game.turn !== side) return;
@@ -2345,7 +2329,6 @@
           if (!match || match.game.result || isHumanTurn(currentMode(), match.game.turn)) return;
           const side = match.game.turn;
           const strategy = side === "black" ? match.cfg.blackStrategy : match.cfg.redStrategy;
-          thinkNote = "Thinking…";
           render();
           searchChunked(match.game, strategy, (move) => {
             if (!match || match.game.result || match.game.turn !== side) return;
@@ -2505,7 +2488,6 @@
       els.hintButton.addEventListener("click", () => {
         if (!ourTurn()) return;
         const side = match.game.turn;
-        thinkNote = "Thinking…";
         render();
         searchChunked(match.game, "positional", (move) => {
           if (!match || match.game.turn !== side || match.game.result) return;
