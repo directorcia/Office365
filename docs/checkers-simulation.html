@@ -563,9 +563,9 @@
         </div>
         <p id="board-help" class="sr-only">On your turn, tab to a piece and press Enter, or click it, then choose a highlighted square. When a capture exists, only a capturing piece can move. A multi-jump stays with the same piece until the chain ends. Reaching the king row ends the turn.</p>
         <div class="board-layout">
-          <div class="ranks" aria-hidden="true"><span>8</span><span>7</span><span>6</span><span>5</span><span>4</span><span>3</span><span>2</span><span>1</span></div>
-          <div id="board" class="board" role="grid" aria-describedby="board-help" aria-label="Checkers board, rank 8 at the top"></div>
-          <div class="files" aria-hidden="true"><span>a</span><span>b</span><span>c</span><span>d</span><span>e</span><span>f</span><span>g</span><span>h</span></div>
+          <div class="ranks" aria-hidden="true"><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span><span>7</span><span>8</span></div>
+          <div id="board" class="board" role="grid" aria-describedby="board-help" aria-label="Checkers board, rank 1 at the top"></div>
+          <div class="files" aria-hidden="true"><span>h</span><span>g</span><span>f</span><span>e</span><span>d</span><span>c</span><span>b</span><span>a</span></div>
         </div>
         <div class="field-footer">
           <div class="legend">
@@ -878,10 +878,10 @@
 
       function formatBoard(board) {
         const lines = [];
-        for (let r = 0; r < 8; r++) {
-          lines.push(`${8 - r}  ${board[r].map((cell) => cell || ".").join(" ")}`);
+        for (let r = 7; r >= 0; r--) {
+          lines.push(`${8 - r}  ${board[r].slice().reverse().map((cell) => cell || ".").join(" ")}`);
         }
-        lines.push("   a b c d e f g h");
+        lines.push("   h g f e d c b a");
         return lines.join("\n");
       }
 
@@ -2052,8 +2052,8 @@
           const at = pending.moves[0].path[pending.step];
           last.add(at.r + "," + at.c);
         }
-        for (let r = 0; r < 8; r++) {
-          for (let c = 0; c < 8; c++) {
+        for (let r = 7; r >= 0; r--) {
+          for (let c = 7; c >= 0; c--) {
             const key = r + "," + c;
             const dark = (r + c) % 2 === 1;
             const classes = ["square", dark ? "dark" : "light"];
