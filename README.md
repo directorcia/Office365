@@ -19,7 +19,7 @@ Use these interactive simulators to explore Microsoft 365 security scenarios and
 | [Grow Bugs](https://directorcia.github.io/Office365/grow-bugs.html) | Explores bug survival in seeded, configurable habitats with optional evolution and renewable food. |
 | [Skyscraper Elevators](https://directorcia.github.io/Office365/skyscraper-elevators.html) | Simulates configurable towers, random passenger arrivals, meeting-exit crowds, and lift outages; compares six dispatch algorithms by throughput, wait times, and passenger frustration. |
 | [MSP Help Desk](https://directorcia.github.io/Office365/msp-helpdesk-simulation.html) | Simulates MSP ticket queues, skill tiers, WIP limits, context switching, incident surges, and technician outages; compares seven dispatch strategies by SLA compliance, response/resolution times, and client frustration. |
-| [Checkers](https://directorcia.github.io/Office365/checkers-simulation.html) | Play Red, Black, or both sides against a Beginner-to-Expert engine, inspect moves on an advantage curve, run multi-game benchmarks, or pit per-side LLMs (OpenAI, Anthropic, Gemini, DeepSeek, Groq, xAI, OpenRouter, or custom local endpoints) with API verification and visible prompt/reply tracking. |
+| [Checkers](https://directorcia.github.io/Office365/checkers-simulation.html) | Play Red, Black, or both sides against a Beginner-to-Expert engine, inspect moves on an advantage curve, run multi-game benchmarks, or pit per-side LLMs (OpenAI, Anthropic, Gemini, DeepSeek, Groq, Grok (xAI), OpenRouter, or custom local endpoints) with API verification and visible prompt/reply tracking. |
 
 ## Games
 

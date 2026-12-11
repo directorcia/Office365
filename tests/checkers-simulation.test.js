@@ -250,6 +250,23 @@ test("all LLM adapters send the exact prompt with separate credentials and valid
   assert.equal(game.ply, 0, "requests cannot mutate the game before the caller accepts the move");
 });
 
+test("Grok (xAI) and Groq use distinct verified provider defaults", () => {
+  assert.equal(api.LLM_PROVIDERS.xai.label, "Grok (xAI)");
+  assert.equal(api.LLM_PROVIDERS.xai.model, "grok-4.5");
+  assert.equal(api.LLM_PROVIDERS.xai.url, "https://api.x.ai/v1/chat/completions");
+  assert.equal(api.LLM_PROVIDERS.groq.model, "llama-3.3-70b-versatile");
+  assert.equal(api.LLM_PROVIDERS.groq.url, "https://api.groq.com/openai/v1/chat/completions");
+
+  const request = api.buildLLMRequest(
+    { provider: "xai", model: api.LLM_PROVIDERS.xai.model, apiKey: "xai-test-key" },
+    "test prompt",
+    api.createGame()
+  );
+  assert.equal(request.url, "https://api.x.ai/v1/chat/completions");
+  assert.equal(request.headers.Authorization, "Bearer xai-test-key");
+  assert.equal(request.body.model, "grok-4.5");
+});
+
 test("LLM failures surface without making a move or leaking credentials", async () => {
   const game = api.createGame();
   const config = { provider: "openai", model: "test-model", apiKey: "test-key-not-real" };
