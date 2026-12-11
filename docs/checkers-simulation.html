@@ -674,6 +674,7 @@
     }
     .settings-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
     .control { display: flex; flex-direction: column; gap: 6px; color: var(--cp-text-muted); font-size: 12px; font-weight: 700; }
+    .control[hidden] { display: none; }
     .control input, .control select {
       min-width: 0;
       width: 100%;
@@ -1269,6 +1270,9 @@
         const customUrl = config.provider === "custom" && typeof config.endpoint === "string" ? config.endpoint.trim() : "";
         if (!provider || !config.model.trim() || (keyRequired && !apiKey)) {
           throw new Error("Choose a provider and supply a model and API key.");
+        }
+        if (config.provider === "groq" && /^grok-/i.test(config.model.trim())) {
+          throw new Error("Groq and Grok (xAI) are different providers. Select Grok (xAI) for this model and use an xAI API key. No request was sent.");
         }
         const headers = { "Content-Type": "application/json" };
         let url = customUrl || provider.url;

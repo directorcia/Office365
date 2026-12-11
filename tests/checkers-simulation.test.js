@@ -267,6 +267,22 @@ test("Grok (xAI) and Groq use distinct verified provider defaults", () => {
   assert.equal(request.body.model, "grok-4.5");
 });
 
+test("verification prevents sending a Grok model and key to Groq", async () => {
+  let calls = 0;
+  const { get } = loadPage("human-black", async () => { calls++; });
+  get("red-controller").value = "llm";
+  get("red-controller").emit("change");
+  get("red-provider").value = "groq";
+  get("red-provider").emit("change");
+  get("red-model").value = "grok-4.5";
+  get("red-apiKey").value = "xai-test-key";
+  get("red-verify-api").emit("click");
+  await new Promise(setImmediate);
+  assert.equal(calls, 0);
+  assert.equal(get("red-api-status").dataset.state, "failed");
+  assert.match(get("red-api-status").textContent, /Select Grok \(xAI\).*No request was sent/);
+});
+
 test("LLM failures surface without making a move or leaking credentials", async () => {
   const game = api.createGame();
   const config = { provider: "openai", model: "test-model", apiKey: "test-key-not-real" };
