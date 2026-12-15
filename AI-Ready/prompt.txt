@@ -206,7 +206,7 @@ Report, with the collected numbers or "unknown":
 - Activated admin role counts
 - PIM eligible assignments, permanent privileged assignments, and active schedules
 
-If a PIM schedule field is not collected, say the read list used by a customer app does not include RoleEligibilitySchedule.Read.Directory or RoleAssignmentSchedule.Read.Directory, and Directory.Read.All does not cover those two calls. Do not invent a PIM deployment state.
+If a PIM schedule field is not collected, check MissingGraphPermissions for RoleManagement.Read.Directory. When that permission is granted, say the call failed for another reason, usually that the tenant does not have Entra ID P2. Do not invent a PIM deployment state.
 
 4. Data protection
 
@@ -243,7 +243,7 @@ OneDrive site URLs contain user names. If a Url value starts with sharepoint-url
 
 UnlabeledContentSignal is a placeholder. Oversharing link counters (SampledAnyoneLinkCount and related fields) are unknown unless their status is reported. Unknown counters are not evidence of low oversharing. The word "sampled" in those field names is not the -IncludeSampling switch.
 
-If tenant sharing came only from GET /admin/sharepoint/settings, say per-site rows were not collected and that call needs SharePointTenantSettings.Read.All, which a customer app using the standard read list does not request.
+If tenant sharing came only from GET /admin/sharepoint/settings, say per-site rows were not collected. That call is in the customer app read list as SharePointTenantSettings.Read.All. A 403 means that permission was not consented. The call does not return site URLs.
 
 6. Teams
 
@@ -324,10 +324,9 @@ List:
 
 Call out these known limits when the related field is not collected, instead of implying the script forgot to ask:
 
-- SharePoint tenant settings fallback needs SharePointTenantSettings.Read.All
-- PIM eligibility schedules need RoleEligibilitySchedule.Read.Directory
-- PIM assignment schedules need RoleAssignmentSchedule.Read.Directory
-- Exchange, Purview, Teams meeting policy, and the SharePoint site list are not Graph calls. A missing session is a connector gap, not a missing Graph scope from the ten-permission list.
+- The customer app read list includes SharePointTenantSettings.Read.All and RoleManagement.Read.Directory. A not collected SharePoint settings fallback or PIM schedule, when those two are in Granted scopes, is not a permission the script omitted.
+- PIM schedules can still be not collected when the tenant has no Entra ID P2.
+- Exchange, Purview, Teams meeting policy, and the SharePoint site list are not Graph calls. A missing session is a connector gap, not a missing Graph scope from the twelve-permission list.
 
 14. Personal data handling
 

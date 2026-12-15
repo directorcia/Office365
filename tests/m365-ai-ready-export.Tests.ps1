@@ -1426,7 +1426,7 @@ Assert-True ($labelAdvanced.LabelPoliciesPublished -ne 0) 'A missing label count
     Context 'Collector selection, anonymizing, and parameter binding' {
         It 'keeps the custom-app scope list to the read permissions' {
             $required = @(Get-RequiredGraphScopes)
-            Assert-Equal @($required).Count 10 'The customer read list has 10 permissions.'
+            Assert-Equal @($required).Count 12 'The customer read list has 12 permissions.'
             foreach ($scope in @(
                 'AuditLog.Read.All'
                 'DeviceManagementManagedDevices.Read.All'
@@ -1437,14 +1437,18 @@ Assert-True ($labelAdvanced.LabelPoliciesPublished -ne 0) 'A missing label count
                 'Organization.Read.All'
                 'Policy.Read.All'
                 'Reports.Read.All'
+                'RoleManagement.Read.Directory'
                 'SecurityEvents.Read.All'
+                'SharePointTenantSettings.Read.All'
             )) {
                 Assert-True ($required -contains $scope) "$scope stays in the read list."
             }
-            Assert-True (-not (@($required) -match 'ReadWrite|FullControl|SharePointTenantSettings|RoleEligibilitySchedule|RoleAssignmentSchedule')) 'The read list is not widened for the known gaps.'
+            Assert-True (-not (@($required) -match 'ReadWrite|FullControl|RoleEligibilitySchedule|RoleAssignmentSchedule')) 'The read list does not add write permissions or the narrower PIM schedule roles.'
 
             $requested = @(Get-CustomAppDelegatedScope)
-            Assert-Equal @($requested).Count 10 'Delegated custom-app sign-in requests those 10 scopes.'
+            Assert-Equal @($requested).Count 12 'Delegated custom-app sign-in requests those 12 scopes.'
+            Assert-True ($requested -contains 'https://graph.microsoft.com/SharePointTenantSettings.Read.All') 'The SharePoint settings fallback permission is requested.'
+            Assert-True ($requested -contains 'https://graph.microsoft.com/RoleManagement.Read.Directory') 'The PIM schedule permission is requested.'
             Assert-True ($requested -contains 'https://graph.microsoft.com/Directory.Read.All') 'Delegated scopes use the Graph resource prefix.'
             Assert-True (-not ($requested -contains 'https://graph.microsoft.com/.default')) 'A custom app does not request .default during delegated sign-in.'
         }
