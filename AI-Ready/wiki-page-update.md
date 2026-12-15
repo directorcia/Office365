@@ -30,6 +30,30 @@ Read-only guarantee:
 
 The score is a discussion aid. `OverallReadiness` is `strong` (75 or above), `moderate` (50 to 74), `foundational` (below 50), or `unknown`. `TopRisks` and `QuickWins` are observations to discuss with the customer. They are not a judgement of earlier recommendations.
 
+### Comparing scores
+
+`OverallScore` in `ReadinessEvidence` is the readiness score. The console prints it as "Overall AI readiness score", and `OverallReadiness` is based on that number.
+
+A `-CoreOnly` score is not comparable to a full run. `-CoreOnly` skips the eight advanced collectors. Each skipped section is stored with `Status` `skipped` and without the fields the score reads, so those inputs are `not collected`. The same omission applies to any collector left out by `-IncludeCollector` or `-ExcludeCollector`.
+
+A `not collected` value is omitted. It adds neither points nor weight, so `OverallScore` does not treat it as a failed check. Each domain score is the points earned on the checks that returned a value, divided by the weight of those checks. A domain with no measured check is dropped from the average. `OverallScore` is the average of the domains that remain. With fewer checks in that average, the number is a different measurement.
+
+These advanced inputs are part of `OverallScore`. `-CoreOnly` omits them:
+
+- Phishing-resistant MFA coverage from `IdentityAccessAdvanced`. Core `Identity` can already hold that coverage. The score reads the advanced section.
+- Enforced DLP count and enabled retention count from `DataProtectionAdvanced`. Core `DataGovernance` holds the policy lists. The score reads the advanced counts.
+- Anyone-link site count from `SharePointExposureAdvanced`. When that collector is skipped and `SharePointOneDrive.ExternalSharingLevel` is `ExternalUserAndGuestSharing`, the anyone-links check stays in the content score and is scored as present, which earns zero points on that weight. Completeness then counts half of that weight. For any other sharing level, a skipped `SharePointExposureAdvanced` leaves the anyone-links check out.
+- Adoption trend from `AdoptionAdvanced`, included only when `TrendSignal` is `reported`.
+- Device compliance percent from `EndpointAppAdvanced`. That input is the whole endpoint domain, so skipping the collector removes the domain from the average.
+
+`TeamsAdvanced`, `SearchSemanticAdvanced`, and `AppGovernanceAdvanced` are not inputs to `OverallScore`. App governance remains a risk note.
+
+`ConfidenceAdjustedScore` is `OverallScore` multiplied by `DataCompleteness.CompletenessPercent`. Omitted checks lower that adjusted figure because less of the model weight was measured. The printed readiness score is `OverallScore`.
+
+On one tenant, a full run scored 42 and a `-CoreOnly` run scored 30.36. Compare scores only between runs that use the same collector set: full with full, `-CoreOnly` with `-CoreOnly`, or the same `-IncludeCollector` and `-ExcludeCollector` choices. Use a full run for the baseline and for any score you show a customer.
+
+`-Anonymize` and `-SiteCountsOnly` rewrite the JSON after scoring. They do not change the score.
+
 ## 2. Inputs and runtime parameters
 
 ### 2.1 Sign-in
@@ -54,11 +78,11 @@ The score is a discussion aid. `OverallReadiness` is `strong` (75 or above), `mo
 - `-IncludeDiagnostics` (switch): Keeps `CollectorTimings` in the JSON.
 - `-IncludeDetailedData` (switch): Includes full Secure Score control profiles and a longer score history (10 instead of 5).
 - `-FailOnCollectorError` (switch): Exit code 3 when the run finished but at least one collector failed. Without it, that run still exits 0.
-- `-CoreOnly` (switch): Runs the 12 core collectors and skips the 8 advanced collectors.
+- `-CoreOnly` (switch): Runs the 12 core collectors and skips the 8 advanced collectors. The `OverallScore` from that run is not comparable to a full run. See [Comparing scores](#comparing-scores).
 - `-IncludeCollector` (string array): Runs only the named collectors. Validated against the real section names.
 - `-ExcludeCollector` (string array): Skips the named collectors. Validated against the same names. `-ExcludeCollector` and `-CoreOnly` win over `-IncludeCollector`.
-- `-Anonymize` (switch): In the written JSON, hashes `Metadata.ExecutingAdmin` and SharePoint or OneDrive site URLs. Also hashes email addresses and those URLs inside other strings, such as errors.
-- `-SiteCountsOnly` (switch): Omits per-site rows from the written JSON and keeps aggregate counts.
+- `-Anonymize` (switch): In the written JSON, hashes `Metadata.ExecutingAdmin` and SharePoint or OneDrive site URLs. Also hashes email addresses and those URLs inside other strings, such as errors. Does not change the score.
+- `-SiteCountsOnly` (switch): Omits per-site rows from the written JSON and keeps aggregate counts. Does not change the score.
 - `-WhatIf`: Shows the output path and does not write the file. Collection still runs.
 - `-Confirm`: Prompts before the file is written.
 
@@ -87,6 +111,20 @@ Core: `Metadata`, `Licensing`, `Identity`, `ConditionalAccess`, `DataGovernance`
 Advanced: `IdentityAccessAdvanced`, `DataProtectionAdvanced`, `SharePointExposureAdvanced`, `TeamsAdvanced`, `SearchSemanticAdvanced`, `EndpointAppAdvanced`, `AdoptionAdvanced`, `AppGovernanceAdvanced`.
 
 Skipped collectors are written into the JSON with `Status` `skipped` and a reason, and repeated on `Metadata.SkippedCollectors` and `Metadata.CollectorSelection`. Summary sections still run.
+
+A `-CoreOnly` score is not comparable to a full run. The eight advanced collectors are skipped, so the fields they would have supplied are `not collected`. A `not collected` value is omitted from `OverallScore`: it adds neither points nor weight, and it is not treated as a failed check. Each domain score uses only the checks that returned a value. A domain with no measured check is dropped from the average. The score is calculated over less data, so the number is a different measurement. The same rule applies to `-IncludeCollector` and `-ExcludeCollector`.
+
+`OverallScore` reads these advanced inputs, and `-CoreOnly` omits them:
+
+- Phishing-resistant MFA coverage from `IdentityAccessAdvanced`. Core `Identity` can already hold that coverage. The score reads the advanced section.
+- Enforced DLP count and enabled retention count from `DataProtectionAdvanced`. Core `DataGovernance` holds the policy lists. The score reads the advanced counts.
+- Anyone-link site count from `SharePointExposureAdvanced`. When that collector is skipped and `SharePointOneDrive.ExternalSharingLevel` is `ExternalUserAndGuestSharing`, the anyone-links check stays in the content score and is scored as present, which earns zero points on that weight. Completeness then counts half of that weight. For any other sharing level, a skipped `SharePointExposureAdvanced` leaves the anyone-links check out.
+- Adoption trend from `AdoptionAdvanced`, included only when `TrendSignal` is `reported`.
+- Device compliance percent from `EndpointAppAdvanced`. That input is the whole endpoint domain, so skipping the collector removes the domain from the average.
+
+`TeamsAdvanced`, `SearchSemanticAdvanced`, and `AppGovernanceAdvanced` are not inputs to `OverallScore`. App governance remains a risk note. `ConfidenceAdjustedScore` is `OverallScore` multiplied by `DataCompleteness.CompletenessPercent`, so omitted checks lower that adjusted figure. The printed readiness score is `OverallScore`.
+
+On one tenant, a full run scored 42 and a `-CoreOnly` run scored 30.36. Compare scores only between runs that use the same collector set: full with full, `-CoreOnly` with `-CoreOnly`, or the same `-IncludeCollector` and `-ExcludeCollector` choices. Use a full run for the baseline and for any score you show a customer. `-Anonymize` and `-SiteCountsOnly` do not change the score. The same explanation is in [Comparing scores](#comparing-scores).
 
 ## 3. Prerequisites
 
@@ -301,6 +339,8 @@ Always run, even with `-CoreOnly`:
 - `Recommendations` with `TopRisks`, `QuickWins`, and `OverallReadiness`.
 - `PrerequisitesAndGaps` walks every `not collected` field and groups the cause (missing permission, missing module, session down, empty endpoint, licensing, or other).
 
+`OverallScore` omits `not collected` inputs. A skipped advanced collector leaves those inputs out of the average, so a `-CoreOnly` score is not comparable to a full run. On one tenant a full run scored 42 and a `-CoreOnly` run scored 30.36. Compare scores only between runs with the same collector set, and use a full run for the baseline or any score you show a customer. `-Anonymize` and `-SiteCountsOnly` do not change the score. See [Comparing scores](#comparing-scores).
+
 `CollectorTimings` is kept only with `-IncludeDiagnostics`. `Errors` records collector failures without stopping the run.
 
 ## 7. Personal data in the file
@@ -317,7 +357,7 @@ Not written: mailbox contents, files, chats, per-user usage-report rows, team di
 
 `-Anonymize` hashes the executing admin (`admin:sha256:` plus 16 hex characters) and site URLs (`sharepoint-url:sha256:` or `onedrive-url:sha256:`). The same value hashes the same way on a later run. Tenant name, tenant ID, and default domain stay. Label names, policy names, and Secure Score text stay.
 
-`-SiteCountsOnly` drops `SharePointOneDrive.Sites` and records how many rows were omitted. Counts already computed stay. `Metadata.Anonymized` and `Metadata.SiteInventoryDetail` (`full` or `counts-only`) record the choice.
+`-SiteCountsOnly` drops `SharePointOneDrive.Sites` and records how many rows were omitted. Counts already computed stay. `Metadata.Anonymized` and `Metadata.SiteInventoryDetail` (`full` or `counts-only`) record the choice. `-Anonymize` and `-SiteCountsOnly` do not change the score. Both run after scoring, on the file that is written.
 
 ## 8. Output
 
@@ -388,7 +428,7 @@ Before:
 - Decide default client versus `-ClientId`. For a security review, use `-ClientId` and the twelve read permissions.
 - For unattended runs, use a certificate and `-Headless`. Confirm the app's application permissions are only the read list, because `.default` returns all of them.
 - Decide whether the JSON may contain site URLs and the operator account. If not, add `-Anonymize` and possibly `-SiteCountsOnly`.
-- `-CoreOnly` is the smaller pass. It still lists sites when PnP is available.
+- `-CoreOnly` is the smaller pass. It still lists sites when PnP is available. Its `OverallScore` is not comparable to a full run. Compare scores only between runs with the same collector set, and use a full run for the baseline or any score you show a customer. See [Comparing scores](#comparing-scores).
 
 During:
 
@@ -400,6 +440,7 @@ After:
 
 - Open the JSON locally. It was not uploaded.
 - Read `Metadata.ScriptVersion`, `Metadata.MissingGraphPermissions`, `Metadata.SkippedCollectors`, and `Errors` before the score.
+- Treat a `-CoreOnly` score as its own series. `not collected` inputs are omitted from `OverallScore`, so that number is not comparable to a full run. On one tenant a full run scored 42 and a `-CoreOnly` run scored 30.36. `-Anonymize` and `-SiteCountsOnly` do not change the score.
 - Treat `not collected` as unknown.
 - Use `Recommendations` as the agenda for the customer conversation, not as a list of mistakes.
 
@@ -432,4 +473,5 @@ Some sessions do not expose scopes on the Graph context. The script also reads `
 - No email, file, or chat content is read. Site URLs and the executing admin are the personal data in the file. `-Anonymize` and `-SiteCountsOnly` cover those.
 - `SharePointTenantSettings.Read.All` and `RoleManagement.Read.Directory` are in the customer app list. With them granted, the SharePoint settings fallback and the PIM schedule counts are in scope. A later `not collected` is a missing consent, a tenant without Entra ID P2, or a non-Graph connector.
 - `foundational` and the recommendation sentences are discussion prompts. They are not a finding that a previous control choice was wrong.
+- A `-CoreOnly` `OverallScore` is not comparable to a full run. Skipped advanced collectors leave their score inputs `not collected`, and those inputs are omitted from the average. On one tenant a full run scored 42 and a `-CoreOnly` run scored 30.36. Compare scores only between runs with the same collector set: full with full, `-CoreOnly` with `-CoreOnly`, or the same `-IncludeCollector` and `-ExcludeCollector` choices. Use a full run for the baseline and for any score you show a customer. `-Anonymize` and `-SiteCountsOnly` do not change the score. See [Comparing scores](#comparing-scores).
 - Version 1.4 added `-ClientId`, collector selection, and anonymizing. Version 1.5 adds the two read permissions above. Version 1.5.1 treats the two PIM schedule read permissions as covering `RoleManagement.Read.Directory`, and leaves a field's `MissingGraphPermissions` empty unless that field is waiting on a Graph consent. Check `Metadata.ScriptVersion`.
