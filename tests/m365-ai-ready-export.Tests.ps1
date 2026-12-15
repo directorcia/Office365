@@ -251,7 +251,7 @@ Describe 'm365-ai-ready-export' {
             Assert-Equal $withLinks.DomainScores.ContentExposure 0 'Anyone-link sites receive the present weight of 0.'
             Assert-Equal $withLinks.RiskSignals.AnyoneLinkSites 115 'Risk signals keep the anyone-link site count.'
             $linkRecommendations = Get-Recommendations
-            Assert-True ((@($linkRecommendations.TopRisks) -join "`n") -match '115 sampled SharePoint/OneDrive sites allow anonymous links') 'Recommendations follow the corrected anyone-link count.'
+            Assert-True ((@($linkRecommendations.TopRisks) -join "`n") -match '115 SharePoint or OneDrive sites in the collected site inventory allow anyone links') 'Recommendations follow the corrected anyone-link count.'
         }
     }
 
@@ -1420,6 +1420,154 @@ Assert-True ($labelAdvanced.LabelPoliciesPublished -ne 0) 'A missing label count
             Assert-Equal $evidence.DomainScores.IdentityAccess 100 '20 percent meets the advanced MFA threshold and earns that weight.'
             Assert-Equal $evidence.DataCompleteness.MeasuredMetricWeight 30 'The existing advanced MFA weight is measured.'
             Assert-Equal $evidence.DataCompleteness.PossibleMetricWeight 500 'PIM does not add a new scoring weight.'
+        }
+    }
+
+    Context 'Collector selection, anonymizing, and parameter binding' {
+        It 'keeps the custom-app scope list to the read permissions' {
+            $required = @(Get-RequiredGraphScopes)
+            Assert-Equal @($required).Count 10 'The customer read list has 10 permissions.'
+            foreach ($scope in @(
+                'AuditLog.Read.All'
+                'DeviceManagementManagedDevices.Read.All'
+                'Directory.Read.All'
+                'ExternalConnection.Read.All'
+                'Group.Read.All'
+                'InformationProtectionPolicy.Read.All'
+                'Organization.Read.All'
+                'Policy.Read.All'
+                'Reports.Read.All'
+                'SecurityEvents.Read.All'
+            )) {
+                Assert-True ($required -contains $scope) "$scope stays in the read list."
+            }
+            Assert-True (-not (@($required) -match 'ReadWrite|FullControl|SharePointTenantSettings|RoleEligibilitySchedule|RoleAssignmentSchedule')) 'The read list is not widened for the known gaps.'
+
+            $requested = @(Get-CustomAppDelegatedScope)
+            Assert-Equal @($requested).Count 10 'Delegated custom-app sign-in requests those 10 scopes.'
+            Assert-True ($requested -contains 'https://graph.microsoft.com/Directory.Read.All') 'Delegated scopes use the Graph resource prefix.'
+            Assert-True (-not ($requested -contains 'https://graph.microsoft.com/.default')) 'A custom app does not request .default during delegated sign-in.'
+        }
+
+        It 'selects core collectors and records skipped advanced collectors' {
+            $plan = Resolve-ExportCollectorPlan -CoreOnly
+            Assert-Equal @($plan.Selected).Count 12 'CoreOnly keeps the 12 core collectors.'
+            Assert-Equal @($plan.Skipped).Count 8 'CoreOnly skips the 8 advanced collectors.'
+            Assert-True (@($plan.Selected) -contains 'SharePointOneDrive') 'SharePointOneDrive stays in the core set.'
+            Assert-True (@($plan.Skipped | ForEach-Object { $_.Name }) -contains 'IdentityAccessAdvanced') 'IdentityAccessAdvanced is skipped by CoreOnly.'
+            Assert-True ((@($plan.Skipped) | Where-Object { $_.Name -eq 'AppGovernanceAdvanced' }).Reason -match '-CoreOnly') 'The skip reason names -CoreOnly.'
+
+            $filtered = Resolve-ExportCollectorPlan -IncludeCollector @('Identity', 'TeamsAdvanced') -ExcludeCollector @('TeamsAdvanced')
+            Assert-Equal @($filtered.Selected).Count 1 'Exclude wins over include.'
+            Assert-Equal $filtered.Selected[0] 'Identity' 'Only the included collector that was not excluded runs.'
+            $teamsSkip = @($filtered.Skipped | Where-Object { $_.Name -eq 'TeamsAdvanced' })
+            Assert-Equal @($teamsSkip).Count 1 'The excluded advanced collector is recorded.'
+            Assert-True ($teamsSkip[0].Reason -match '-ExcludeCollector') 'The skip reason names -ExcludeCollector.'
+
+            $defaultPlan = Resolve-ExportCollectorPlan
+            Assert-Equal @($defaultPlan.Skipped).Count 0 'The default plan skips nothing.'
+            Assert-Equal @($defaultPlan.Selected).Count 20 'The default plan runs all 20 collectors.'
+
+            $script:Report = [ordered]@{
+                Metadata = [ordered]@{ Status = 'skipped'; Reason = 'Skipped because -CoreOnly excludes advanced collectors.' }
+            }
+            $script:ExportCollectorPlan = $plan
+            $script:CoreOnly = $true
+            Set-ReportCollectorSelection
+            Assert-Equal @($script:Report.Metadata.SkippedCollectors).Count 8 'Skipped collectors are recorded on Metadata.'
+            Assert-Equal $script:Report.Metadata.Status 'skipped' 'Recording the skip list keeps the skipped status.'
+            Assert-True ($script:Report.Metadata.CollectorSelection.CoreOnly) 'CollectorSelection records -CoreOnly.'
+        }
+
+        It 'hashes admin and site URLs and can omit per-site rows' {
+            $report = [ordered]@{
+                Metadata = [ordered]@{
+                    ExecutingAdmin = 'alex@contoso.com'
+                    TenantId = '11111111-2222-3333-4444-555555555555'
+                    Anonymized = $true
+                }
+                SharePointOneDrive = [ordered]@{
+                    Status = 'reported'
+                    TotalSiteCount = 2
+                    Sites = @(
+                        [ordered]@{ Url = 'https://contoso.sharepoint.com/sites/finance'; SharingCapability = 'Disabled' }
+                        [ordered]@{ Url = 'https://contoso-my.sharepoint.com/personal/alex_contoso_com/Documents'; SharingCapability = 'ExternalUserAndGuestSharing' }
+                    )
+                }
+                Errors = @(
+                    [ordered]@{ Detail = 'Failed for https://contoso.sharepoint.com/sites/finance and alex@contoso.com' }
+                )
+            }
+
+            $hashed = Protect-ReadinessExport -Report $report -Anonymize
+            Assert-True ($hashed.Metadata.ExecutingAdmin -match '^admin:sha256:[0-9a-f]{16}$') 'ExecutingAdmin is replaced with a stable hash.'
+            Assert-True ($hashed.Metadata.ExecutingAdmin -notmatch 'alex@contoso.com') 'The admin address is not left in ExecutingAdmin.'
+            Assert-Equal $hashed.Metadata.TenantId '11111111-2222-3333-4444-555555555555' 'Tenant ID is not hashed.'
+            Assert-True ($hashed.SharePointOneDrive.Sites[0].Url -match '^sharepoint-url:sha256:') 'SharePoint site URLs are hashed.'
+            Assert-True ($hashed.SharePointOneDrive.Sites[1].Url -match '^onedrive-url:sha256:') 'OneDrive URLs are hashed with an onedrive prefix.'
+            Assert-True ($hashed.Errors[0].Detail -notmatch 'sharepoint.com') 'SharePoint URLs in error text are hashed.'
+            Assert-True ($hashed.Errors[0].Detail -notmatch 'alex@contoso.com') 'Email addresses in error text are hashed.'
+            $again = Protect-ReadinessExport -Report $report -Anonymize
+            Assert-Equal $again.Metadata.ExecutingAdmin $hashed.Metadata.ExecutingAdmin 'The same admin value hashes the same way.'
+            Assert-Equal $report.Metadata.ExecutingAdmin 'alex@contoso.com' 'Anonymizing the export copy leaves the source report unchanged.'
+
+            $countsOnly = Protect-ReadinessExport -Report $report -SiteCountsOnly
+            Assert-Equal @($countsOnly.SharePointOneDrive.Sites).Count 0 'SiteCountsOnly removes per-site rows.'
+            Assert-Equal $countsOnly.SharePointOneDrive.OmittedSiteRowCount 2 'SiteCountsOnly records how many rows were omitted.'
+            Assert-Equal $countsOnly.SharePointOneDrive.TotalSiteCount 2 'Aggregate counts stay in place.'
+            Assert-Equal $countsOnly.SharePointOneDrive.SiteInventoryDetail 'counts-only' 'The section records counts-only mode.'
+        }
+
+        It 'binds the new parameters without starting a sign-in' {
+            $paramText = $ast.ParamBlock.Extent.Text
+            $binder = [scriptblock]::Create(@"
+[CmdletBinding(SupportsShouldProcess, DefaultParameterSetName = 'Standard')]
+$paramText
+[pscustomobject]@{
+    GraphClientId = `$GraphClientId
+    TenantId = `$TenantId
+    CoreOnly = [bool]`$CoreOnly
+    Anonymize = [bool]`$Anonymize
+    SiteCountsOnly = [bool]`$SiteCountsOnly
+    IncludeCollector = @(`$IncludeCollector)
+    ExcludeCollector = @(`$ExcludeCollector)
+    GraphCertificateThumbprint = `$GraphCertificateThumbprint
+    GraphCertificatePath = `$GraphCertificatePath
+}
+"@)
+            $bound = & $binder -ClientId '11111111-2222-3333-4444-555555555555' -TenantId 'contoso.onmicrosoft.com' -CoreOnly -Anonymize -SiteCountsOnly -IncludeCollector Metadata,Identity -ExcludeCollector AppGovernanceAdvanced -GraphCertificateThumbprint '0123456789ABCDEF0123456789ABCDEF01234567' -GraphCertificatePath '.\app.pfx'
+            Assert-Equal $bound.GraphClientId '11111111-2222-3333-4444-555555555555' '-ClientId binds to GraphClientId.'
+            Assert-Equal $bound.TenantId 'contoso.onmicrosoft.com' '-TenantId still binds.'
+            Assert-True $bound.CoreOnly '-CoreOnly binds.'
+            Assert-True $bound.Anonymize '-Anonymize binds.'
+            Assert-True $bound.SiteCountsOnly '-SiteCountsOnly binds.'
+            Assert-Equal @($bound.IncludeCollector).Count 2 '-IncludeCollector accepts real collector names.'
+            Assert-Equal $bound.ExcludeCollector[0] 'AppGovernanceAdvanced' '-ExcludeCollector accepts a real collector name.'
+            Assert-Equal $bound.GraphCertificateThumbprint '0123456789ABCDEF0123456789ABCDEF01234567' 'Certificate thumbprint still binds.'
+            Assert-Equal $bound.GraphCertificatePath '.\app.pfx' 'PFX path still binds.'
+
+            $rejected = $false
+            try {
+                $null = & $binder -IncludeCollector 'NotARealCollector'
+            }
+            catch {
+                $rejected = $true
+                Assert-True ($_.Exception.Message -match 'NotARealCollector|ValidateSet') 'An unknown collector name is rejected by validation.'
+            }
+            Assert-True $rejected 'Parameter binding rejects an unknown collector before the script body runs.'
+
+            $command = Get-Command $scriptPath
+            Assert-True ($command.Parameters.ContainsKey('CoreOnly')) 'CoreOnly is a script parameter.'
+            Assert-True ($command.Parameters['GraphClientId'].Aliases -contains 'ClientId') 'ClientId is an alias of GraphClientId.'
+            Assert-True (@($command.Parameters['IncludeCollector'].Attributes | Where-Object { $_ -is [System.Management.Automation.ValidateSetAttribute] }).Count -gt 0) 'IncludeCollector validates collector names.'
+        }
+
+        It 'does not call tenant-changing Microsoft 365 cmdlets' {
+            $forbidden = @($ast.FindAll({
+                param($node)
+                $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -match '^(Set|New|Remove|Add|Enable|Disable)-(Mg|AzureAD|Msol|EXO|UnifiedGroup|Cs|PnP|SPO)'
+            }, $true))
+            Assert-Equal @($forbidden).Count 0 'The script does not call Set-/New-/Remove-/Add-/Enable-/Disable- cmdlets against Microsoft 365.'
         }
     }
 }

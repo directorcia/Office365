@@ -152,8 +152,191 @@ Status
 Reason
 Collection Quality
 
-Cover:
+Cover every top-level section that is present:
 
 - Metadata
 - Licensing
 - Identity
+- ConditionalAccess
+- DataGovernance
+- SharePointOneDrive
+- Exchange
+- Teams
+- SearchIndex
+- Apps
+- SecureScore
+- AdoptionSignals
+- IdentityAccessAdvanced
+- DataProtectionAdvanced
+- SharePointExposureAdvanced
+- TeamsAdvanced
+- SearchSemanticAdvanced
+- EndpointAppAdvanced
+- AdoptionAdvanced
+- AppGovernanceAdvanced
+- ReadinessFlags
+- ReadinessEvidence
+- Recommendations
+- PrerequisitesAndGaps
+- Errors
+
+For each row:
+
+- Status reported, partial, not collected, or skipped
+- The section Reason
+- Collection quality: complete, partial, not collected, or skipped on purpose
+
+Rules for this table:
+
+- Status skipped means a switch (-CoreOnly, -IncludeCollector, or -ExcludeCollector) did not run that collector. Read Metadata.SkippedCollectors and Metadata.CollectorSelection. Do not describe a skipped section as a permission failure.
+- Status not collected means unknown. Do not describe it as compliant or as a clean result.
+- Status partial means some fields were collected and some were not. Name which ones.
+
+3. Identity and access
+
+Use Identity and IdentityAccessAdvanced.
+
+Report, with the collected numbers or "unknown":
+
+- MFA registration for enabled members (this is the figure the score uses)
+- MFA for members, guests, and admins when those percents are present
+- Phishing-resistant MFA coverage and its denominator
+- Security defaults
+- Conditional Access policy counts and the coverage flags
+- Activated admin role counts
+- PIM eligible assignments, permanent privileged assignments, and active schedules
+
+If a PIM schedule field is not collected, say the read list used by a customer app does not include RoleEligibilitySchedule.Read.Directory or RoleAssignmentSchedule.Read.Directory, and Directory.Read.All does not cover those two calls. Do not invent a PIM deployment state.
+
+4. Data protection
+
+Use DataGovernance and DataProtectionAdvanced.
+
+Report label counts, label policies, enforced DLP policies, and enabled retention policies.
+
+State clearly that these fields are placeholders and were not assessed:
+
+- eDiscoverySignal
+- InsiderRiskSignal
+
+Policy names may be present. Do not treat a policy name as proof of what the policy detects. The export does not read email, files, or chat.
+
+5. SharePoint and OneDrive exposure
+
+Use SharePointOneDrive and SharePointExposureAdvanced.
+
+State how the site list was built:
+
+- If Metadata.SiteInventoryDetail is counts-only, or SharePointOneDrive.SiteInventoryDetail is counts-only, per-site rows were omitted on purpose. Use the aggregate counts. Do not say individual sites were reviewed.
+- If Metadata.IncludeSampling is true, the site list is capped by SampleSize. Say so, and use Truncated to say whether the cap was hit.
+- Otherwise every site returned for the tenant is listed, including OneDrive personal sites. Do not call that list a sample.
+
+Report:
+
+- External sharing level
+- Anyone-link site count from sharing capability
+- External-sharing site count
+- Inactive site count
+- OneDrive personal site count and share of the collected list
+
+OneDrive site URLs contain user names. If a Url value starts with sharepoint-url:sha256: or onedrive-url:sha256:, the run used -Anonymize. Do not try to recover the URL. Say the URL was hashed.
+
+UnlabeledContentSignal is a placeholder. Oversharing link counters (SampledAnyoneLinkCount and related fields) are unknown unless their status is reported. Unknown counters are not evidence of low oversharing. The word "sampled" in those field names is not the -IncludeSampling switch.
+
+If tenant sharing came only from GET /admin/sharepoint/settings, say per-site rows were not collected and that call needs SharePointTenantSettings.Read.All, which a customer app using the standard read list does not request.
+
+6. Teams
+
+Use Teams and TeamsAdvanced.
+
+Report team counts and meeting recording or transcription when collected.
+
+State that these are placeholders:
+
+- GuestAccessPolicySignal
+- ExternalAccessPolicySignal
+- OwnerlessTeamsSignal
+
+7. Search and Copilot data sources
+
+Use SearchIndex and SearchSemanticAdvanced.
+
+Report external connection counts.
+
+State that these are placeholders:
+
+- SharePointIndexabilitySignal
+- SearchIndex.RestrictedSearchEnabled (restricted search, when collected, is on SharePointOneDrive)
+- SearchIndex.SearchSchemaCustomization
+
+8. Endpoint and apps
+
+Use Apps and EndpointAppAdvanced.
+
+Report managed device counts and compliance percent, and whether the Microsoft 365 Apps report returned rows.
+
+State that browser readiness is a placeholder on both sections.
+
+9. Secure Score
+
+Use SecureScore.
+
+Report current score, max score, percent, and the date. Summarise the largest control gaps that are actually present. If ControlProfiles is empty, say detailed profiles were not included unless IncludeDetailedData was set. Do not invent remediation steps that are not in the JSON.
+
+10. Adoption
+
+Use AdoptionSignals and AdoptionAdvanced.
+
+Report 30-day active users and the Copilot active-user count. If D7, D30, and D90 are present, describe the trend only from those numbers. Blank or not collected cells are unknown, not zero.
+
+The export stores counts. It does not store per-user Copilot or Office report rows, and it does not read mail, files, or chat.
+
+11. App governance
+
+Use AppGovernanceAdvanced.
+
+Report service principal count, OAuth grant count, and high-risk grant count when collected. Name the permission strings the section actually lists. Do not claim an app is malicious. StaleGrantSignal and OwnerlessAppSignal are placeholders.
+
+12. Score and discussion prompts
+
+Use ReadinessEvidence and Recommendations.
+
+Show:
+
+- OverallScore
+- OverallReadiness (strong, moderate, foundational, or unknown)
+- Domain scores that are present
+- Data completeness and confidence
+
+Quote TopRisks and QuickWins as discussion prompts for a customer meeting. Do not rewrite them as criticism of previous MSP advice, and do not add blame. If OverallReadiness is foundational, describe it as an early position to discuss, not as a failed tenant.
+
+13. Gaps and permissions
+
+Use Metadata and PrerequisitesAndGaps.
+
+List:
+
+- MissingGraphPermissions
+- Granted scopes or roles when present
+- ConsentStatus
+- AuthenticationMode
+- Each PrerequisitesAndGaps category that has a count above zero
+
+Call out these known limits when the related field is not collected, instead of implying the script forgot to ask:
+
+- SharePoint tenant settings fallback needs SharePointTenantSettings.Read.All
+- PIM eligibility schedules need RoleEligibilitySchedule.Read.Directory
+- PIM assignment schedules need RoleAssignmentSchedule.Read.Directory
+- Exchange, Purview, Teams meeting policy, and the SharePoint site list are not Graph calls. A missing session is a connector gap, not a missing Graph scope from the ten-permission list.
+
+14. Personal data handling
+
+From Metadata:
+
+- If Anonymized is true, or ExecutingAdmin starts with admin:sha256:, say the executing admin and site URLs were hashed. Do not attempt to reverse the hash.
+- If Anonymized is false, warn that ExecutingAdmin and OneDrive URLs can identify people, and that label or policy names are unchanged.
+- Tenant name, tenant ID, and default domain remain even when anonymized.
+
+15. Technical conclusion
+
+Summarise what is known, what was skipped on purpose, and what is unknown. End with the checks an engineer would do next, tied to collected gaps only. Do not invent values, and do not recommend tenant changes that the JSON does not support.
