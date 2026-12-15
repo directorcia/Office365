@@ -1,6 +1,6 @@
 # Microsoft 365 AI readiness export
 
-`m365-ai-ready-export.ps1` (script version 1.5) reads Microsoft 365 configuration and writes one local JSON file. It is an assessment export for a customer or MSP review. It does not change the tenant.
+`m365-ai-ready-export.ps1` (script version 1.5.1) reads Microsoft 365 configuration and writes one local JSON file. It is an assessment export for a customer or MSP review. It does not change the tenant.
 
 ## Purpose
 
@@ -118,7 +118,7 @@ Not Graph (needs a Purview session, not the Graph permission list):
 
 #### SharePointOneDrive
 
-Tenant sharing capability, default sharing link type, restricted-search flag, and a site list. Each site row has URL, storage quota, storage used, sharing capability, whether anyone links are allowed by that capability, and last content modified.
+Tenant sharing capability, default sharing link type, and a site list. Each site row has URL, storage quota, storage used, sharing capability, whether anyone links are allowed by that capability, and last content modified. `RestrictedSearchEnabled` stays `not collected` because `Get-PnPTenant` does not return `RestrictedSharePointSearch`.
 
 Without `-IncludeSampling`, every site returned by `Get-PnPTenantSite -IncludeOneDriveSites` is listed, including OneDrive personal sites. `-IncludeSampling` keeps at most `-SampleSize` sites (default 200, maximum 5000) and sets `Truncated` when the inventory was longer. This is the only site-list sample. The default is the full list.
 
@@ -212,7 +212,7 @@ Graph (only the PIM calls are extra; registration details are re-read only if Id
 - `GET /v1.0/roleManagement/directory/roleAssignmentSchedules`
 - `GET /v1.0/roleManagement/directory/roleAssignments`
 
-`Directory.Read.All` covers `roleAssignments`. `RoleManagement.Read.Directory` covers the eligibility and active-assignment schedule reads. With that permission granted, a `not collected` PIM schedule means the call failed for another reason, usually that the tenant does not have Entra ID P2. It does not mean the customer app omitted the permission.
+`Directory.Read.All` covers `roleAssignments`. `RoleManagement.Read.Directory` covers the eligibility and active-assignment schedule reads. The consent check also treats that permission as granted when the token has both `RoleEligibilitySchedule.Read.Directory` and `RoleAssignmentSchedule.Read.Directory`, or when it has `RoleManagement.Read.All` or `RoleManagement.ReadWrite.Directory`. `Directory.Read.All` still covers `Group.Read.All` and `Organization.Read.All` when the token does not name those two. With the PIM read granted, a `not collected` PIM schedule means the call failed for another reason, usually that the tenant does not have Entra ID P2. It does not mean the customer app omitted the permission.
 
 #### DataProtectionAdvanced
 
@@ -302,7 +302,7 @@ Do not pass `-GraphScopes` unless you intend to replace that list. If `-GraphSco
 These twelve permissions cover the Graph GET calls the collectors make, including the SharePoint settings fallback and the PIM schedule counts. When they are granted:
 
 - `GET /v1.0/admin/sharepoint/settings` returns tenant sharing settings. Per-site rows still come from PnP, not from this call.
-- `GET /v1.0/roleManagement/directory/roleEligibilitySchedules` and `GET /v1.0/roleManagement/directory/roleAssignmentSchedules` return PIM schedule counts. `RoleManagement.Read.Directory` is the read permission Microsoft documents as sufficient for both. A remaining `not collected` result is the Graph error, commonly a tenant without Entra ID P2, not a permission the script left out.
+- `GET /v1.0/roleManagement/directory/roleEligibilitySchedules` and `GET /v1.0/roleManagement/directory/roleAssignmentSchedules` return PIM schedule counts. `RoleManagement.Read.Directory` is the read permission Microsoft documents as sufficient for both. The same two calls are also covered by `RoleEligibilitySchedule.Read.Directory` plus `RoleAssignmentSchedule.Read.Directory`. A remaining `not collected` result is the Graph error, commonly a tenant without Entra ID P2, not a permission the script left out.
 
 These collectors are not Graph. The twelve permissions do not authorize them. They are still read-only cmdlets, and they need their own sign-in (interactive, or the certificate parameters for that workload):
 
@@ -473,8 +473,10 @@ Some fields are placeholders. They are `not collected` even when the surrounding
 
 | Section | Field | Why it stays "not collected" |
 | --- | --- | --- |
-| SearchIndex | `RestrictedSearchEnabled` | Not read in this section. SharePoint restricted search, when PnP returns it, is on `SharePointOneDrive`. |
+| SearchIndex | `RestrictedSearchEnabled` | Not read in this section. `Get-PnPTenant` does not return `RestrictedSharePointSearch`, so the SharePoint and readiness-flag copies stay `not collected` too. |
 | SearchIndex | `SearchSchemaCustomization` | No schema read is implemented. |
+| SharePointOneDrive | `RestrictedSearchEnabled` | `Get-PnPTenant` does not return `RestrictedSharePointSearch`. |
+| ReadinessFlags | `RestrictedSearchEnabled` | Copied from `SharePointOneDrive.RestrictedSearchEnabled`, which stays `not collected`. |
 | Apps | `BrowserSignals` | No browser inventory is implemented. |
 | Apps | `EndpointSignals` | Device inventory is in `EndpointAppAdvanced`, not here. |
 | DataProtectionAdvanced | `eDiscoverySignal` | No eDiscovery read is implemented. |
@@ -502,4 +504,4 @@ Some fields are placeholders. They are `not collected` even when the surrounding
 - When those twelve permissions are granted, a `not collected` SharePoint settings fallback or PIM schedule is not a missing permission from this list. PIM schedules still need Entra ID P2. Site rows still need PnP.
 - `foundational`, `TopRisks`, and `QuickWins` are discussion prompts for the customer meeting. They are not a finding that a previous control was wrong.
 - `not collected` means unknown. Do not read it as compliant. `skipped` means the switch turned that collector off.
-- Compare `Metadata.ScriptVersion` with this README. Version 1.4 added `-ClientId`, collector switches, and anonymizing. Version 1.5 adds `SharePointTenantSettings.Read.All` and `RoleManagement.Read.Directory` to the customer app list.
+- Compare `Metadata.ScriptVersion` with this README. Version 1.4 added `-ClientId`, collector switches, and anonymizing. Version 1.5 adds `SharePointTenantSettings.Read.All` and `RoleManagement.Read.Directory` to the customer app list. Version 1.5.1 stops reporting `RoleManagement.Read.Directory` as missing when the two PIM schedule read permissions cover it, and leaves per-field `MissingGraphPermissions` empty unless that field is actually waiting on a Graph consent.
