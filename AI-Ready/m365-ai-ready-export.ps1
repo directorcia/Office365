@@ -250,6 +250,10 @@
        FailedCollectors is greater than zero.
 
     Change log:
+    - 2026-12-15: ScriptVersion is 1.5. A customer app's delegated
+      sign-in also requests SharePointTenantSettings.Read.All and
+      RoleManagement.Read.Directory. Those cover the SharePoint settings
+      fallback and the PIM eligibility and active-assignment schedule reads.
     - 2026-12-15: ScriptVersion is 1.4. -ClientId selects the customer's app
       registration and delegated sign-in requests only the read permission
       list. -CoreOnly, -IncludeCollector, and -ExcludeCollector select
@@ -2056,11 +2060,10 @@ function Get-EnabledMemberMfaRegistration {
 
 function Get-RequiredGraphScopes {
     # Read permissions requested for a customer app registration.
-    # Not added here, because they are outside that list and a 403 stays "not collected":
-    # SharePointTenantSettings.Read.All (GET /admin/sharepoint/settings),
-    # RoleEligibilitySchedule.Read.Directory (GET /roleManagement/directory/roleEligibilitySchedules),
-    # RoleAssignmentSchedule.Read.Directory (GET /roleManagement/directory/roleAssignmentSchedules).
-    # Directory.Read.All does cover GET /roleManagement/directory/roleAssignments.
+    # SharePointTenantSettings.Read.All covers GET /admin/sharepoint/settings.
+    # RoleManagement.Read.Directory covers PIM eligibility and active-assignment
+    # schedules. Directory.Read.All still covers GET /roleManagement/directory/roleAssignments.
+    # Both added permissions are read-only.
     $scopes = @(
         'AuditLog.Read.All'
         'DeviceManagementManagedDevices.Read.All'
@@ -2071,7 +2074,9 @@ function Get-RequiredGraphScopes {
         'Organization.Read.All'
         'Policy.Read.All'
         'Reports.Read.All'
+        'RoleManagement.Read.Directory'
         'SecurityEvents.Read.All'
+        'SharePointTenantSettings.Read.All'
     )
 
     return @($scopes | Sort-Object -Unique)
@@ -4073,7 +4078,7 @@ function Get-TenantMetadata {
         TenantId           = if (Test-ValueCollected -Value $tenantIdValue) { $tenantIdValue } else { 'not collected' }
         DefaultDomain      = if (Test-ValueCollected -Value $defaultDomain) { $defaultDomain } else { 'not collected' }
         GeoLocation        = $geoLocation
-        ScriptVersion      = '1.4'
+        ScriptVersion      = '1.5'
         RunTimestampUtc    = (Get-Date).ToUniversalTime().ToString('o')
         ExecutingAdmin     = Get-ExecutingAdminLabel
         GrantedScopes      = if ($script:MgContext -and $script:MgContext.Scopes) { @($script:MgContext.Scopes) } elseif (@($script:GraphProvidedScopes).Count -gt 0) { @($script:GraphProvidedScopes) } else { 'not collected' }
@@ -5980,7 +5985,7 @@ function Get-PimDirectorySignal {
         $reason = $eligibilityError
         if ([string]::IsNullOrWhiteSpace($reason)) {
             if (-not [string]::IsNullOrWhiteSpace($eligibilityCode)) { $reason = $eligibilityCode }
-            elseif ($eligibilityStatus) { $reason = "HTTP $eligibilityStatus. RoleEligibilitySchedule.Read.Directory is required, or the tenant does not have Entra ID P2." }
+            elseif ($eligibilityStatus) { $reason = "HTTP $eligibilityStatus. RoleManagement.Read.Directory is required, or the tenant does not have Entra ID P2." }
             else { $reason = 'Role eligibility schedules were not returned.' }
         }
         Register-GraphReportDiagnostic -Uri 'https://graph.microsoft.com/v1.0/roleManagement/directory/roleEligibilitySchedules' -Message $reason -StatusCode $eligibilityStatus -Section 'IdentityAccessAdvanced' -DiagnosticOnly

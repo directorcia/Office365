@@ -1,6 +1,6 @@
 # Microsoft 365 AI readiness export
 
-`m365-ai-ready-export.ps1` (script version 1.4) reads Microsoft 365 configuration and writes one local JSON file. It is an assessment export for a customer or MSP review. It does not change the tenant.
+`m365-ai-ready-export.ps1` (script version 1.5) reads Microsoft 365 configuration and writes one local JSON file. It is an assessment export for a customer or MSP review. It does not change the tenant.
 
 ## Purpose
 
@@ -131,7 +131,7 @@ Graph fallback, used only when the PnP collection did not return a sharing level
 
 - `GET /v1.0/admin/sharepoint/settings`
 
-That fallback needs `SharePointTenantSettings.Read.All`, which is not in the read permission list below. A 403 is recorded and per-site rows stay uncollected. The fallback does not return site URLs.
+The customer app requests `SharePointTenantSettings.Read.All` for this call. With that permission granted, the fallback returns tenant sharing settings. It still does not return site URLs, so per-site rows stay uncollected until PnP runs. A 403 means that permission was not consented.
 
 #### Exchange
 
@@ -212,7 +212,7 @@ Graph (only the PIM calls are extra; registration details are re-read only if Id
 - `GET /v1.0/roleManagement/directory/roleAssignmentSchedules`
 - `GET /v1.0/roleManagement/directory/roleAssignments`
 
-`Directory.Read.All` covers `roleAssignments`. It does **not** cover the two schedule endpoints. See [Permission coverage](#permission-coverage).
+`Directory.Read.All` covers `roleAssignments`. `RoleManagement.Read.Directory` covers the eligibility and active-assignment schedule reads. With that permission granted, a `not collected` PIM schedule means the call failed for another reason, usually that the tenant does not have Entra ID P2. It does not mean the customer app omitted the permission.
 
 #### DataProtectionAdvanced
 
@@ -291,23 +291,20 @@ Delegated sign-in with `-ClientId` or `-GraphClientId` set to your app (anything
 | `Organization.Read.All` | Organization and subscribed SKUs |
 | `Policy.Read.All` | Conditional Access policies and security defaults |
 | `Reports.Read.All` | Office 365, Microsoft 365 Apps, and Copilot usage reports |
+| `RoleManagement.Read.Directory` | PIM eligibility schedules and active assignment schedules. Read-only. `Directory.Read.All` does not cover those two calls. Permanent `roleAssignments` stay on `Directory.Read.All`. |
 | `SecurityEvents.Read.All` | `secureScores` and `secureScoreControlProfiles` |
+| `SharePointTenantSettings.Read.All` | `GET /admin/sharepoint/settings`, the tenant sharing fallback when PnP did not return a sharing level. Read-only. It does not return site URLs. |
 
 Do not pass `-GraphScopes` unless you intend to replace that list. If `-GraphScopes` contains a write-style permission, the script warns and still requests what you passed.
 
 ### Permission coverage
 
-The ten permissions above cover the Graph GET calls in the collectors, with three exceptions. Those permissions were **not** added to the requested list:
+These twelve permissions cover the Graph GET calls the collectors make, including the SharePoint settings fallback and the PIM schedule counts. When they are granted:
 
-| Call | Why the list does not cover it | What you will see |
-| --- | --- | --- |
-| `GET /v1.0/admin/sharepoint/settings` | Requires `SharePointTenantSettings.Read.All`. `Directory.Read.All` does not include it. | The Graph sharing fallback returns HTTP 403 and says this permission is required. PnP can still return sharing settings. |
-| `GET /v1.0/roleManagement/directory/roleEligibilitySchedules` | Requires `RoleEligibilitySchedule.Read.Directory` (or `RoleManagement.Read.Directory` / `RoleManagement.Read.All`). `Directory.Read.All` is not in the documented permission set for this API. | `IdentityAccessAdvanced` PIM eligibility stays `not collected`, with the Graph error in the reason. |
-| `GET /v1.0/roleManagement/directory/roleAssignmentSchedules` | Requires `RoleAssignmentSchedule.Read.Directory` (or `RoleManagement.Read.Directory` / `RoleManagement.Read.All`). `Directory.Read.All` is not in that set. | The active PIM schedule count stays `not collected`. |
+- `GET /v1.0/admin/sharepoint/settings` returns tenant sharing settings. Per-site rows still come from PnP, not from this call.
+- `GET /v1.0/roleManagement/directory/roleEligibilitySchedules` and `GET /v1.0/roleManagement/directory/roleAssignmentSchedules` return PIM schedule counts. `RoleManagement.Read.Directory` is the read permission Microsoft documents as sufficient for both. A remaining `not collected` result is the Graph error, commonly a tenant without Entra ID P2, not a permission the script left out.
 
-`GET /roleManagement/directory/roleAssignments` **is** covered by `Directory.Read.All`.
-
-These collectors are not Graph. The ten permissions do not authorize them. They are still read-only cmdlets, and they need their own sign-in (interactive, or the certificate parameters for that workload):
+These collectors are not Graph. The twelve permissions do not authorize them. They are still read-only cmdlets, and they need their own sign-in (interactive, or the certificate parameters for that workload):
 
 | Collector | Cmdlets |
 | --- | --- |
@@ -326,7 +323,7 @@ That public client cannot request a tenant-specific scope list (it fails with AA
 
 ### App-only certificate sign-in
 
-`-GraphCertificateThumbprint` or `-GraphCertificatePath` uses the OAuth client-credentials flow. That flow can only request `https://graph.microsoft.com/.default`. The token then contains **every application permission already granted** to the app registration. Grant only the ten read permissions as *application* permissions, and do not also grant write application permissions, or the token will carry them.
+`-GraphCertificateThumbprint` or `-GraphCertificatePath` uses the OAuth client-credentials flow. That flow can only request `https://graph.microsoft.com/.default`. The token then contains **every application permission already granted** to the app registration. Grant only the twelve read permissions as *application* permissions, and do not also grant write application permissions, or the token will carry them.
 
 The PFX password is not a parameter. Put it in an environment variable and pass the variable's name to `-GraphCertificatePasswordEnvironmentVariable`.
 
@@ -344,7 +341,7 @@ Do this in the customer's tenant, in Microsoft Entra admin center, with an accou
 2. Name the app (for example `M365 AI readiness export`). Supported account types: **Accounts in this organizational directory only**. Register. You do not need a redirect URI.
 3. Open the app. Copy the **Application (client) ID**. That value is `-ClientId`. Copy the **Directory (tenant) ID**. That value is `-TenantId`.
 4. Open **Authentication**. Set **Allow public client flows** to **Yes**. Save. Device code needs this. Leave it off if you use the certificate path instead.
-5. Open **API permissions > Add a permission > Microsoft Graph > Delegated permissions**. Add the ten permissions in the table above. Do not add write permissions.
+5. Open **API permissions > Add a permission > Microsoft Graph > Delegated permissions**. Add the twelve permissions in the table above, including `SharePointTenantSettings.Read.All` and `RoleManagement.Read.Directory`. Do not add write permissions.
 6. Select **Grant admin consent**.
 7. Run:
 
@@ -358,7 +355,7 @@ The script prints a device code and opens the Microsoft login page. The token's 
 
 1. Create the app registration as above, but do **not** enable public client flows.
 2. Create or choose a certificate. Upload the public key under **Certificates & secrets > Certificates**.
-3. Open **API permissions > Microsoft Graph > Application permissions**. Add the same ten permissions. Grant admin consent. Do not add application permissions that can change the tenant.
+3. Open **API permissions > Microsoft Graph > Application permissions**. Add the same twelve permissions. Grant admin consent. Do not add application permissions that can change the tenant.
 4. Run with the certificate thumbprint (certificate must be in `CurrentUser\My` or `LocalMachine\My`):
 
 ```powershell
@@ -496,12 +493,13 @@ Some fields are placeholders. They are `not collected` even when the surrounding
 ## For reviewers and MSPs
 
 - Run it in a tenant you are allowed to read. The script will not grant consent and will not change settings. Granting the app registration is a separate admin step, done before the script runs.
-- Prefer `-ClientId` and the ten read permissions over the default public client. The default client's `.default` token can include write permissions that were consented earlier. The script will not use them, but the token still holds them.
+- Prefer `-ClientId` and the twelve read permissions over the default public client. The default client's `.default` token can include write permissions that were consented earlier. The script will not use them, but the token still holds them.
 - App-only is limited only by what you granted on the app registration. `.default` returns all of those application permissions.
 - The JSON stays on disk. It is not sent anywhere by this script. Treat it as customer data. Use `-Anonymize` and, if you do not want site URLs at all, `-SiteCountsOnly`.
 - OneDrive URLs contain the user name. They are in `SharePointOneDrive.Sites` unless you anonymize or drop site rows.
 - No mail, file, or chat content is read. Usage reports and site metadata are.
-- `-CoreOnly` is the smaller pass: no PIM schedules, no device list, no OAuth grant inventory, and no extra adoption periods. The three Graph calls that the ten permissions do not cover are all outside that core pass, except the SharePoint settings fallback, which runs only when PnP did not return a sharing level.
+- `-CoreOnly` skips PIM schedule collection along with the other advanced collectors. The SharePoint settings fallback still runs when PnP did not return a sharing level, and `SharePointTenantSettings.Read.All` is in the customer app list.
+- When those twelve permissions are granted, a `not collected` SharePoint settings fallback or PIM schedule is not a missing permission from this list. PIM schedules still need Entra ID P2. Site rows still need PnP.
 - `foundational`, `TopRisks`, and `QuickWins` are discussion prompts for the customer meeting. They are not a finding that a previous control was wrong.
 - `not collected` means unknown. Do not read it as compliant. `skipped` means the switch turned that collector off.
-- Compare `Metadata.ScriptVersion` with this README. Version 1.4 is the first version with `-ClientId` read-scope sign-in, collector switches, and anonymizing.
+- Compare `Metadata.ScriptVersion` with this README. Version 1.4 added `-ClientId`, collector switches, and anonymizing. Version 1.5 adds `SharePointTenantSettings.Read.All` and `RoleManagement.Read.Directory` to the customer app list.
