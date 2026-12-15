@@ -4,11 +4,11 @@
 >
 > Wiki repo file: `Microsoft-365-AI-Readiness-Export-‐-Execution-and-Operations-Guide.md` (the hyphen before "Execution" is Unicode U+2010, not an ASCII hyphen).
 >
-> This file is the full updated page. It was not pushed to the wiki. Paste it over that page when you want the wiki updated. Script version covered here: 1.5. The folder README is `AI-Ready/README.md`.
+> This file is the full updated page. It was not pushed to the wiki. Paste it over that page when you want the wiki updated. Script version covered here: 1.5.1. The folder README is `AI-Ready/README.md`.
 
 # Microsoft 365 AI Readiness Export ‐ Execution and Operations Guide
 
-This guide documents how `m365-ai-ready-export.ps1` (version 1.5) executes, what each collector reads, how sign-in and permissions work, and how to run it without changing the tenant.
+This guide documents how `m365-ai-ready-export.ps1` (version 1.5.1) executes, what each collector reads, how sign-in and permissions work, and how to run it without changing the tenant.
 
 ## 1. What this script does
 
@@ -215,7 +215,7 @@ Skipped collectors are not called. Their JSON section is `Status: skipped`.
 | `Identity` | MFA registration and capability, passwordless, phishing-resistant coverage for enabled members, guests, stale sign-ins (90 days), activated admin role counts, security defaults | `GET /v1.0/reports/authenticationMethods/userRegistrationDetails`. `GET /v1.0/reports/authenticationMethods/usersRegisteredByFeature`. `GET /v1.0/directoryRoles`. `GET /v1.0/directoryRoles/{id}/members`. `GET /v1.0/users` with `signInActivity`. `GET /v1.0/policies/identitySecurityDefaultsEnforcementPolicy`. |
 | `ConditionalAccess` | Policy counts and flags for MFA, legacy-auth block heuristic, compliant device, sign-in risk, and exclusions. User exception lists are not stored. | `GET /v1.0/identity/conditionalAccess/policies` |
 | `DataGovernance` | Label counts, and DLP and retention policy summaries (name, enabled, mode, state, workloads) | `GET /v1.0/informationProtection/policy/labels`. Purview: `Get-Label`, `Get-LabelPolicy`, `Get-AutoSensitivityLabelPolicy`, `Get-DlpCompliancePolicy`, `Get-RetentionCompliancePolicy`. |
-| `SharePointOneDrive` | Tenant sharing, default link type, restricted search, and one row per site (URL, quota, used storage, sharing capability, anyone-link flag, last modified). Full inventory unless `-IncludeSampling`. | `Get-PnPTenant`. `Get-PnPTenantSite -IncludeOneDriveSites`. Fallback only: `GET /v1.0/admin/sharepoint/settings`. |
+| `SharePointOneDrive` | Tenant sharing, default link type, and one row per site (URL, quota, used storage, sharing capability, anyone-link flag, last modified). Full inventory unless `-IncludeSampling`. `RestrictedSearchEnabled` stays `not collected` because `Get-PnPTenant` does not return `RestrictedSharePointSearch`. | `Get-PnPTenant`. `Get-PnPTenantSite -IncludeOneDriveSites`. Fallback only: `GET /v1.0/admin/sharepoint/settings`. |
 | `Exchange` | Mailbox counts, archive, litigation hold. If Exchange is down, a mail-address count from Graph users. | `Get-EXOMailbox`. Fallback uses the cached user query. |
 | `Teams` | Team counts (total, private, public, stale after 180 days) and meeting recording or transcription when a Teams session exists. Team names are not stored. | `GET /v1.0/groups` filtered to teams. `Get-CsTeamsMeetingPolicy`. |
 | `SearchIndex` | External connection count and how many look ready | `GET /v1.0/external/connections` |
@@ -238,7 +238,7 @@ Extra Graph calls:
 - `GET /v1.0/roleManagement/directory/roleAssignmentSchedules`
 - `GET /v1.0/roleManagement/directory/roleAssignments`
 
-`RoleManagement.Read.Directory` covers both schedule calls. A tenant without Entra ID P2 is reported as not collected, not as "PIM is off."
+`RoleManagement.Read.Directory` covers both schedule calls. The consent check also accepts `RoleEligibilitySchedule.Read.Directory` together with `RoleAssignmentSchedule.Read.Directory`, or `RoleManagement.Read.All`, or `RoleManagement.ReadWrite.Directory`. `Directory.Read.All` still covers `Group.Read.All` and `Organization.Read.All`. A tenant without Entra ID P2 is reported as not collected, not as "PIM is off."
 
 #### DataProtectionAdvanced
 
@@ -262,7 +262,7 @@ Always `not collected`: `GuestAccessPolicySignal`, `ExternalAccessPolicySignal`,
 
 No extra calls. Copies connector counts from `SearchIndex`.
 
-Always `not collected`: `SharePointIndexabilitySignal`. `SearchIndex.RestrictedSearchEnabled` and `SearchIndex.SearchSchemaCustomization` are also placeholders. Restricted search, when PnP returns it, is on `SharePointOneDrive`.
+Always `not collected`: `SharePointIndexabilitySignal`. `SearchIndex.RestrictedSearchEnabled` and `SearchIndex.SearchSchemaCustomization` are also placeholders. `SharePointOneDrive.RestrictedSearchEnabled` and `ReadinessFlags.RestrictedSearchEnabled` stay `not collected` because `Get-PnPTenant` does not return `RestrictedSharePointSearch`.
 
 #### EndpointAppAdvanced
 
@@ -432,4 +432,4 @@ Some sessions do not expose scopes on the Graph context. The script also reads `
 - No email, file, or chat content is read. Site URLs and the executing admin are the personal data in the file. `-Anonymize` and `-SiteCountsOnly` cover those.
 - `SharePointTenantSettings.Read.All` and `RoleManagement.Read.Directory` are in the customer app list. With them granted, the SharePoint settings fallback and the PIM schedule counts are in scope. A later `not collected` is a missing consent, a tenant without Entra ID P2, or a non-Graph connector.
 - `foundational` and the recommendation sentences are discussion prompts. They are not a finding that a previous control choice was wrong.
-- Version 1.4 added `-ClientId`, collector selection, and anonymizing. Version 1.5 adds the two read permissions above. Check `Metadata.ScriptVersion`.
+- Version 1.4 added `-ClientId`, collector selection, and anonymizing. Version 1.5 adds the two read permissions above. Version 1.5.1 treats the two PIM schedule read permissions as covering `RoleManagement.Read.Directory`, and leaves a field's `MissingGraphPermissions` empty unless that field is waiting on a Graph consent. Check `Metadata.ScriptVersion`.

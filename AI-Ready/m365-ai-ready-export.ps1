@@ -250,6 +250,13 @@
        FailedCollectors is greater than zero.
 
     Change log:
+    - 2026-12-15: ScriptVersion is 1.5.1. RoleManagement.Read.Directory is
+      satisfied by RoleEligibilitySchedule.Read.Directory together with
+      RoleAssignmentSchedule.Read.Directory, or by RoleManagement.Read.All
+      or RoleManagement.ReadWrite.Directory. Directory.Read.All still covers
+      Group.Read.All and Organization.Read.All. A not-collected field lists
+      MissingGraphPermissions only for a missing Graph consent that field
+      needs. Otherwise that list is empty.
     - 2026-12-15: ScriptVersion is 1.5. A customer app's delegated
       sign-in also requests SharePointTenantSettings.Read.All and
       RoleManagement.Read.Directory. Those cover the SharePoint settings
@@ -1240,7 +1247,7 @@ function ConvertTo-CollectedInt {
     return (Get-IntValue -Value $Value -Default 0)
 }
 
-function Test-GraphPermissionSatisfied {
+function Test-GraphPermissionNameSatisfied {
     param(
         [string]$GrantedPermission,
         [string]$RequiredPermission
@@ -1251,11 +1258,24 @@ function Test-GraphPermissionSatisfied {
     if ([string]::IsNullOrWhiteSpace($granted) -or [string]::IsNullOrWhiteSpace($required)) { return $false }
     if ($granted -eq $required) { return $true }
 
-    # *.ReadWrite.All satisfies the same resource's *.Read.All.
-    if ($required -match '^(?<prefix>.+)\.read\.all$' -and $granted -eq ($Matches.prefix + '.readwrite.all')) {
+    # Resource.ReadWrite.<suffix> satisfies Resource.Read.<suffix>.
+    # RoleManagement.ReadWrite.Directory therefore covers RoleManagement.Read.Directory.
+    if ($required -match '^(?<prefix>.+)\.read\.(?<suffix>[^.]+)$') {
+        $readWriteName = $Matches.prefix + '.readwrite.' + $Matches.suffix
+        if ($granted -eq $readWriteName) { return $true }
+    }
+
+    # RoleManagement.Read.All is the broader role-management read. Directory.Read.All
+    # does not cover RoleManagement.Read.Directory or the PIM schedule calls.
+    if ($required -eq 'rolemanagement.read.directory' -and $granted -in @(
+            'rolemanagement.read.all',
+            'rolemanagement.readwrite.all'
+        )) {
         return $true
     }
 
+    # Directory.Read.All covers these narrower directory reads, including
+    # Group.Read.All and Organization.Read.All when the token does not name them.
     $directoryReadSatisfies = @(
         'organization.read.all',
         'group.read.all',
@@ -1265,6 +1285,60 @@ function Test-GraphPermissionSatisfied {
     )
     if ($required -in $directoryReadSatisfies -and ($granted -eq 'directory.read.all' -or $granted -eq 'directory.readwrite.all')) {
         return $true
+    }
+
+    return $false
+}
+
+function Test-GraphPermissionSatisfied {
+    param(
+        [string]$GrantedPermission,
+        [string]$RequiredPermission,
+        [string[]]$GrantedPermissionSet
+    )
+
+    $required = ConvertTo-NormalizedGraphPermissionName -Value $RequiredPermission
+    if ([string]::IsNullOrWhiteSpace($required)) { return $false }
+
+    $grantedNames = [System.Collections.Generic.List[string]]::new()
+    $candidates = [System.Collections.Generic.List[string]]::new()
+    if (-not [string]::IsNullOrWhiteSpace($GrantedPermission)) {
+        $candidates.Add($GrantedPermission)
+    }
+    foreach ($extra in @($GrantedPermissionSet)) {
+        if (-not [string]::IsNullOrWhiteSpace([string]$extra)) {
+            $candidates.Add([string]$extra)
+        }
+    }
+    foreach ($candidate in $candidates) {
+        $normalized = ConvertTo-NormalizedGraphPermissionName -Value $candidate
+        if ([string]::IsNullOrWhiteSpace($normalized)) { continue }
+        if (-not $grantedNames.Contains($normalized)) { $grantedNames.Add($normalized) }
+    }
+    if ($grantedNames.Count -eq 0) { return $false }
+
+    foreach ($grantedName in $grantedNames) {
+        if (Test-GraphPermissionNameSatisfied -GrantedPermission $grantedName -RequiredPermission $required) {
+            return $true
+        }
+    }
+
+    # The script asks for RoleManagement.Read.Directory because that one read
+    # permission covers both PIM schedule calls. An app-only token that was
+    # granted the two narrower schedule reads instead has the same coverage.
+    # Either schedule permission alone does not.
+    if ($required -eq 'rolemanagement.read.directory') {
+        $eligibilityGranted = $false
+        $assignmentGranted = $false
+        foreach ($grantedName in $grantedNames) {
+            if (Test-GraphPermissionNameSatisfied -GrantedPermission $grantedName -RequiredPermission 'roleeligibilityschedule.read.directory') {
+                $eligibilityGranted = $true
+            }
+            if (Test-GraphPermissionNameSatisfied -GrantedPermission $grantedName -RequiredPermission 'roleassignmentschedule.read.directory') {
+                $assignmentGranted = $true
+            }
+        }
+        if ($eligibilityGranted -and $assignmentGranted) { return $true }
     }
 
     return $false
@@ -2062,8 +2136,12 @@ function Get-RequiredGraphScopes {
     # Read permissions requested for a customer app registration.
     # SharePointTenantSettings.Read.All covers GET /admin/sharepoint/settings.
     # RoleManagement.Read.Directory covers PIM eligibility and active-assignment
-    # schedules. Directory.Read.All still covers GET /roleManagement/directory/roleAssignments.
-    # Both added permissions are read-only.
+    # schedules. The satisfaction check also accepts that permission when the
+    # token has both RoleEligibilitySchedule.Read.Directory and
+    # RoleAssignmentSchedule.Read.Directory, or RoleManagement.Read.All, or
+    # RoleManagement.ReadWrite.Directory. Directory.Read.All still covers
+    # GET /roleManagement/directory/roleAssignments, Group.Read.All, and
+    # Organization.Read.All. This requested list stays read-only.
     $scopes = @(
         'AuditLog.Read.All'
         'DeviceManagementManagedDevices.Read.All'
@@ -2466,13 +2544,7 @@ function Get-GraphMissingScopes {
     $requiredScopeList = @($RequiredScopes | ForEach-Object { ConvertTo-NormalizedGraphPermissionName -Value $_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Sort-Object -Unique)
 
     $missing = foreach ($requiredScope in $requiredScopeList) {
-        $covered = $false
-        foreach ($grantedScope in $providedScopes) {
-            if (Test-GraphPermissionSatisfied -GrantedPermission $grantedScope -RequiredPermission $requiredScope) {
-                $covered = $true
-                break
-            }
-        }
+        $covered = Test-GraphPermissionSatisfied -RequiredPermission $requiredScope -GrantedPermissionSet $providedScopes
         if (-not $covered) { $requiredScope }
     }
 
@@ -4078,7 +4150,7 @@ function Get-TenantMetadata {
         TenantId           = if (Test-ValueCollected -Value $tenantIdValue) { $tenantIdValue } else { 'not collected' }
         DefaultDomain      = if (Test-ValueCollected -Value $defaultDomain) { $defaultDomain } else { 'not collected' }
         GeoLocation        = $geoLocation
-        ScriptVersion      = '1.5'
+        ScriptVersion      = '1.5.1'
         RunTimestampUtc    = (Get-Date).ToUniversalTime().ToString('o')
         ExecutingAdmin     = Get-ExecutingAdminLabel
         GrantedScopes      = if ($script:MgContext -and $script:MgContext.Scopes) { @($script:MgContext.Scopes) } elseif (@($script:GraphProvidedScopes).Count -gt 0) { @($script:GraphProvidedScopes) } else { 'not collected' }
@@ -7101,6 +7173,146 @@ function Get-GapRootCauseCategory {
     return 'Other'
 }
 
+function Test-DesignPlaceholderField {
+    param(
+        [Parameter(Mandatory)][string]$SectionName,
+        [Parameter(Mandatory)][string]$FieldPath
+    )
+
+    $leaf = (($FieldPath -split '\.')[-1] -replace '\[\d+\]$', '')
+    $placeholders = @{
+        SearchIndex                 = @('RestrictedSearchEnabled', 'SearchSchemaCustomization')
+        Apps                        = @('BrowserSignals', 'EndpointSignals')
+        DataProtectionAdvanced      = @('eDiscoverySignal', 'InsiderRiskSignal')
+        SharePointExposureAdvanced  = @('UnlabeledContentSignal')
+        TeamsAdvanced               = @('GuestAccessPolicySignal', 'ExternalAccessPolicySignal', 'OwnerlessTeamsSignal')
+        SearchSemanticAdvanced      = @('SharePointIndexabilitySignal')
+        EndpointAppAdvanced         = @('BrowserReadinessSignal')
+        AppGovernanceAdvanced       = @('StaleGrantSignal', 'OwnerlessAppSignal')
+        SharePointOneDrive          = @('RestrictedSearchEnabled')
+        ReadinessFlags              = @('RestrictedSearchEnabled')
+    }
+
+    return ($placeholders.ContainsKey($SectionName) -and ($leaf -in @($placeholders[$SectionName])))
+}
+
+function Get-FieldGraphPermissionRequirement {
+    param(
+        [Parameter(Mandatory)][string]$SectionName,
+        [Parameter(Mandatory)][string]$FieldPath
+    )
+
+    $leaf = (($FieldPath -split '\.')[-1] -replace '\[\d+\]$', '')
+    $permissions = $null
+
+    $pimLeaf = @(
+        'PimSignal',
+        'PimEligibleAssignmentCount',
+        'PimPrivilegedRoleEligibleCount',
+        'PimPermanentPrivilegedAssignmentCount',
+        'PimActiveAssignmentScheduleCount',
+        'PimCollectionReason'
+    )
+    $deviceLeaf = @(
+        'ManagedDeviceCount',
+        'CompliantDeviceCount',
+        'WindowsDeviceCount',
+        'DeviceCompliancePercent',
+        'DeviceManagementSignal'
+    )
+    $teamCountLeaf = @('TeamCount', 'PrivateTeamCount', 'PublicTeamCount', 'StaleTeamCount')
+
+    if ($SectionName -eq 'IdentityAccessAdvanced' -and ($leaf -in $pimLeaf)) {
+        $permissions = @('RoleManagement.Read.Directory')
+    }
+    elseif ($SectionName -eq 'Identity' -and $leaf -eq 'SecurityDefaultsEnabled') {
+        $permissions = @('Policy.Read.All')
+    }
+    elseif ($SectionName -eq 'EndpointAppAdvanced' -and ($leaf -in $deviceLeaf)) {
+        $permissions = @('DeviceManagementManagedDevices.Read.All')
+    }
+    elseif ($SectionName -eq 'EndpointAppAdvanced' -and $leaf -eq 'M365AppReportAvailable') {
+        $permissions = @('Reports.Read.All')
+    }
+    elseif ($SectionName -eq 'Teams' -and ($leaf -in $teamCountLeaf)) {
+        $permissions = @('Group.Read.All')
+    }
+    else {
+        switch ($SectionName) {
+            'ConditionalAccess' { $permissions = @('Policy.Read.All') }
+            'Licensing' { $permissions = @('Directory.Read.All', 'Organization.Read.All') }
+            'SearchIndex' { $permissions = @('ExternalConnection.Read.All') }
+            'Apps' { $permissions = @('Reports.Read.All') }
+            'SecureScore' { $permissions = @('SecurityEvents.Read.All') }
+            'AppGovernanceAdvanced' { $permissions = @('Directory.Read.All') }
+            'AdoptionSignals' { $permissions = @('Reports.Read.All') }
+            'AdoptionAdvanced' { $permissions = @('Reports.Read.All') }
+        }
+    }
+
+    return [pscustomobject]@{
+        Mapped     = ($null -ne $permissions)
+        Permission = @($permissions)
+    }
+}
+
+function Get-GraphPermissionNameFromText {
+    param([string]$Text)
+
+    if ([string]::IsNullOrWhiteSpace($Text)) { return }
+
+    $found = [regex]::Matches(
+        $Text,
+        '(?i)\b[A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z][A-Za-z0-9]*)+\b'
+    )
+    $names = [System.Collections.Generic.List[string]]::new()
+    foreach ($foundName in $found) {
+        $normalized = ConvertTo-NormalizedGraphPermissionName -Value $foundName.Value
+        if ($normalized -notmatch '\.(?:read|readwrite)(?:\.|$)') { continue }
+        if (-not $names.Contains($normalized)) { $names.Add($normalized) }
+    }
+
+    foreach ($name in $names) { $name }
+}
+
+function Get-GapFieldMissingGraphPermission {
+    # A not-collected field records a permission only when that field is blocked
+    # by a missing Graph consent, or when the field is mapped to a permission
+    # that is actually missing. Design placeholders and unrelated gaps stay empty.
+    # The run-level missing list remains on CurrentPrerequisites.
+    param(
+        [Parameter(Mandatory)][string]$SectionName,
+        [Parameter(Mandatory)][string]$FieldPath,
+        [string]$Category = '',
+        [string]$Reason = ''
+    )
+
+    if (Test-DesignPlaceholderField -SectionName $SectionName -FieldPath $FieldPath) { return }
+
+    $requiredNames = @()
+    $requirement = Get-FieldGraphPermissionRequirement -SectionName $SectionName -FieldPath $FieldPath
+    if ($requirement.Mapped) {
+        $requiredNames = @($requirement.Permission)
+    }
+    elseif ($Category -eq 'MissingGraphConsent') {
+        $requiredNames = @(Get-GraphPermissionNameFromText -Text $Reason)
+    }
+
+    if (@($requiredNames).Count -eq 0) { return }
+
+    $missing = @(
+        @($script:GraphMissingScopes) |
+            ForEach-Object { ConvertTo-NormalizedGraphPermissionName -Value $_ } |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+    )
+    foreach ($permission in @($requiredNames)) {
+        $normalized = ConvertTo-NormalizedGraphPermissionName -Value $permission
+        if (-not [string]::IsNullOrWhiteSpace($normalized) -and ($missing -contains $normalized)) {
+            $normalized
+        }
+    }
+}
+
 function Get-PrerequisitesAndGaps {
     $moduleAvailability = [ordered]@{
         GraphCmdletsAvailable = [bool](Get-Command Connect-MgGraph -ErrorAction SilentlyContinue)
@@ -7178,7 +7390,8 @@ function Get-PrerequisitesAndGaps {
         $category = Get-GapRootCauseCategory -SectionName $sectionName -SectionData $sectionData -ModuleAvailability $moduleAvailability -SessionAvailability $sessionAvailability
         $reason = [string](Get-ObjectPropertyValue -InputObject $sectionData -Name 'Reason' -Default '')
         foreach ($fieldPath in @($fieldPaths | Sort-Object -Unique)) {
-            Add-GapEntry -Groups $groupMap -Category $category -Section $sectionName -FieldPath $fieldPath -Reason $reason -MissingGraphPermissions @($script:GraphMissingScopes)
+            $fieldPermissions = @(Get-GapFieldMissingGraphPermission -SectionName $sectionName -FieldPath $fieldPath -Category $category -Reason $reason)
+            Add-GapEntry -Groups $groupMap -Category $category -Section $sectionName -FieldPath $fieldPath -Reason $reason -MissingGraphPermissions $fieldPermissions
         }
     }
 
