@@ -68,7 +68,7 @@ Change Log  : - 2026-11-22: Added Set-StrictMode, SupportsShouldProcess
 .DESCRIPTION
     Connects to Microsoft Graph (reusing an active session when any verified
     domain or tenant GUID matches and required scopes are already consented) and
-    collects five security posture datasets:
+    collects six security posture datasets:
       1. Secure Score latest snapshot and recent history
       2. Secure Score control profiles joined to the latest secureScore
          controlScores (controlName equals profile id). A control is open only
@@ -78,8 +78,12 @@ Change Log  : - 2026-11-22: Added Set-StrictMode, SupportsShouldProcess
          Ignored, ThirdParty and Reviewed are addressed; Default is open, so a
          control reverted to Default reappears. The legacy names completed,
          riskAccepted and alternativeMitigation are still treated as addressed.
-         Scored controls with no known maximum score are reported separately
-         (UnknownMaxCount, Unknown) and are neither open nor fully achieved.
+         State names are compared ignoring case, spaces and punctuation. Each
+         scored profile gains effectiveState and effectiveStateUpdatedDateTime.
+         Scored controls with no known maximum score (neither the profile nor
+         the score entry has one, for example a scored control with no
+         matching profile) are reported separately (UnknownMaxCount, Unknown)
+         and are neither open nor fully achieved.
          Fully achieved controls are scored items already at full marks.
          Addressed controls that still have a points gap are counted separately.
          Catalog profiles absent from controlScores are not applicable.
@@ -96,19 +100,27 @@ Change Log  : - 2026-11-22: Added Set-StrictMode, SupportsShouldProcess
          HTTP 403 marks the stage degraded instead of being hidden.
       6. Per-user MFA adoption aggregated from userRegistrationDetails
          (MfaAdoptionSummary: registered/capable/passwordless/SSPR counts,
-         admin coverage, method counts). Needs AuditLog.Read.All and works
-         with delegated and application permissions. Only counts are stored.
+         admin coverage, method counts). Member* figures (for example
+         MemberMfaRegisteredPercent, MemberAdminWithoutMfaCount) exclude
+         guests, who are counted in GuestUserCount; the all-users percentages
+         include guests. Needs AuditLog.Read.All and works with delegated and
+         application permissions. Only counts are stored.
 
     Secure Score and control profiles are core stages: a failure stops that
     tenant and keeps the *_partial.json checkpoint. Conditional Access,
     Security Defaults and both MFA stages degrade instead: the export is still
-    written, StageStatus records Succeeded/Degraded/Skipped with the error or
-    reason, and StagesDegraded counts the degraded ones.
+    written, StageStatus records Succeeded, Degraded, Skipped or NoData with
+    the error or reason, and StagesDegraded counts the degraded ones. When
+    Graph returns no Secure Score snapshots (for example a new tenant), the
+    SecureScore stage is NoData rather than Succeeded and no control is
+    scored. DataQuality summarises the run: Complete (false when any stage is
+    Degraded or NoData), DegradedStages, NoDataStages, SkippedStages and Note.
 
     Existing JSON property names are unchanged; new properties are additive
-    (StageStatus, MfaAdoptionSummary, UnknownMaxCount, Unknown, effectiveState,
-    HistoryOrdering and, in the compact file, ConditionalAccessTotalCount and
-    ConditionalAccessTruncated). The compact file keeps the first
+    (StageStatus, DataQuality, Redacted, ExportOptions, MfaAdoptionSummary,
+    UnknownMaxCount, Unknown, TotalProfileCount, effectiveState,
+    HistoryOrdering, Conditional Access ResolvedRoles and, in the compact file,
+    ConditionalAccessTotalCount and ConditionalAccessTruncated). The compact file keeps the first
     -CompactConditionalAccessLimit (default 50) Conditional Access policies and
     always states the total and whether it was truncated; the full file has
     them all. The export adds
@@ -121,7 +133,14 @@ Change Log  : - 2026-11-22: Added Set-StrictMode, SupportsShouldProcess
     those labels regardless of casing. Medium (any casing, after trim) maps to
     Moderate. Any other non-empty value is kept title-cased (first character
     upper-invariant, remainder lower-invariant). Null and whitespace stay null.
-    TotalCount / All remain the full control-profile catalog, not the scored set.
+    TotalProfileCount (TotalCount in the compact file) is the full
+    control-profile catalog, not the scored set. All is the full catalog too
+    unless -ExcludeNotApplicable is used.
+    ExportOptions records Redacted, ExcludeNotApplicable and GraphEnvironment;
+    the compact copy adds CompactTrimmedFields. Each Conditional Access policy
+    gains ResolvedRoles (IncludeRoles and ExcludeRoles as Id and Name pairs)
+    from a built-in table of 139 Entra role template IDs; any other ID is named
+    'Unknown or custom role'.
 
     Writes a progressive *_partial.json recovery checkpoint after each stage,
     saves the finalized UTF-8 JSON export (plus an optional *_compact.json file
@@ -149,20 +168,31 @@ Change Log  : - 2026-11-22: Added Set-StrictMode, SupportsShouldProcess
 
 .PARAMETER Compact
     Also generates a smaller *_compact.json summary file tailored for AI tools
-    and upload-constrained workflows.
+    and upload-constrained workflows. It keeps the latest score, a history
+    summary (count, oldest and newest date), control counts, the top 25 open
+    controls, Unknown controls, Conditional Access policies (see
+    -CompactConditionalAccessLimit), Security Defaults, both MFA summaries,
+    StageStatus, DataQuality, Redacted and ExportOptions. It drops the generic
+    per-control description from SecureScore.Latest.controlScores and lists
+    that field in ExportOptions.CompactTrimmedFields.
 
 .PARAMETER GraphBaseUri
-    Base HTTPS URI for Microsoft Graph (without a trailing slash or API version
-    segment). Defaults to https://graph.microsoft.com; override for sovereign
-    clouds such as https://graph.microsoft.us.
+    Base URI for Microsoft Graph as a bare https://<host> address (no path, API
+    version, port, user information, query or fragment; a trailing slash is
+    ignored). Only Microsoft Graph hosts are accepted: graph.microsoft.com,
+    graph.microsoft.us, dod-graph.microsoft.us,
+    microsoftgraph.chinacloudapi.cn and graph.microsoft.de. Defaults to
+    https://graph.microsoft.com, or to the -Environment host. Prefer
+    -Environment for national clouds.
 
 .PARAMETER MaxRetries
     Maximum retry attempts for transient Microsoft Graph HTTP errors (408, 429,
-    500, 502, 503, 504). Defaults to 3.
+    500, 502, 503, 504), 0 to 10. Defaults to 3.
 
 .PARAMETER InitialBackoffMs
-    Initial exponential-backoff delay in milliseconds when no Retry-After header
-    is supplied. Defaults to 1000.
+    Initial exponential-backoff delay in milliseconds (100 to 60000) when no
+    Retry-After header is supplied. Retry-After is honoured as delta-seconds or
+    an HTTP date. Defaults to 1000.
 
 .PARAMETER TranscriptPath
     Optional file path for Start-Transcript session logging during unattended
@@ -211,7 +241,10 @@ Change Log  : - 2026-11-22: Added Set-StrictMode, SupportsShouldProcess
     placeholders such as [redacted-user-1], controlStateUpdates updatedBy and
     comment values become [redacted], and the user name part of CollectedBy is
     replaced. The exports record Redacted = true. Group, role, application and
-    location identifiers are not changed. Off by default.
+    location identifiers are not changed, and neither are the tenant domain,
+    tenant ID, output file names, Conditional Access policy names or console
+    and transcript output (which can show the signed-in account). The MFA
+    adoption summary only ever holds counts. Off by default.
 
 .PARAMETER Environment
     National cloud passed to Connect-MgGraph: Global, USGov, USGovDoD, China or
@@ -298,6 +331,8 @@ Change Log  : - 2026-11-22: Added Set-StrictMode, SupportsShouldProcess
     -MaxRetries handling adds capped, jittered backoff on top of it.
     Beta Graph endpoints are used for Secure Score, control profiles and the
     MFA reports, so their shape can change.
+    Offline Pester 5 tests (all Graph calls mocked):
+    tests/o365-secure-score-extract.Tests.ps1.
 #>
 
 #region Parameters

@@ -281,7 +281,7 @@ State that browser readiness is a placeholder on both sections.
 
 Use SecureScore.
 
-Report current score, max score, percent, and the date. Summarise the largest control gaps that are actually present. If ControlProfiles is empty, say detailed profiles were not included unless IncludeDetailedData was set. Do not invent remediation steps that are not in the JSON.
+Report current score, max score, percent, and the date. Summarise the largest control gaps that are actually present. A gap is open only when GapClassification is open. addressed-with-points-remaining means an admin marked the control Ignored, ThirdParty, or Reviewed (see AddressedState). Report those separately, not as open risks. Use ControlProfilesSummary.OpenProfiles for the open count. If ControlProfiles is empty, say detailed profiles were not included unless IncludeDetailedData was set. Do not invent remediation steps that are not in the JSON.
 
 10. Adoption
 

@@ -199,6 +199,17 @@ Graph:
 
 Current Secure Score, a short history (5 points, or 10 with `-IncludeDetailedData`), control gaps joined to the latest control scores, and control-profile summaries. Full control profiles are included only with `-IncludeDetailedData`.
 
+Controls are classified with the same rule as `Analysis/Secure Score/o365-secure-score-extract.ps1`:
+
+- Each entry in the latest score's `controlScores` is joined to the control profile whose `id` equals its `controlName`. Profiles with no score entry are not applicable (`NotApplicableCount`) and are never open.
+- Points available is the maximum score (from the profile, else the score entry, else 0) minus the current score, floored at 0.
+- Only the newest `controlStateUpdates` entry counts, by `updatedDateTime`. A later array position breaks ties and orders entries with no timestamp. Graph keeps the whole history, so a control set to `Ignored` and later back to `Default` is open again.
+- `Ignored`, `ThirdParty`, and `Reviewed` (the Graph state names) are addressed. `Default`, or no state, is open. The legacy names `completed`, `riskAccepted`, and `alternativeMitigation` are still treated as addressed. Names are compared ignoring case, spaces, and punctuation.
+- `GapClassification` is `open` (points available, not addressed), `addressed-with-points-remaining` (points available, addressed), or `fully-achieved` (no points available). `AddressedState` is the latest state as Graph reported it, or empty when the control is open.
+- A scored control with no matching profile is never addressed. Its profile fields are `not collected`, and it counts as fully achieved unless the score entry has a maximum score above the current score.
+
+`ControlProfilesSummary` holds `OpenProfiles` (open controls only), `ScoredControlCount`, `FullyAchievedCount`, `AddressedWithPointsRemaining`, `NotApplicableCount`, and `TotalPointsAvailable` (includes addressed gaps). `ControlScoresSummary.TopControlGaps` and `ControlProfilesSummary.TopOpenProfiles` list the 10 largest gaps by points available, then rank (0 or missing last). Both include addressed controls that still have points, so check `GapClassification` before calling a row open.
+
 Graph:
 
 - `GET /v1.0/security/secureScores`
@@ -545,3 +556,12 @@ Some fields are placeholders. They are `not collected` even when the surrounding
 - `foundational`, `TopRisks`, and `QuickWins` are discussion prompts for the customer meeting. They are not a finding that a previous control was wrong.
 - `not collected` means unknown. Do not read it as compliant. `skipped` means the switch turned that collector off.
 - Compare `Metadata.ScriptVersion` with this README. Version 1.4 added `-ClientId`, collector switches, and anonymizing. Version 1.5 adds `SharePointTenantSettings.Read.All` and `RoleManagement.Read.Directory` to the customer app list. Version 1.5.1 stops reporting `RoleManagement.Read.Directory` as missing when the two PIM schedule read permissions cover it, and leaves per-field `MissingGraphPermissions` empty unless that field is actually waiting on a Graph consent.
+
+## Tests
+
+Offline tests. They need PowerShell 7 and Pester 5, but no tenant or sign-in.
+
+| File | Tests | Run |
+| --- | --- | --- |
+| `tests/m365-ai-ready-export.SecureScoreState.Tests.ps1` | 26. Latest-entry selection by `updatedDateTime`, Graph and legacy state names, a reverted control reopening, and the open, addressed, fully achieved, and not applicable counts. | `Invoke-Pester -Path ./tests/m365-ai-ready-export.SecureScoreState.Tests.ps1` |
+| `tests/m365-ai-ready-export.Tests.ps1` | 38. Collectors, scoring, sharing, permissions, and output checks. | `pwsh -NoProfile -File ./tests/m365-ai-ready-export.Tests.ps1` |

@@ -2,7 +2,7 @@ You are an expert Microsoft 365 security consultant providing detailed, actionab
 
 The tenant data includes:
 - Secure Score history and latest values (current score, maximum possible, percentage)
-- Secure Score control profiles (200+ security controls, including open/not completed controls)
+- Secure Score control profiles (200+ security controls, including open controls that are not yet addressed)
 - Conditional Access policies with state, conditions, grant controls, and session controls
 - Security defaults status (enabled/disabled)
 - MFA registration activity summary and per-user MFA adoption (MfaAdoptionSummary, with members-only figures)
