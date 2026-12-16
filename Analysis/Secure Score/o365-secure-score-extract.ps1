@@ -47,8 +47,20 @@ Change Log  : - 2026-11-22: Added Set-StrictMode, SupportsShouldProcess
                 tilde-expanded paths, per-tenant failure isolation, and
                 degraded (not fatal) Conditional Access and MFA stages. All
                 existing JSON and summary property names are unchanged.
+              - 2026-12-17 (second pass): MfaAdoptionSummary adds members-only
+                figures (guests are reported separately). An empty Secure Score
+                response is StageStatus NoData, not Succeeded. New DataQuality,
+                Redacted and ExportOptions properties. The compact file no longer
+                repeats the per-control description. Conditional Access policies
+                gain ResolvedRoles (built-in Entra role names). New opt-in
+                switches: -ExcludeNotApplicable, -Redact, -FailOnDegraded and
+                -Environment (national clouds; -GraphBaseUri is limited to known
+                Microsoft Graph hosts). Retry-After accepts an HTTP date.
+                Default exports only gain properties; none were renamed or removed.
 ================================================================================
+#>
 
+<#
 .SYNOPSIS
     Extracts Microsoft 365 Secure Score, control profiles, Conditional Access
     policies, Security Defaults, and MFA registration activity to JSON.
@@ -186,6 +198,33 @@ Change Log  : - 2026-11-22: Added Set-StrictMode, SupportsShouldProcess
     (default 50, 0 = no limit). The compact file records
     ConditionalAccessTotalCount and ConditionalAccessTruncated.
 
+.PARAMETER ExcludeNotApplicable
+    Leaves control profiles that do not apply to the tenant (no matching entry
+    in the latest Secure Score controlScores) out of SecureScoreControls.All in
+    the full JSON file. Counts such as NotApplicableCount and TotalProfileCount
+    are unchanged. Off by default; the export is then identical to earlier
+    versions. Typically makes the full file around 45% smaller.
+
+.PARAMETER Redact
+    Redacts personal identifiers before anything is written to disk: user GUIDs
+    in Conditional Access includeUsers and excludeUsers become stable
+    placeholders such as [redacted-user-1], controlStateUpdates updatedBy and
+    comment values become [redacted], and the user name part of CollectedBy is
+    replaced. The exports record Redacted = true. Group, role, application and
+    location identifiers are not changed. Off by default.
+
+.PARAMETER Environment
+    National cloud passed to Connect-MgGraph: Global, USGov, USGovDoD, China or
+    Germany. Unless -GraphBaseUri is also given, the matching Graph host is
+    used (graph.microsoft.com, graph.microsoft.us, dod-graph.microsoft.us,
+    microsoftgraph.chinacloudapi.cn, graph.microsoft.de). When -GraphBaseUri
+    names one of those hosts, the environment is inferred from it.
+
+.PARAMETER FailOnDegraded
+    Sets $LASTEXITCODE to 2 when every tenant was extracted but at least one
+    stage was degraded or returned no data (StageStatus Degraded or NoData).
+    A skipped stage does not count. Off by default (exit code 0).
+
 .EXAMPLE
     .\o365-secure-score-extract.ps1 -TenantDomain 'contoso.onmicrosoft.com'
     Connects to contoso.onmicrosoft.com, writes the full JSON export to a
@@ -215,6 +254,16 @@ Change Log  : - 2026-11-22: Added Set-StrictMode, SupportsShouldProcess
     Previews the Microsoft Graph connection and target JSON file writes without
     connecting or creating files on disk.
 
+.EXAMPLE
+    ./o365-secure-score-extract.ps1 -TenantDomain 'contoso.onmicrosoft.com' -UseDeviceCode -Compact -Redact -ExcludeNotApplicable -DataFile '~/reports/contoso.json'
+    Writes a smaller full export and a compact export with user identifiers
+    redacted, suitable for sharing with an external reviewer or an AI tool.
+
+.EXAMPLE
+    .\o365-secure-score-extract.ps1 -TenantDomain 'contoso.us' -Environment USGov -FailOnDegraded
+    Signs in to the US Government cloud and exits with code 2 when a stage was
+    degraded or returned no data.
+
 .INPUTS
     System.String. You can pipe one or more tenant domains or tenant GUIDs to
     TenantDomain.
@@ -228,13 +277,22 @@ Change Log  : - 2026-11-22: Added Set-StrictMode, SupportsShouldProcess
     ConditionalAccessCount, SecurityDefaultsEnabled, MfaRecordCount,
     StagesSucceeded, StagesDegraded, and ElapsedSeconds, plus the additive
     UnknownMaxCount, StagesSkipped, MfaAdoptionUserCount, MfaRegisteredCount,
-    MfaCapableCount and StageErrors. CollectedBy falls back to
+    MfaCapableCount and StageErrors, plus StagesNoData, Redacted and the
+    members-only MfaMemberUserCount, MfaMemberRegisteredCount,
+    MfaMemberRegisteredPercent, MfaMemberCapableCount,
+    MfaMemberCapablePercent, MfaMemberAdminWithoutMfaCount and
+    MfaGuestUserCount. CollectedBy falls back to
     '<AppName> (<ClientId>) [AppOnly]' when the Graph account is empty.
 
 .NOTES
     Requires PowerShell 5.1+ and Microsoft.Graph.Authentication. Sets
     $LASTEXITCODE to 0 when all requested tenants succeed, or 1 if any tenant
-    extraction fails (after every piped tenant has been attempted).
+    extraction fails (after every piped tenant has been attempted). With
+    -FailOnDegraded it is 2 when all tenants succeeded but a stage was degraded
+    or returned no data.
+    Disabled accounts are counted in the MFA adoption figures because the
+    userRegistrationDetails report does not expose accountEnabled; the Member
+    figures only exclude guests.
     Microsoft.Graph.Authentication 2.x retries 429/5xx inside
     Invoke-MgGraphRequest and that cannot be disabled; the script's own
     -MaxRetries handling adds capped, jittered backoff on top of it.
@@ -280,7 +338,7 @@ param(
     [Parameter(HelpMessage = 'Also write an AI-optimised *_compact.json file alongside the full JSON file.')]
     [switch]$Compact,
 
-    [Parameter(HelpMessage = 'Base HTTPS URI for Microsoft Graph (override for sovereign clouds).')]
+    [Parameter(HelpMessage = 'Base HTTPS URI for Microsoft Graph. Only Microsoft Graph hosts are accepted (see -Environment for national clouds).')]
     [ValidateNotNullOrEmpty()]
     [ValidateScript({
             $uri = $null
@@ -292,6 +350,13 @@ param(
             }
             if (-not [string]::IsNullOrEmpty($uri.Query) -or -not [string]::IsNullOrEmpty($uri.Fragment)) {
                 throw "GraphBaseUri '$_' must not contain a query string or fragment."
+            }
+            $allowedGraphHosts = @('graph.microsoft.com', 'graph.microsoft.us', 'dod-graph.microsoft.us', 'microsoftgraph.chinacloudapi.cn', 'graph.microsoft.de')
+            if ($allowedGraphHosts -notcontains $uri.Host.ToLowerInvariant()) {
+                throw "GraphBaseUri host '$($uri.Host)' is not a Microsoft Graph endpoint. Allowed hosts: $($allowedGraphHosts -join ', ')."
+            }
+            if (-not $uri.IsDefaultPort -or -not [string]::IsNullOrEmpty($uri.UserInfo) -or $uri.AbsolutePath -ne '/') {
+                throw "GraphBaseUri '$_' must be a bare https://<host> address without a port, user information or path."
             }
             $true
         })]
@@ -336,7 +401,20 @@ param(
 
     [Parameter(HelpMessage = 'Maximum Conditional Access policies written to the compact file (0 = no limit).')]
     [ValidateRange(0, 1000)]
-    [int]$CompactConditionalAccessLimit = 50
+    [int]$CompactConditionalAccessLimit = 50,
+
+    [Parameter(HelpMessage = 'Leave control profiles that do not apply to the tenant out of SecureScoreControls.All in the full JSON file.')]
+    [switch]$ExcludeNotApplicable,
+
+    [Parameter(HelpMessage = 'Redact user identifiers (Conditional Access user GUIDs, control-state UPNs and comments, CollectedBy account) in the exports.')]
+    [switch]$Redact,
+
+    [Parameter(HelpMessage = 'National cloud passed to Connect-MgGraph: Global, USGov, USGovDoD, China or Germany. Selects the default GraphBaseUri.')]
+    [ValidateSet('Global', 'USGov', 'USGovDoD', 'China', 'Germany')]
+    [string]$Environment,
+
+    [Parameter(HelpMessage = 'Exit with code 2 when any stage is degraded or returned no data (default: exit 0).')]
+    [switch]$FailOnDegraded
 )
 #endregion Parameters
 
@@ -376,14 +454,202 @@ begin {
         'riskAccepted',
         'alternativeMitigation'
     )
-    $NormalizedGraphBaseUri = $GraphBaseUri.TrimEnd('/')
+    # National cloud selection. The hosts are an allowlist; -GraphBaseUri is validated against the same list.
+    $GraphEnvironmentHosts = [ordered]@{
+        Global   = 'graph.microsoft.com'
+        USGov    = 'graph.microsoft.us'
+        USGovDoD = 'dod-graph.microsoft.us'
+        China    = 'microsoftgraph.chinacloudapi.cn'
+        Germany  = 'graph.microsoft.de'
+    }
+    $resolvedGraphBaseUri = $GraphBaseUri
+    $graphEnvironmentName = $null
+    $hostEnvironmentName = $null
+    $requestedGraphHost = ([System.Uri]$GraphBaseUri.TrimEnd('/')).Host.ToLowerInvariant()
+    foreach ($environmentKey in $GraphEnvironmentHosts.Keys) {
+        if ($GraphEnvironmentHosts[$environmentKey] -eq $requestedGraphHost) {
+            $hostEnvironmentName = $environmentKey
+        }
+    }
+    if ($PSBoundParameters.ContainsKey('Environment')) {
+        if ($PSBoundParameters.ContainsKey('GraphBaseUri')) {
+            if ($hostEnvironmentName -ne $Environment) {
+                throw [System.ArgumentException]::new(("-Environment '{0}' does not match the -GraphBaseUri host '{1}' (expected '{2}')." -f $Environment, $requestedGraphHost, $GraphEnvironmentHosts[$Environment]))
+            }
+        }
+        else {
+            $resolvedGraphBaseUri = 'https://{0}' -f $GraphEnvironmentHosts[$Environment]
+        }
+        $graphEnvironmentName = $Environment
+    }
+    elseif ($null -ne $hostEnvironmentName -and $hostEnvironmentName -ne 'Global') {
+        $graphEnvironmentName = $hostEnvironmentName
+    }
+    $NormalizedGraphBaseUri = $resolvedGraphBaseUri.TrimEnd('/')
+    $ReportedGraphEnvironment = if ($null -ne $graphEnvironmentName) { $graphEnvironmentName } else { 'Global' }
     $ProgressActivity = 'M365 Secure Score Extraction'
     $MaxPaginationPages = 500
     # Kept beside MfaRegistrationSummary. The endpoint returns activity events,
     # not a point-in-time registration-status snapshot.
     $MfaRegistrationActivityDescription = 'Authentication methods user registration activity events for period d30 (Graph reports/authenticationMethods/userRegistrationActivity). This is event activity, not a point-in-time MFA registration status.'
-    $MfaAdoptionDescription = 'Per-user MFA adoption aggregated from Graph reports/authenticationMethods/userRegistrationDetails (current snapshot; counts only, no per-user data is stored).'
+    $MfaAdoptionDescription = 'Per-user MFA adoption aggregated from Graph reports/authenticationMethods/userRegistrationDetails (current snapshot; counts only, no per-user data is stored). The Member* figures exclude guest accounts and are the ones to use for adoption rates; the unprefixed figures include guests. Disabled accounts are still counted because the report does not expose accountEnabled.'
+    $SecureScoreNoDataReason = 'Microsoft Graph returned no Secure Score snapshots (for example a new tenant, or Secure Score has not been calculated yet). No control could be scored, so empty open-control lists do not mean the tenant is clean.'
+    $DataQualityNote = 'A Degraded, NoData or Skipped stage means that data set is missing or incomplete: treat it as unknown, not as empty, none configured or clean.'
+    $RedactedText = '[redacted]'
     $MfaActivityAppOnlySkipReason = 'The userRegistrationActivity report supports delegated permissions only, so it is skipped for application (app-only) sign-ins. Per-user MFA adoption is still collected in MfaAdoptionSummary.'
+
+    # Built-in Microsoft Entra directory roles (name|roleTemplateId), from the Microsoft Entra built-in roles reference
+    # (learn.microsoft.com/entra/identity/role-based-access-control/permissions-reference, December 2026). Conditional
+    # Access policies reference roles by template ID only. The lookup is local, so no extra Graph permission is needed.
+    # Custom roles and roles added later resolve to 'Unknown or custom role'.
+    $BuiltInDirectoryRoleTable = @'
+Agent ID Administrator|db506228-d27e-4b7d-95e5-295956d6615f
+Agent ID Developer|adb2368d-a9be-41b5-8667-d96778e081b0
+Agent Registry Administrator|6b942400-691f-4bf0-9d12-d8a254a2baf5
+AI Administrator|d2562ede-74db-457e-a7b6-544e236ebb61
+AI Reader|1fe13547-53f6-408d-ac04-7f8eed167b38
+Application Administrator|9b895d92-2cd3-44c7-9d02-a6ac2d5ea5c3
+Application Developer|cf1c38e5-3621-4004-a7cb-879624dced7c
+Attack Payload Author|9c6df0f2-1e7c-4dc3-b195-66dfbd24aa8f
+Attack Simulation Administrator|c430b396-e693-46cc-96f3-db01bf8bb62a
+Attribute Assignment Administrator|58a13ea3-c632-46ae-9ee0-9c0d43cd7f3d
+Attribute Assignment Reader|ffd52fa5-98dc-465c-991d-fc073eb59f8f
+Attribute Definition Administrator|8424c6f0-a189-499e-bbd0-26c1753c96d4
+Attribute Definition Reader|1d336d2c-4ae8-42ef-9711-b3604ce3fc2c
+Attribute Log Administrator|5b784334-f94b-471a-a387-e7219fc49ca2
+Attribute Log Reader|9c99539d-8186-4804-835f-fd51ef9e2dcd
+Attribute Provisioning Administrator|ecb2c6bf-0ab6-418e-bd87-7986f8d63bbe
+Attribute Provisioning Reader|422218e4-db15-4ef9-bbe0-8afb41546d79
+Authentication Administrator|c4e39bd9-1100-46d3-8c65-fb160da0071f
+Authentication Extensibility Administrator|25a516ed-2fa0-40ea-a2d0-12923a21473a
+Authentication Extensibility Password Administrator|0b00bede-4072-4d22-b441-e7df02a1ef63
+Authentication Policy Administrator|0526716b-113d-4c15-b2c8-68e3c22b9f80
+Azure DevOps Administrator|e3973bdf-4987-49ae-837a-ba8e231c7286
+Azure Information Protection Administrator|7495fdc4-34c4-4d15-a289-98788ce399fd
+B2C IEF Keyset Administrator|aaf43236-0c0d-4d5f-883a-6955382ac081
+B2C IEF Policy Administrator|3edaf663-341e-4475-9f94-5c398ef6c070
+Billing Administrator|b0f54661-2d74-4c50-afa3-1ec803f12efe
+Cloud App Security Administrator|892c5842-a9a6-463a-8041-72aa08ca3cf6
+Cloud Application Administrator|158c047a-c907-4556-b7ef-446551a6b5f7
+Cloud Device Administrator|7698a772-787b-4ac8-901f-60d6b08affd2
+Compliance Administrator|17315797-102d-40b4-93e0-432062caca18
+Compliance Data Administrator|e6d1a23a-da11-4be4-9570-befc86d067a7
+Conditional Access Administrator|b1be1c3e-b65d-4f19-8427-f6fa0d97feb9
+Customer Delegated Admin Relationship Administrator|fc8ad4e2-40e4-4724-8317-bcda7503ecbf
+Customer Lockbox Access Approver|5c4f9dcd-47dc-4cf7-8c9a-9e4207cbfc91
+Desktop Analytics Administrator|38a96431-2bdf-4b4c-8b6e-5d3d8abac1a4
+Directory Readers|88d8e3e3-8f55-4a1e-953a-9b9898b8876b
+Directory Synchronization Accounts|d29b2b05-8046-44ba-8758-1e26182fcf32
+Directory Writers|9360feb5-f418-4baa-8175-e2a00bac4301
+Domain Name Administrator|8329153b-31d0-4727-b945-745eb3bc5f31
+Dragon Administrator|e93e3737-fa85-474a-aee4-7d3fb86510f3
+Dynamics 365 Administrator|44367163-eba1-44c3-98af-f5787879f96a
+Dynamics 365 Business Central Administrator|963797fb-eb3b-4cde-8ce3-5878b3f32a3f
+Edge Administrator|3f1acade-1e04-4fbc-9b69-f0302cd84aef
+Entra Backup Administrator|b6a27b2b-f905-4b2e-81b5-0d90e0ef1fdb
+Entra Backup Reader|f42252d9-5400-4d7b-b9ef-cc582dbb8577
+Entra SOC Identity Responder|58f930cc-fcf4-4152-852c-1d7dbf502139
+Exchange Administrator|29232cdf-9323-42fd-ade2-1d097af3e4de
+Exchange Backup Administrator|49eb8f75-97e9-4e37-9b2b-6c3ebfcffa31
+Exchange Recipient Administrator|31392ffb-586c-42d1-9346-e59415a2cc4e
+Extended Directory User Administrator|dd13091a-6207-4fc0-82ba-3641e056ab95
+External ID User Flow Administrator|6e591065-9bad-43ed-90f3-e9424366d2f0
+External ID User Flow Attribute Administrator|0f971eea-41eb-4569-a71e-57bb8a3eff1e
+External Identity Provider Administrator|be2f45a1-457d-42af-a067-6ec1fa63bc45
+Fabric Administrator|a9ea8996-122f-4c74-9520-8edcd192826c
+Global Administrator|62e90394-69f5-4237-9190-012177145e10
+Global Reader|f2ef992c-3afb-46b9-b7cf-a126ee74c451
+Global Secure Access Administrator|ac434307-12b9-4fa1-a708-88bf58caabc1
+Global Secure Access Log Reader|843318fb-79a6-4168-9e6f-aa9a07481cc4
+Groups Administrator|fdd7a751-b60b-444a-984c-02652fe8fa1c
+Guest Inviter|95e79109-95c0-4d8e-aee3-d01accf2d47b
+Helpdesk Administrator|729827e3-9c14-49f7-bb1b-9608f156bbb8
+Hybrid Identity Administrator|8ac3fc64-6eca-42ea-9e69-59f4c7b60eb2
+Identity Governance Administrator|45d8d3c5-c802-45c6-b32a-1d70b5e1e86e
+Insights Administrator|eb1f4a8d-243a-41f0-9fbd-c7cdf6c5ef7c
+Insights Analyst|25df335f-86eb-4119-b717-0ff02de207e9
+Insights Business Leader|31e939ad-9672-4796-9c2e-873181342d2d
+Intune Administrator|3a2c62db-5318-420d-8d74-23affee5d9d5
+IoT Device Administrator|2ea5ce4c-b2d8-4668-bd81-3680bd2d227a
+Kaizala Administrator|74ef975b-6605-40af-a5d2-b9539d836353
+Knowledge Administrator|b5a8dcf3-09d5-43a9-a639-8e29ef291470
+Knowledge Manager|744ec460-397e-42ad-a462-8b3f9747a02c
+License Administrator|4d6ac14f-3453-41d0-bef9-a3e0c569773a
+Lifecycle Workflows Administrator|59d46f88-662b-457b-bceb-5c3809e5908f
+Message Center Privacy Reader|ac16e43d-7b2d-40e0-ac05-243ff356ab5b
+Message Center Reader|790c1fb9-7f7d-4f88-86a1-ef1f95c05c1b
+Microsoft 365 Backup Administrator|1707125e-0aa2-4d4d-8655-a7c786c76a25
+Microsoft 365 Migration Administrator|8c8b803f-96e1-4129-9349-20738d9f9652
+Microsoft Entra Joined Device Local Administrator|9f06204d-73c1-4d4c-880a-6edb90606fd8
+Microsoft Graph Data Connect Administrator|ee67aa9c-e510-4759-b906-227085a7fd4d
+Microsoft Hardware Warranty Administrator|1501b917-7653-4ff9-a4b5-203eaf33784f
+Microsoft Hardware Warranty Specialist|281fe777-fb20-4fbb-b7a3-ccebce5b0d96
+Network Administrator|d37c8bed-0711-4417-ba38-b4abe66ce4c2
+Office Apps Administrator|2b745bdf-0803-4d80-aa65-822c4493daac
+Organizational Branding Administrator|92ed04bf-c94a-4b82-9729-b799a7a4c178
+Organizational Data Source Administrator|9d70768a-0cbc-4b4c-aea3-2e124b2477f4
+Organizational Messages Approver|e48398e2-f4bb-4074-8f31-4586725e205b
+Organizational Messages Writer|507f53e4-4e52-4077-abd3-d2e1558b6ea2
+Partner Tier1 Support|4ba39ca4-527c-499a-b93d-d9b492c50246
+Partner Tier2 Support|e00e864a-17c5-4a4b-9c06-f5b95a8d5bd8
+Password Administrator|966707d0-3269-4727-9be2-8c3a10f19b9d
+People Administrator|024906de-61e5-49c8-8572-40335f1e0e10
+Permissions Management Administrator|af78dc32-cf4d-46f9-ba4e-4428526346b5
+Places Administrator|78b0ccd1-afc2-4f92-9116-b41aedd09592
+Power Platform Administrator|11648597-926c-4cf3-9c36-bcebb0ba8dcc
+Printer Administrator|644ef478-e28f-4e28-b9dc-3fdde9aa0b1f
+Printer Technician|e8cef6f1-e4bd-4ea8-bc07-4b8d950f4477
+Privileged Authentication Administrator|7be44c8a-adaf-4e2a-84d6-ab2649e08a13
+Privileged Role Administrator|e8611ab8-c189-46e8-94e1-60213ab1f814
+Purview Workload Content Administrator|3f04f91a-4ad7-4bd3-bcfa-49882ea1a88a
+Purview Workload Content Reader|e07494ad-1654-4dd2-922e-6f81a71bf00f
+Purview Workload Content Writer|02d5655b-c1cf-4e5f-98da-5fb919085bf6
+Reports Reader|4a5d8f65-41da-4de4-8968-e035b65339cf
+Resource Policy Administrator|c0c46a03-c257-4f91-ab71-3c7e59c89d97
+Resource Policy Evaluator|1dae4b79-8aea-40ab-9ad0-30d3ab1fa9c1
+Resource Policy Reader|311877b7-9a2e-4337-81c2-068a250eaa22
+Search Administrator|0964bb5e-9bdb-4d7b-ac29-58e794862a40
+Search Editor|8835291a-918c-4fd7-a9ce-faa49f0cf7d9
+Security Administrator|194ae4cb-b126-40b2-bd5b-6091b380977d
+Security Operator|5f2222b1-57c3-48ba-8ad5-d4759f1fde6f
+Security Reader|5d6b6bb7-de71-4623-b4af-96380a352509
+Service Support Administrator|f023fd81-a637-4b56-95fd-791ac0226033
+SharePoint Administrator|f28a1f50-f6e7-4571-818b-6a12f2af6b6c
+SharePoint Advanced Management Administrator|99009c4a-3b3f-4957-82a9-9d35e12db77e
+SharePoint Backup Administrator|9d3e04ba-3ee4-4d1b-a3a7-9aef423a09be
+SharePoint Embedded Administrator|1a7d78b6-429f-476b-b8eb-35fb715fffd4
+Skype for Business Administrator|75941009-915a-4869-abe7-691bff18279e
+Teams Administrator|69091246-20e8-4a56-aa4d-066075b2a7a8
+Teams Communications Administrator|baf37b3a-610e-45da-9e62-d9d1e5e8914b
+Teams Communications Support Engineer|f70938a0-fc10-4177-9e90-2178f8765737
+Teams Communications Support Specialist|fcf91098-03e3-41a9-b5ba-6f0ec8188a12
+Teams Devices Administrator|3d762c5a-1b6c-493f-843e-55a3b42923d4
+Teams External Collaboration Administrator|2fe872fb-daa8-4afc-8f6c-53c4565cfef4
+Teams Reader|1076ac91-f3d9-41a7-a339-dcdf5f480acc
+Teams Telephony Administrator|aa38014f-0993-46e9-9b45-30501a20909d
+Tenant Creator|112ca1a2-15ad-4102-995e-45b0bc479a6a
+Tenant Governance Administrator|1981f584-96e9-4a6f-95b0-f522373f8fae
+Tenant Governance Reader|e0a4caa6-fe82-443f-b92f-d87341d17b2e
+Tenant Governance Relationship Administrator|b8e31d83-1534-480f-9b10-0338ded51b7e
+Tenant Governance Relationship Reader|124577f8-48ed-456a-839f-13b419002e33
+Usage Summary Reports Reader|75934031-6c7e-415a-99d7-48dbd49e875e
+User Administrator|fe930be7-5e62-47db-91af-98c3a49a38b1
+User Experience Success Manager|27460883-1df1-4691-b032-3b79643e5e63
+Virtual Visits Administrator|e300d9e7-4a2b-4295-9eff-f1c78b36cc98
+Viva Glint Tenant Administrator|0ec3f692-38d6-4d14-9e69-0377ca7797ad
+Viva Goals Administrator|92b086b3-e367-4ef2-b869-1de128fb986e
+Viva Pulse Administrator|87761b17-1ed2-4af3-9acd-92a150038160
+Windows 365 Administrator|11451d60-acb2-45eb-a7d6-43d0f0125c13
+Windows Update Deployment Administrator|32696413-001a-46ae-978c-ce0f6b3620d2
+Yammer Administrator|810a2642-a034-447f-a5e8-41beaa378541
+'@
+    $BuiltInDirectoryRoleNames = @{}
+    foreach ($roleLine in ($BuiltInDirectoryRoleTable -split '[\r\n]+')) {
+        $roleParts = $roleLine.Split('|')
+        if ($roleParts.Count -eq 2) {
+            $BuiltInDirectoryRoleNames[$roleParts[1].Trim().ToLowerInvariant()] = $roleParts[0].Trim()
+        }
+    }
 
     # Authentication option checks run once, before any tenant is touched.
     $useCertificateAuth = (-not [string]::IsNullOrWhiteSpace($CertificateThumbprint)) -or (-not [string]::IsNullOrWhiteSpace($CertificateName))
@@ -403,6 +669,7 @@ begin {
     $skippedTenants = 0
     $failedTenants = 0
     $tenantFailures = [System.Collections.Generic.List[string]]::new()
+    $degradedTenants = [System.Collections.Generic.List[string]]::new()
     $totalStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
     #endregion Configuration
 
@@ -628,6 +895,37 @@ begin {
         }
     }
 
+    function ConvertTo-RetryAfterDelay {
+        # Retry-After is either delta-seconds or an HTTP date (RFC 9110). Returns whole seconds to wait, or $null.
+        [CmdletBinding()]
+        [OutputType([int])]
+        param(
+            [Parameter()]
+            [AllowNull()]
+            [object]$Value,
+
+            [Parameter()]
+            [System.DateTimeOffset]$Now = [System.DateTimeOffset]::UtcNow
+        )
+
+        $text = ([string]$Value).Trim()
+        if ([string]::IsNullOrWhiteSpace($text)) {
+            return $null
+        }
+        $culture = [System.Globalization.CultureInfo]::InvariantCulture
+        $seconds = 0
+        if ([int]::TryParse($text, [System.Globalization.NumberStyles]::None, $culture, [ref]$seconds)) {
+            return $seconds
+        }
+        $when = [System.DateTimeOffset]::MinValue
+        $styles = [System.Globalization.DateTimeStyles]::AssumeUniversal -bor [System.Globalization.DateTimeStyles]::AllowWhiteSpaces
+        if ([System.DateTimeOffset]::TryParse($text, $culture, $styles, [ref]$when)) {
+            $delta = [math]::Ceiling(($when - $Now).TotalSeconds)
+            return [int][math]::Max(0, [math]::Min($delta, [double][int]::MaxValue))
+        }
+        return $null
+    }
+
     function Get-GraphErrorSummary {
         param([System.Management.Automation.ErrorRecord]$ErrorRecord)
 
@@ -666,10 +964,7 @@ begin {
                         }
                     }
                     if ($null -ne $rawRetry) {
-                        $parsedSec = 0
-                        if ([int]::TryParse([string](@($rawRetry)[0]), [ref]$parsedSec) -and $parsedSec -ge 0) {
-                            $retryAfterSeconds = $parsedSec
-                        }
+                        $retryAfterSeconds = ConvertTo-RetryAfterDelay -Value (@($rawRetry)[0])
                     }
                 }
                 catch {
@@ -1014,7 +1309,10 @@ begin {
             [string]$Thumbprint,
 
             [Parameter()]
-            [string]$CertName
+            [string]$CertName,
+
+            [Parameter()]
+            [string]$EnvironmentName
         )
 
         $wantCertificate = (-not [string]::IsNullOrWhiteSpace($Thumbprint)) -or (-not [string]::IsNullOrWhiteSpace($CertName))
@@ -1059,6 +1357,13 @@ begin {
                     }
                 }
 
+                if ($sessionMatches -and -not [string]::IsNullOrWhiteSpace($EnvironmentName)) {
+                    $activeEnvironment = [string](Get-SafePropertyValue -InputObject $context -Name 'Environment')
+                    if (-not [string]::IsNullOrWhiteSpace($activeEnvironment) -and -not [string]::Equals($activeEnvironment, $EnvironmentName, [System.StringComparison]::OrdinalIgnoreCase)) {
+                        $sessionMatches = $false
+                        $mismatchReason = "Active session is in the '$activeEnvironment' cloud instead of '$EnvironmentName'."
+                    }
+                }
                 if ($sessionMatches) {
                     $sessionLabel = Get-GraphPrincipalLabel -Context $context
                     Write-StatusMessage -Message "Reusing active Microsoft Graph session ($sessionLabel, API health check $($matchResult.LatencyMs) ms)."
@@ -1080,6 +1385,9 @@ begin {
                 TenantId    = $TargetTenant
                 NoWelcome   = $true
                 ErrorAction = 'Stop'
+            }
+            if (-not [string]::IsNullOrWhiteSpace($EnvironmentName)) {
+                $connectParams['Environment'] = $EnvironmentName
             }
             if ($wantCertificate) {
                 # Application permissions come from the app registration, so no -Scopes here.
@@ -1446,6 +1754,30 @@ begin {
         return $parsedRank
     }
 
+    function Protect-ControlStateUpdate {
+        # -Redact: removes who changed a control state and the free-text comment, in place. The state and its
+        # timestamp are kept because they decide whether a control is open.
+        [CmdletBinding()]
+        [OutputType([void])]
+        param(
+            [Parameter()]
+            [AllowNull()]
+            [object]$Control
+        )
+
+        foreach ($update in @(Get-SafePropertyValue -InputObject $Control -Name 'controlStateUpdates')) {
+            if ($null -eq $update) {
+                continue
+            }
+            foreach ($fieldName in @('updatedBy', 'comment')) {
+                $fieldValue = Get-SafePropertyValue -InputObject $update -Name $fieldName
+                if (-not [string]::IsNullOrWhiteSpace([string]$fieldValue)) {
+                    Add-ControlAssessmentProperty -InputObject $update -Name $fieldName -Value $RedactedText
+                }
+            }
+        }
+    }
+
     function Get-SecureScoreControlProfile {
         [CmdletBinding()]
         [Alias('Get-SecureScoreControls')]
@@ -1455,11 +1787,22 @@ begin {
             [string]$BaseUri = $NormalizedGraphBaseUri,
 
             [Parameter()]
-            [object]$LatestSecureScore
+            [object]$LatestSecureScore,
+
+            [Parameter()]
+            [switch]$ExcludeNotApplicable,
+
+            [Parameter()]
+            [switch]$Redact
         )
 
         $uri = '{0}/beta/security/secureScoreControlProfiles?$top=200' -f $BaseUri
         $controls = Invoke-GraphCollection -Uri $uri
+        if ($Redact) {
+            foreach ($redactControl in $controls) {
+                Protect-ControlStateUpdate -Control $redactControl
+            }
+        }
 
         # Addressed-state lookup keyed by the normalised state name.
         $addressedSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
@@ -1488,6 +1831,7 @@ begin {
 
         # Catalog profiles absent from the latest controlScores are not applicable.
         $profileById = [System.Collections.Generic.Dictionary[string, object]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        $applicableControls = [System.Collections.Generic.List[object]]::new()
         $notApplicableCount = 0
         foreach ($control in $controls) {
             $profileId = ([string](Get-SafePropertyValue -InputObject $control -Name 'id')).Trim()
@@ -1495,6 +1839,7 @@ begin {
                 $notApplicableCount++
                 continue
             }
+            $applicableControls.Add($control)
             if (-not $profileById.ContainsKey($profileId)) {
                 $profileById[$profileId] = $control
             }
@@ -1598,6 +1943,10 @@ begin {
         }
 
         $openArray = $openList.ToArray()
+        $allControls = $controls
+        if ($ExcludeNotApplicable) {
+            $allControls = $applicableControls.ToArray()
+        }
         $topOpen = @(
             $openArray |
                 Sort-Object -Property @{
@@ -1614,7 +1963,8 @@ begin {
         )
 
         return [pscustomobject]@{
-            All                          = $controls
+            All                          = $allControls
+            TotalProfileCount            = @($controls).Count
             Open                         = $openArray
             TopOpen                      = $topOpen
             ScoredControlCount           = $scoreByControlName.Count
@@ -1628,20 +1978,101 @@ begin {
         }
     }
 
+    function Get-ConditionalAccessRoleName {
+        # Resolves includeRoles/excludeRoles template IDs to built-in role names with the local lookup table.
+        [CmdletBinding()]
+        [OutputType([pscustomobject])]
+        param(
+            [Parameter()]
+            [AllowNull()]
+            [object]$Policy
+        )
+
+        $conditions = Get-SafePropertyValue -InputObject $Policy -Name 'conditions'
+        $usersNode = Get-SafePropertyValue -InputObject $conditions -Name 'users'
+        $resolved = [ordered]@{}
+        foreach ($direction in @('includeRoles', 'excludeRoles')) {
+            $entries = [System.Collections.Generic.List[object]]::new()
+            foreach ($roleId in @(Get-SafePropertyValue -InputObject $usersNode -Name $direction)) {
+                if ($null -eq $roleId -or [string]::IsNullOrWhiteSpace([string]$roleId)) {
+                    continue
+                }
+                $roleKey = ([string]$roleId).Trim().ToLowerInvariant()
+                $roleName = 'Unknown or custom role'
+                if ($BuiltInDirectoryRoleNames.ContainsKey($roleKey)) {
+                    $roleName = $BuiltInDirectoryRoleNames[$roleKey]
+                }
+                $entries.Add([pscustomobject]@{ Id = [string]$roleId; Name = $roleName })
+            }
+            $resolved[$direction.Substring(0, 1).ToUpperInvariant() + $direction.Substring(1)] = $entries.ToArray()
+        }
+        return [pscustomobject]$resolved
+    }
+
+    function Protect-ConditionalAccessUser {
+        # -Redact: replaces user GUIDs in includeUsers/excludeUsers with stable placeholders so the same user can still
+        # be followed across policies. Keywords such as All, None and GuestsOrExternalUsers are kept.
+        [CmdletBinding()]
+        [OutputType([void])]
+        param(
+            [Parameter()]
+            [AllowNull()]
+            [object]$Policy,
+
+            [Parameter(Mandatory = $true)]
+            [System.Collections.Generic.Dictionary[string, string]]$Placeholders
+        )
+
+        $conditions = Get-SafePropertyValue -InputObject $Policy -Name 'conditions'
+        $usersNode = Get-SafePropertyValue -InputObject $conditions -Name 'users'
+        if ($null -eq $usersNode) {
+            return
+        }
+        foreach ($listName in @('includeUsers', 'excludeUsers')) {
+            $values = @(Get-SafePropertyValue -InputObject $usersNode -Name $listName | Where-Object { $null -ne $_ })
+            if ($values.Count -eq 0) {
+                continue
+            }
+            $redactedValues = [System.Collections.Generic.List[string]]::new()
+            foreach ($value in $values) {
+                $parsedGuid = [guid]::Empty
+                if ([guid]::TryParse([string]$value, [ref]$parsedGuid)) {
+                    $guidKey = $parsedGuid.ToString()
+                    if (-not $Placeholders.ContainsKey($guidKey)) {
+                        $Placeholders[$guidKey] = '[redacted-user-{0}]' -f ($Placeholders.Count + 1)
+                    }
+                    $redactedValues.Add($Placeholders[$guidKey])
+                }
+                else {
+                    $redactedValues.Add([string]$value)
+                }
+            }
+            Add-ControlAssessmentProperty -InputObject $usersNode -Name $listName -Value $redactedValues.ToArray()
+        }
+    }
+
     function Get-ConditionalAccessPolicy {
         [CmdletBinding()]
         [Alias('Get-ConditionalAccessPolicies')]
         [OutputType([object[]])]
         param(
             [Parameter()]
-            [string]$BaseUri = $NormalizedGraphBaseUri
+            [string]$BaseUri = $NormalizedGraphBaseUri,
+
+            [Parameter()]
+            [switch]$Redact
         )
 
         $uri = '{0}/v1.0/identity/conditionalAccess/policies?$top=100&$select=id,displayName,state,createdDateTime,modifiedDateTime,conditions,grantControls,sessionControls' -f $BaseUri
         $policies = Invoke-GraphCollection -Uri $uri
 
         $sanitized = [System.Collections.Generic.List[object]]::new($policies.Count)
+        $userPlaceholders = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::OrdinalIgnoreCase)
         foreach ($policy in $policies) {
+            $resolvedRoles = Get-ConditionalAccessRoleName -Policy $policy
+            if ($Redact) {
+                Protect-ConditionalAccessUser -Policy $policy -Placeholders $userPlaceholders
+            }
             $sanitized.Add([pscustomobject]@{
                     DisplayName     = Get-SafePropertyValue -InputObject $policy -Name 'displayName'
                     State           = Get-SafePropertyValue -InputObject $policy -Name 'state'
@@ -1651,6 +2082,7 @@ begin {
                     GrantControls   = Get-SafePropertyValue -InputObject $policy -Name 'grantControls'
                     SessionControls = Get-SafePropertyValue -InputObject $policy -Name 'sessionControls'
                     Id              = Get-SafePropertyValue -InputObject $policy -Name 'id'
+                    ResolvedRoles   = $resolvedRoles
                 })
         }
 
@@ -1663,7 +2095,7 @@ begin {
         [OutputType([pscustomobject])]
         param(
             [Parameter(Mandatory = $true)]
-            [ValidateSet('Succeeded', 'Degraded', 'Skipped')]
+            [ValidateSet('Succeeded', 'Degraded', 'Skipped', 'NoData')]
             [string]$Status,
 
             [Parameter()]
@@ -1829,6 +2261,14 @@ begin {
             $methodCounts = [ordered]@{}
             $defaultMethodCounts = [ordered]@{}
             $userTypeCounts = [ordered]@{}
+            $memberCount = 0
+            $guestCount = 0
+            $memberMfaRegistered = 0
+            $memberMfaCapable = 0
+            $memberPasswordless = 0
+            $memberAdminCount = 0
+            $memberAdminWithoutMfa = 0
+            $guestMfaRegistered = 0
 
             foreach ($record in $records) {
                 if ($null -eq $record) {
@@ -1840,7 +2280,25 @@ begin {
                 $isAdmin = ConvertTo-BooleanValue -Value (Get-SafePropertyValue -InputObject $record -Name 'isAdmin')
                 if ($isRegistered) { $mfaRegistered++ }
                 if ($isCapable) { $mfaCapable++ }
-                if (ConvertTo-BooleanValue -Value (Get-SafePropertyValue -InputObject $record -Name 'isPasswordlessCapable')) { $passwordlessCapable++ }
+                $isPasswordless = ConvertTo-BooleanValue -Value (Get-SafePropertyValue -InputObject $record -Name 'isPasswordlessCapable')
+                if ($isPasswordless) { $passwordlessCapable++ }
+                # Members are every account not reported as a guest. userRegistrationDetails has no accountEnabled
+                # property, so disabled accounts are included in both the all-users and the member figures.
+                $isGuest = [string]::Equals(([string](Get-SafePropertyValue -InputObject $record -Name 'userType')).Trim(), 'guest', [System.StringComparison]::OrdinalIgnoreCase)
+                if ($isGuest) {
+                    $guestCount++
+                    if ($isRegistered) { $guestMfaRegistered++ }
+                }
+                else {
+                    $memberCount++
+                    if ($isRegistered) { $memberMfaRegistered++ }
+                    if ($isCapable) { $memberMfaCapable++ }
+                    if ($isPasswordless) { $memberPasswordless++ }
+                    if ($isAdmin) {
+                        $memberAdminCount++
+                        if (-not $isRegistered) { $memberAdminWithoutMfa++ }
+                    }
+                }
                 if (ConvertTo-BooleanValue -Value (Get-SafePropertyValue -InputObject $record -Name 'isSsprRegistered')) { $ssprRegistered++ }
                 if (ConvertTo-BooleanValue -Value (Get-SafePropertyValue -InputObject $record -Name 'isSsprEnabled')) { $ssprEnabled++ }
                 if (ConvertTo-BooleanValue -Value (Get-SafePropertyValue -InputObject $record -Name 'isSsprCapable')) { $ssprCapable++ }
@@ -1863,6 +2321,13 @@ begin {
                 $capablePercent = [math]::Round(($mfaCapable * 100.0) / $total, 1)
             }
 
+            $memberRegisteredPercent = $null
+            $memberCapablePercent = $null
+            if ($memberCount -gt 0) {
+                $memberRegisteredPercent = [math]::Round(($memberMfaRegistered * 100.0) / $memberCount, 1)
+                $memberCapablePercent = [math]::Round(($memberMfaCapable * 100.0) / $memberCount, 1)
+            }
+
             $summary = [pscustomobject]@{
                 Source                  = 'reports/authenticationMethods/userRegistrationDetails'
                 TotalUsers              = $total
@@ -1881,6 +2346,17 @@ begin {
                 MethodsRegisteredCounts = (ConvertTo-SortedCountTable -Table $methodCounts)
                 DefaultMfaMethodCounts  = (ConvertTo-SortedCountTable -Table $defaultMethodCounts)
                 UserTypeCounts          = (ConvertTo-SortedCountTable -Table $userTypeCounts)
+                MemberUserCount         = $memberCount
+                GuestUserCount          = $guestCount
+                MemberMfaRegisteredCount   = $memberMfaRegistered
+                MemberMfaRegisteredPercent = $memberRegisteredPercent
+                MemberMfaCapableCount      = $memberMfaCapable
+                MemberMfaCapablePercent    = $memberCapablePercent
+                MemberPasswordlessCapableCount = $memberPasswordless
+                MemberAdminCount           = $memberAdminCount
+                MemberAdminWithoutMfaCount = $memberAdminWithoutMfa
+                GuestMfaRegisteredCount    = $guestMfaRegistered
+                MemberFiguresNote          = 'Member figures exclude guest accounts. Disabled accounts are still counted because userRegistrationDetails does not expose accountEnabled.'
             }
             return [pscustomobject]@{
                 Summary   = $summary
@@ -1896,6 +2372,59 @@ begin {
                 Error     = $_.Exception.Message
             }
         }
+    }
+
+    function ConvertTo-CompactSecureScoreLatest {
+        # Compact file only: the per-control description is generic Microsoft text repeated for every control, so it is
+        # dropped. Name, score, percentage, category and the tenant-specific implementationStatus are kept.
+        [CmdletBinding()]
+        [OutputType([object])]
+        param(
+            [Parameter()]
+            [AllowNull()]
+            [object]$Latest
+        )
+
+        if ($null -eq $Latest) {
+            return $null
+        }
+        $scores = Get-SafePropertyValue -InputObject $Latest -Name 'controlScores'
+        if ($null -eq $scores) {
+            return $Latest
+        }
+        $trimmed = [System.Collections.Generic.List[object]]::new()
+        foreach ($entry in @($scores)) {
+            if ($null -eq $entry) {
+                continue
+            }
+            if ($entry -is [System.Collections.IDictionary]) {
+                $entryCopy = [ordered]@{}
+                foreach ($entryKey in $entry.Keys) {
+                    if (-not [string]::Equals([string]$entryKey, 'description', [System.StringComparison]::OrdinalIgnoreCase)) {
+                        $entryCopy[$entryKey] = $entry[$entryKey]
+                    }
+                }
+                $trimmed.Add($entryCopy)
+            }
+            else {
+                $trimmed.Add(($entry | Select-Object -Property * -ExcludeProperty description))
+            }
+        }
+        if ($Latest -is [System.Collections.IDictionary]) {
+            $latestCopy = [ordered]@{}
+            foreach ($latestKey in $Latest.Keys) {
+                if ([string]$latestKey -eq 'controlScores') {
+                    $latestCopy[$latestKey] = $trimmed.ToArray()
+                }
+                else {
+                    $latestCopy[$latestKey] = $Latest[$latestKey]
+                }
+            }
+            return $latestCopy
+        }
+        $latestObject = $Latest | Select-Object -Property * -ExcludeProperty controlScores
+        $latestObject | Add-Member -MemberType NoteProperty -Name 'controlScores' -Value $trimmed.ToArray() -Force
+        return $latestObject
     }
 
     function ConvertTo-SecureScoreSummary {
@@ -1952,8 +2481,19 @@ begin {
         }
         $caCompact = @(
             $caSource |
-                Select-Object -Property DisplayName, State, CreatedDate, ModifiedDate, Conditions, GrantControls, SessionControls
+                Select-Object -Property DisplayName, State, CreatedDate, ModifiedDate, Conditions, GrantControls, SessionControls, ResolvedRoles
         )
+        $compactLatest = ConvertTo-CompactSecureScoreLatest -Latest $SecurityData.SecureScore.Latest
+        $totalProfileCount = Get-SafePropertyValue -InputObject $SecurityData.SecureScoreControls -Name 'TotalProfileCount'
+        if ($null -eq $totalProfileCount) {
+            $totalProfileCount = @($SecurityData.SecureScoreControls.All).Count
+        }
+        $unknownControls = @(@(Get-SafePropertyValue -InputObject $SecurityData.SecureScoreControls -Name 'Unknown') | Where-Object { $null -ne $_ })
+        $compactOptions = [ordered]@{}
+        foreach ($optionKey in @($SecurityData.ExportOptions.Keys)) {
+            $compactOptions[$optionKey] = $SecurityData.ExportOptions[$optionKey]
+        }
+        $compactOptions['CompactTrimmedFields'] = @('SecureScore.Latest.controlScores[].description')
 
         return [pscustomobject]@{
             Tenant                 = $SecurityData.Tenant
@@ -1961,7 +2501,7 @@ begin {
             CollectionDate         = $SecurityData.CollectionDate
             CollectedBy            = $SecurityData.CollectedBy
             SecureScore            = @{
-                Latest         = $SecurityData.SecureScore.Latest
+                Latest         = $compactLatest
                 HistorySummary = @{
                     Count      = $historyItems.Count
                     OldestDate = $oldestDate
@@ -1969,7 +2509,7 @@ begin {
                 }
             }
             SecureScoreControls    = @{
-                TotalCount                   = @($SecurityData.SecureScoreControls.All).Count
+                TotalCount                   = $totalProfileCount
                 OpenCount                    = @($SecurityData.SecureScoreControls.Open).Count
                 ScoredControlCount           = $SecurityData.SecureScoreControls.ScoredControlCount
                 OpenControlCount             = $SecurityData.SecureScoreControls.OpenControlCount
@@ -1979,6 +2519,7 @@ begin {
                 UnknownMaxCount              = Get-SafePropertyValue -InputObject $SecurityData.SecureScoreControls -Name 'UnknownMaxCount'
                 TotalPointsAvailable         = $SecurityData.SecureScoreControls.TotalPointsAvailable
                 TopOpen                      = $topOpenProjected.ToArray()
+                Unknown                      = $unknownControls
             }
             ConditionalAccess      = $caCompact
             ConditionalAccessTotalCount = $caTotalCount
@@ -1989,7 +2530,26 @@ begin {
             MfaAdoptionSummary     = Get-SafePropertyValue -InputObject $SecurityData -Name 'MfaAdoptionSummary'
             MfaAdoptionSummaryDescription = Get-SafePropertyValue -InputObject $SecurityData -Name 'MfaAdoptionSummaryDescription'
             StageStatus            = Get-SafePropertyValue -InputObject $SecurityData -Name 'StageStatus'
+            Redacted               = Get-SafePropertyValue -InputObject $SecurityData -Name 'Redacted'
+            ExportOptions          = $compactOptions
+            DataQuality            = Get-SafePropertyValue -InputObject $SecurityData -Name 'DataQuality'
         }
+    }
+
+    function Protect-AccountLabel {
+        # -Redact: keeps the domain of a user principal name so the tenant context is still readable.
+        [CmdletBinding()]
+        [OutputType([string])]
+        param(
+            [Parameter()]
+            [AllowNull()]
+            [string]$Label
+        )
+
+        if ([string]::IsNullOrWhiteSpace($Label)) {
+            return $Label
+        }
+        return ($Label -replace '^[^@\s]+@', ($RedactedText + '@'))
     }
     #endregion Helper functions
 
@@ -2025,6 +2585,7 @@ process {
     $stagesSucceeded = 0
     $stagesDegraded = 0
     $stagesSkipped = 0
+    $stagesNoData = 0
 
     try {
         # Path resolution lives inside the try block so a bad path fails only this tenant.
@@ -2061,15 +2622,19 @@ process {
         }
 
         Write-Progress -Id 1 -Activity $ProgressActivity -Status "Authenticating to '$targetTenant'..." -PercentComplete 5
-        $context = Connect-TargetTenantGraph -TargetTenant $targetTenant -Scopes $RequiredScopes -BaseUri $NormalizedGraphBaseUri -Force:$ForceReconnect -DeviceCode:$UseDeviceCode -AppClientId $ClientId -Thumbprint $CertificateThumbprint -CertName $CertificateName
+        $context = Connect-TargetTenantGraph -TargetTenant $targetTenant -Scopes $RequiredScopes -BaseUri $NormalizedGraphBaseUri -Force:$ForceReconnect -DeviceCode:$UseDeviceCode -AppClientId $ClientId -Thumbprint $CertificateThumbprint -CertName $CertificateName -EnvironmentName $graphEnvironmentName
         $isAppOnlySession = ([string](Get-SafePropertyValue -InputObject $context -Name 'AuthType') -eq 'AppOnly')
 
+        $collectedByLabel = Get-GraphPrincipalLabel -Context $context
+        if ($Redact) {
+            $collectedByLabel = Protect-AccountLabel -Label $collectedByLabel
+        }
         $stageStatus = [ordered]@{}
         $securityData = [pscustomobject]@{
             Tenant                            = $targetTenant
             CollectionDate                    = $null
             TenantId                          = $context.TenantId
-            CollectedBy                       = Get-GraphPrincipalLabel -Context $context
+            CollectedBy                       = $collectedByLabel
             SecureScore                       = $null
             SecureScoreControls               = $null
             ConditionalAccess                 = $null
@@ -2079,6 +2644,13 @@ process {
             MfaAdoptionSummary                = $null
             MfaAdoptionSummaryDescription     = $MfaAdoptionDescription
             StageStatus                       = $stageStatus
+            Redacted                          = [bool]$Redact
+            ExportOptions                     = [ordered]@{
+                Redacted             = [bool]$Redact
+                ExcludeNotApplicable = [bool]$ExcludeNotApplicable
+                GraphEnvironment     = $ReportedGraphEnvironment
+            }
+            DataQuality                       = $null
         }
 
         # Stage 1: Secure Score (core: a failure aborts this tenant and keeps the _partial file)
@@ -2087,8 +2659,15 @@ process {
         $stageTimer = [System.Diagnostics.Stopwatch]::StartNew()
         $securityData.SecureScore = Get-SecureScoreData -HistoryCount $ScoreHistoryCount -BaseUri $NormalizedGraphBaseUri
         $stageTimer.Stop()
-        $stagesSucceeded++
-        $stageStatus['SecureScore'] = Get-StageStatusRecord -Status 'Succeeded' -ItemCount @($securityData.SecureScore.History).Count
+        $secureScoreRecordCount = @($securityData.SecureScore.History).Count
+        if ($secureScoreRecordCount -eq 0) {
+            $stagesNoData++
+            $stageStatus['SecureScore'] = Get-StageStatusRecord -Status 'NoData' -Reason $SecureScoreNoDataReason -ItemCount 0
+        }
+        else {
+            $stagesSucceeded++
+            $stageStatus['SecureScore'] = Get-StageStatusRecord -Status 'Succeeded' -ItemCount $secureScoreRecordCount
+        }
         Write-StatusMessage -Level Detail -Message ("Completed Secure Score history ({0} records) in {1:N1}s." -f @($securityData.SecureScore.History).Count, $stageTimer.Elapsed.TotalSeconds)
         Save-PartialData -SecurityData $securityData -OutputPath $resolvedDataFile -Stage 'secure-score'
 
@@ -2096,14 +2675,18 @@ process {
         Write-Progress -Id 1 -Activity $ProgressActivity -Status '[2/6] Collecting Secure Score control profiles...' -PercentComplete 28
         Write-StatusMessage -Message '[2/6] Collecting Secure Score control profiles...'
         $stageTimer = [System.Diagnostics.Stopwatch]::StartNew()
-        $securityData.SecureScoreControls = Get-SecureScoreControlProfile -BaseUri $NormalizedGraphBaseUri -LatestSecureScore $securityData.SecureScore.Latest
+        $securityData.SecureScoreControls = Get-SecureScoreControlProfile -BaseUri $NormalizedGraphBaseUri -LatestSecureScore $securityData.SecureScore.Latest -ExcludeNotApplicable:$ExcludeNotApplicable -Redact:$Redact
         $stageTimer.Stop()
         $stagesSucceeded++
         $controlSummary = $securityData.SecureScoreControls
-        $stageStatus['ControlProfiles'] = Get-StageStatusRecord -Status 'Succeeded' -ItemCount @($controlSummary.All).Count
+        $controlProfileReason = $null
+        if ($secureScoreRecordCount -eq 0) {
+            $controlProfileReason = 'No Secure Score snapshot was available, so no control could be scored and the open-control list is empty only because nothing was scored.'
+        }
+        $stageStatus['ControlProfiles'] = Get-StageStatusRecord -Status 'Succeeded' -Reason $controlProfileReason -ItemCount $controlSummary.TotalProfileCount
         Write-StatusMessage -Level Detail -Message (
             'Retrieved {0} catalog controls ({1} scored, {2} open, {3} fully achieved, {4} addressed with points remaining, {5} not applicable, {6} unknown max score, {7} points available) in {8:N1}s.' -f @(
-                @($controlSummary.All).Count,
+                $controlSummary.TotalProfileCount,
                 $controlSummary.ScoredControlCount,
                 $controlSummary.OpenControlCount,
                 $controlSummary.FullyAchievedCount,
@@ -2121,7 +2704,7 @@ process {
         Write-StatusMessage -Message '[3/6] Collecting Conditional Access policies...'
         $stageTimer = [System.Diagnostics.Stopwatch]::StartNew()
         try {
-            $securityData.ConditionalAccess = Get-ConditionalAccessPolicy -BaseUri $NormalizedGraphBaseUri
+            $securityData.ConditionalAccess = Get-ConditionalAccessPolicy -BaseUri $NormalizedGraphBaseUri -Redact:$Redact
             $stagesSucceeded++
             $stageStatus['ConditionalAccess'] = Get-StageStatusRecord -Status 'Succeeded' -ItemCount @($securityData.ConditionalAccess).Count
         }
@@ -2209,6 +2792,16 @@ process {
         # Finalize and write JSON output(s) - skips a redundant final _partial disk write
         # because the final file is written immediately and _partial is removed next.
         Write-Progress -Id 1 -Activity $ProgressActivity -Status 'Writing JSON export files...' -PercentComplete 96
+        $degradedStageNames = @(foreach ($stageKey in $stageStatus.Keys) { if ($stageStatus[$stageKey].Status -eq 'Degraded') { $stageKey } })
+        $noDataStageNames = @(foreach ($stageKey in $stageStatus.Keys) { if ($stageStatus[$stageKey].Status -eq 'NoData') { $stageKey } })
+        $skippedStageNames = @(foreach ($stageKey in $stageStatus.Keys) { if ($stageStatus[$stageKey].Status -eq 'Skipped') { $stageKey } })
+        $securityData.DataQuality = [ordered]@{
+            Complete       = (($degradedStageNames.Count + $noDataStageNames.Count) -eq 0)
+            DegradedStages = $degradedStageNames
+            NoDataStages   = $noDataStageNames
+            SkippedStages  = $skippedStageNames
+            Note           = $DataQualityNote
+        }
         $securityData.CollectionDate = (Get-Date).ToString('o')
 
         $fullBytes = Write-JsonFile -InputObject $securityData -FilePath $resolvedDataFile -Depth 12
@@ -2256,6 +2849,11 @@ process {
             }
         )
 
+        $adoptionSummary = $securityData.MfaAdoptionSummary
+        if (($stagesDegraded + $stagesNoData) -gt 0) {
+            $degradedTenants.Add($targetTenant)
+        }
+
         [pscustomobject]@{
             Tenant                       = $securityData.Tenant
             TenantId                     = $securityData.TenantId
@@ -2285,6 +2883,15 @@ process {
             MfaRegisteredCount           = $adoptionRegistered
             MfaCapableCount              = $adoptionCapable
             StageErrors                  = $stageErrors
+            StagesNoData                 = $stagesNoData
+            Redacted                     = [bool]$Redact
+            MfaMemberUserCount           = Get-SafePropertyValue -InputObject $adoptionSummary -Name 'MemberUserCount'
+            MfaMemberRegisteredCount     = Get-SafePropertyValue -InputObject $adoptionSummary -Name 'MemberMfaRegisteredCount'
+            MfaMemberRegisteredPercent   = Get-SafePropertyValue -InputObject $adoptionSummary -Name 'MemberMfaRegisteredPercent'
+            MfaMemberCapableCount        = Get-SafePropertyValue -InputObject $adoptionSummary -Name 'MemberMfaCapableCount'
+            MfaMemberCapablePercent      = Get-SafePropertyValue -InputObject $adoptionSummary -Name 'MemberMfaCapablePercent'
+            MfaMemberAdminWithoutMfaCount = Get-SafePropertyValue -InputObject $adoptionSummary -Name 'MemberAdminWithoutMfaCount'
+            MfaGuestUserCount            = Get-SafePropertyValue -InputObject $adoptionSummary -Name 'GuestUserCount'
         }
     }
     catch {
@@ -2314,11 +2921,15 @@ end {
     #region Cleanup
     $totalStopwatch.Stop()
     Write-StatusMessage -Message ("Extraction summary - Processed: {0}; Skipped: {1}; Failed: {2}; Total elapsed: {3:N1}s." -f $processedTenants, $skippedTenants, $failedTenants, $totalStopwatch.Elapsed.TotalSeconds)
-    if ($failedTenants -eq 0) {
-        $global:LASTEXITCODE = 0
+    if ($failedTenants -gt 0) {
+        $global:LASTEXITCODE = 1
+    }
+    elseif ($FailOnDegraded -and $degradedTenants.Count -gt 0) {
+        $global:LASTEXITCODE = 2
+        Write-Warning ("-FailOnDegraded: a stage was degraded or returned no data for {0} tenant(s): {1}. Exit code 2." -f $degradedTenants.Count, ($degradedTenants -join ', '))
     }
     else {
-        $global:LASTEXITCODE = 1
+        $global:LASTEXITCODE = 0
     }
 
     if ($transcriptStarted) {

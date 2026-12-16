@@ -5,7 +5,14 @@ The tenant data includes:
 - Secure Score control profiles (200+ security controls, including open/not completed controls)
 - Conditional Access policies with state, conditions, grant controls, and session controls
 - Security defaults status (enabled/disabled)
-- MFA registration summary (registration and capability statistics)
+- MFA registration activity summary and per-user MFA adoption (MfaAdoptionSummary, with members-only figures)
+- Data quality (StageStatus and DataQuality) and export options (Redacted, ExportOptions)
+
+## Data notes (read before analysing)
+- MFA adoption: use the members-only figures in `MfaAdoptionSummary` (`MemberMfaRegisteredPercent`, `MemberMfaCapablePercent`, `MemberAdminWithoutMfaCount`), not the all-users percentages. The all-users figures include guest accounts (`GuestUserCount`) and understate member adoption. Disabled accounts are still counted.
+- Missing data: check `StageStatus` and `DataQuality` first. A stage with status `Degraded`, `Skipped` or `NoData` is missing data. Do not report it as "no policies", "nothing configured" or a clean result (`NoData` on SecureScore means nothing was scored).
+- Truncation and unknowns: if `ConditionalAccessTruncated` is true, only the first policies are listed (see `ConditionalAccessTotalCount`). Controls in `Unknown` (`UnknownMaxCount`) have no known maximum score, so do not count them as open or achieved.
+- Identifiers: Conditional Access `ResolvedRoles` gives built-in role names for role GUIDs; other GUIDs are IDs only. If `Redacted` is true, user identifiers were removed on purpose.
 
 Deliver an in-depth, educational report that helps users understand WHY things matter and HOW to fix them:
 
