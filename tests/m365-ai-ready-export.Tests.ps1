@@ -333,6 +333,19 @@ Describe 'm365-ai-ready-export' {
             Assert-Equal $licensing.PrereqReadyPercent 100 'PrereqReadyPercent uses enabled member users, so 1 of 1 members is 100%.'
         }
 
+        It 'rejects directories, non-filesystem destinations and files used as parent directories' {
+            foreach ($path in @([System.IO.Path]::GetTempPath().TrimEnd('\', '/'), 'Env:\PATH', "$scriptPath\report.json", '.\missing-folder\')) {
+                $failure = $null
+                try {
+                    $null = Resolve-OutputFilePath -Path $path
+                }
+                catch {
+                    $failure = $_.Exception.Message
+                }
+                Assert-True ($failure -like '*OutputPath*') "Expected an actionable error for '$path'."
+            }
+        }
+
         It 'resolves output paths with spaces without creating directories prematurely and enforces Child parameter set' {
             $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("ai-ready-path test-" + [guid]::NewGuid().ToString('N'))
             $targetFile = Join-Path $tempDir 'Sub Folder [2026]\Contoso AI Readiness.json'
@@ -1520,6 +1533,29 @@ Assert-True ($labelAdvanced.LabelPoliciesPublished -ne 0) 'A missing label count
             Assert-Equal $countsOnly.SharePointOneDrive.OmittedSiteRowCount 2 'SiteCountsOnly records how many rows were omitted.'
             Assert-Equal $countsOnly.SharePointOneDrive.TotalSiteCount 2 'Aggregate counts stay in place.'
             Assert-Equal $countsOnly.SharePointOneDrive.SiteInventoryDetail 'counts-only' 'The section records counts-only mode.'
+        }
+
+        It 'counts null inventory as zero without removing unrelated site lists' {
+            $report = [ordered]@{
+                SharePointOneDrive = [pscustomobject]@{ Sites = $null }
+                Other = [ordered]@{ Sites = @('keep') }
+            }
+            $result = Protect-ReadinessExport -Report $report -SiteCountsOnly
+            Assert-Equal $result.SharePointOneDrive.OmittedSiteRowCount 0 'Null is not a site row.'
+            Assert-True ($result.SharePointOneDrive.Sites -is [array]) 'Sites stays an array.'
+            Assert-Equal $result.Other.Sites[0] 'keep' 'Other site lists are preserved.'
+        }
+
+        It 'omits site rows before anonymizing without changing the scoring input' {
+            $report = [ordered]@{
+                SharePointOneDrive = [ordered]@{ Sites = @([ordered]@{ Url = 'https://contoso.sharepoint.com/sites/demo' }) }
+                Metadata = [ordered]@{ ExecutingAdmin = 'alex@contoso.com' }
+            }
+            $result = Protect-ReadinessExport -Report $report -SiteCountsOnly -Anonymize
+            Assert-Equal $result.SharePointOneDrive.OmittedSiteRowCount 1 'One row omitted.'
+            Assert-Equal $result.SharePointOneDrive.Sites.Count 0 'No sites exported.'
+            Assert-Equal $report.SharePointOneDrive.Sites.Count 1 'Source inventory remains intact.'
+            Assert-True ($result.Metadata.ExecutingAdmin -ne 'alex@contoso.com') 'Admin is anonymized.'
         }
 
         It 'binds the new parameters without starting a sign-in' {

@@ -60,7 +60,7 @@ It does read configuration and aggregate usage:
 
 One JSON file on the machine that ran the script. Nothing is uploaded.
 
-The default path is `.\AIReadiness_yyyyMMdd_HHmmss.json` in the current directory. `-OutputPath` overrides it. `-WhatIf` resolves the path and does not write the file.
+The default path is `.\AIReadiness_yyyyMMdd_HHmmss.json` in the current directory. `-OutputPath` must name a filesystem file. The exporter rejects directories and file-as-parent conflicts before sign-in. Missing folders are created only after write approval. `-WhatIf` still runs collection but does not write the report.
 
 The console also prints a short summary object: `OutputPath`, `ReportWritten`, `OverallScore`, `OverallReadiness`, `ProcessedSections`, `PartialSections`, `SkippedSections`, `FailedCollectors`, and `ExitCode`.
 
@@ -422,7 +422,7 @@ Not hashed, and worth knowing before you send the file:
 - User counts and device counts.
 - Copilot and Office report aggregates. Per-user report rows are not in the file.
 
-`-SiteCountsOnly` removes the `SharePointOneDrive.Sites` array from the written file and records `OmittedSiteRowCount`, `SiteInventoryDetail` `counts-only`, and a note. Totals already computed (`TotalSiteCount`, OneDrive counts, `SharePointExposureAdvanced` counts) stay. Scoring has already used the collected rows, so `-SiteCountsOnly` does not change the score. Use it when the reviewer should not receive per-site URLs at all. It can be combined with `-Anonymize`. `-Anonymize` does not change the score either.
+`-SiteCountsOnly` writes `SharePointOneDrive.Sites` as an empty array without copying individual rows into the export. It records `OmittedSiteRowCount` (zero for a null inventory), `SiteInventoryDetail` `counts-only`, and a note. Totals already computed (`TotalSiteCount`, OneDrive counts, `SharePointExposureAdvanced` counts) stay. Scoring has already used the collected rows, so `-SiteCountsOnly` does not change the score or reduce collection time. It can be combined with `-Anonymize`.
 
 `Metadata.Anonymized` and `Metadata.SiteInventoryDetail` (`full` or `counts-only`) record what was applied.
 

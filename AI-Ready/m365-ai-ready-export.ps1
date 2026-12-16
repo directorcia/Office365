@@ -28,7 +28,8 @@
 
 .PARAMETER OutputPath
     Destination for the consolidated JSON report. Relative paths are resolved
-    from the current location. Parent directories are created when approved.
+    from the current filesystem location. Specify a file, not a directory.
+    Parent directories are created only when the write is approved.
 
 .PARAMETER GraphClientId
     Entra application client ID used for Microsoft Graph sign-in. Alias: -ClientId.
@@ -234,6 +235,9 @@
     PartialSections, SkippedSections, FailedCollectors, and ExitCode.
 
 .NOTES
+    Change: Validate report destinations before sign-in and skip copying
+    omitted site rows during counts-only exports.
+
     Requires PowerShell 7.0 or later. The default Microsoft Graph sign-in is
     interactive device code. -NonInteractive/-Headless with a certificate, or an
     existing Connect-MgGraph session, runs without a prompt. Optional
@@ -331,6 +335,7 @@ param(
 
     [Parameter(ParameterSetName = 'Standard')]
     [ValidateNotNullOrEmpty()]
+    [ValidateScript({ -not [string]::IsNullOrWhiteSpace($_) }, ErrorMessage = 'OutputPath must contain a file name.')]
     [string]$OutputPath = ".\AIReadiness_$(Get-Date -Format 'yyyyMMdd_HHmmss').json",
 
     [Parameter(ParameterSetName = 'Standard')]
@@ -528,12 +533,28 @@ function Write-Reassurance {
 function Resolve-OutputFilePath {
     param([Parameter(Mandatory)][string]$Path)
 
-    $currentLocation = (Get-Location).Path
-    $resolvedPath = if ([System.IO.Path]::IsPathRooted($Path)) {
-        [System.IO.Path]::GetFullPath($Path)
+    $provider = $drive = $null
+    try {
+        # Resolve relative paths against the PowerShell location, not the process working directory.
+        $resolvedPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(
+            $Path, [ref]$provider, [ref]$drive
+        )
     }
-    else {
-        [System.IO.Path]::GetFullPath((Join-Path -Path $currentLocation -ChildPath $Path))
+    catch {
+        throw "Cannot resolve OutputPath '$Path'. Check the drive and path. $($_.Exception.Message)"
+    }
+    if ($provider.Name -ne 'FileSystem' -or $Path -match '[\\/]$' -or [System.IO.Directory]::Exists($resolvedPath)) {
+        throw "OutputPath '$Path' must name a filesystem file, not a directory or another provider."
+    }
+    if ([System.IO.Path]::GetFileName($resolvedPath).IndexOfAny([System.IO.Path]::GetInvalidFileNameChars()) -ge 0) {
+        throw "OutputPath '$Path' contains invalid filename characters. Choose a valid report name."
+    }
+    $parent = [System.IO.Path]::GetDirectoryName($resolvedPath)
+    while ($parent -and -not [System.IO.Directory]::Exists($parent)) {
+        if ([System.IO.File]::Exists($parent)) {
+            throw "Cannot create OutputPath '$Path': '$parent' is a file. Choose a different parent directory."
+        }
+        $parent = [System.IO.Path]::GetDirectoryName($parent)
     }
 
     return $resolvedPath
@@ -2384,22 +2405,19 @@ function ConvertTo-AnonymizedNode {
 }
 
 function Copy-ExportNode {
-    param([AllowNull()]$Node)
+    param(
+        [AllowNull()]$Node,
+        [switch]$SiteCountsOnly,
+        [switch]$OmitSites
+    )
 
     if ($null -eq $Node) { return $null }
     if ($Node -is [string] -or $Node -is [System.ValueType] -or $Node -is [datetime] -or $Node -is [datetimeoffset] -or $Node -is [enum]) {
         return $Node
     }
 
-    if ($Node -is [System.Collections.IDictionary]) {
-        $copy = [ordered]@{}
-        foreach ($key in @($Node.Keys)) {
-            $copy[[string]$key] = Copy-ExportNode -Node $Node[$key]
-        }
-        return $copy
-    }
-
-    if (($Node -is [System.Collections.IEnumerable]) -and -not ($Node -is [string])) {
+    $isDictionary = $Node -is [System.Collections.IDictionary]
+    if (-not $isDictionary -and $Node -is [System.Collections.IEnumerable]) {
         $items = [System.Collections.Generic.List[object]]::new()
         foreach ($item in @($Node)) {
             $items.Add((Copy-ExportNode -Node $item)) | Out-Null
@@ -2407,11 +2425,30 @@ function Copy-ExportNode {
         return ,$items.ToArray()
     }
 
-    $objectCopy = [ordered]@{}
-    foreach ($property in @($Node.PSObject.Properties)) {
-        $objectCopy[$property.Name] = Copy-ExportNode -Node $property.Value
+    $copy = [ordered]@{}
+    if ($isDictionary) {
+        $entries = $Node.GetEnumerator()
     }
-    return $objectCopy
+    else {
+        $entries = $Node.PSObject.Properties
+    }
+    foreach ($entry in $entries) {
+        $key = if ($isDictionary) { [string]$entry.Key } else { $entry.Name }
+        $value = $entry.Value
+        # Only SharePointOneDrive.Sites is omitted. Other sections can also have a Sites key.
+        if ($OmitSites -and $key -eq 'Sites') {
+            $omittedCount = if ($null -eq $value) { 0 } else { @($value).Count }
+            $copy[$key] = @()
+            continue
+        }
+        $copy[$key] = Copy-ExportNode -Node $value -OmitSites:($SiteCountsOnly -and $key -eq 'SharePointOneDrive')
+    }
+    if ($OmitSites -and $copy.Contains('Sites')) {
+        $copy['SiteInventoryDetail'] = 'counts-only'
+        $copy['OmittedSiteRowCount'] = $omittedCount
+        $copy['SiteDetailNote'] = 'Per-site rows were omitted by -SiteCountsOnly. Aggregate counts in this section and in SharePointExposureAdvanced are unchanged.'
+    }
+    return $copy
 }
 
 function Protect-ReadinessExport {
@@ -2421,17 +2458,7 @@ function Protect-ReadinessExport {
         [switch]$SiteCountsOnly
     )
 
-    $copy = Copy-ExportNode -Node $Report
-    if ($SiteCountsOnly -and ($copy -is [System.Collections.IDictionary]) -and $copy.Contains('SharePointOneDrive')) {
-        $sharePoint = $copy['SharePointOneDrive']
-        if ($sharePoint -is [System.Collections.IDictionary] -and $sharePoint.Contains('Sites')) {
-            $omittedCount = @($sharePoint['Sites']).Count
-            $sharePoint['Sites'] = @()
-            $sharePoint['SiteInventoryDetail'] = 'counts-only'
-            $sharePoint['OmittedSiteRowCount'] = $omittedCount
-            $sharePoint['SiteDetailNote'] = 'Per-site rows were omitted by -SiteCountsOnly. Aggregate counts in this section and in SharePointExposureAdvanced are unchanged.'
-        }
-    }
+    $copy = Copy-ExportNode -Node $Report -SiteCountsOnly:$SiteCountsOnly
 
     if ($Anonymize) {
         return (ConvertTo-AnonymizedNode -Node $copy)
@@ -7560,6 +7587,8 @@ if ($SharePointCollectionChild) {
 
     exit 0
 }
+
+$connectionAttempted = $false
 try {
     $resolvedOutputPath = Resolve-OutputFilePath -Path $OutputPath
     Initialize-GraphRuntimeState
@@ -7574,6 +7603,7 @@ try {
     if (-not $modulesOk) {
         Write-Warning 'Some optional PowerShell modules are unavailable; continuing with Graph REST and available service connectors.'
     }
+    $connectionAttempted = $true
     Connect-Services
 
     Write-Phase 'Permission Validation'
@@ -7651,7 +7681,7 @@ try {
     Write-Phase 'Output'
     $reportWritten = $false
     if ($PSCmdlet.ShouldProcess($resolvedOutputPath, 'Write AI readiness JSON report')) {
-        $outputDirectory = Split-Path -Path $resolvedOutputPath -Parent
+        $outputDirectory = [System.IO.Path]::GetDirectoryName($resolvedOutputPath)
         if (-not [string]::IsNullOrWhiteSpace($outputDirectory) -and -not (Test-Path -LiteralPath $outputDirectory)) {
             [void][System.IO.Directory]::CreateDirectory($outputDirectory)
         }
@@ -7670,7 +7700,12 @@ try {
             $exportReport = Protect-ReadinessExport -Report $exportReport -Anonymize:$Anonymize -SiteCountsOnly:$SiteCountsOnly
         }
 
-        $exportReport | ConvertTo-Json -Depth 15 | Out-File -LiteralPath $resolvedOutputPath -Encoding utf8NoBOM -ErrorAction Stop
+        try {
+            $exportReport | ConvertTo-Json -Depth 15 | Out-File -LiteralPath $resolvedOutputPath -Encoding utf8NoBOM -ErrorAction Stop
+        }
+        catch {
+            throw "Could not export JSON to '$resolvedOutputPath'. Check write access and free space. $($_.Exception.Message)"
+        }
         $reportWritten = $true
         Write-Step "AI readiness export complete: $resolvedOutputPath" -Color Green
     }
@@ -7757,7 +7792,9 @@ finally {
     # ========================================================================
     # CLEANUP
     # ========================================================================
-    Disconnect-Services
+    if ($connectionAttempted) {
+        Disconnect-Services
+    }
 }
 
 $global:LASTEXITCODE = $script:ExitCode
