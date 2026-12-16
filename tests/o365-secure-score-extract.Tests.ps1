@@ -20,7 +20,7 @@ BeforeAll {
 
     # Pester can only mock commands that exist; define inert stand-ins when the Graph module is not installed.
     $stubs = @{
-        'Connect-MgGraph'       = { param([Parameter(ValueFromRemainingArguments)]$Rest) $null = $Rest }
+        'Connect-MgGraph'       = { param($TenantId, $Scopes, $ClientId, $CertificateThumbprint, $CertificateName, $Environment, $UseDeviceCode, $NoWelcome, [Parameter(ValueFromRemainingArguments)]$Rest) $null = $TenantId, $Scopes, $ClientId, $CertificateThumbprint, $CertificateName, $Environment, $UseDeviceCode, $NoWelcome, $Rest }
         'Disconnect-MgGraph'    = { param([Parameter(ValueFromRemainingArguments)]$Rest) $null = $Rest }
         'Get-MgContext'         = { param([Parameter(ValueFromRemainingArguments)]$Rest) $null = $Rest }
         'Invoke-MgGraphRequest' = { param($Uri, $Method, [Parameter(ValueFromRemainingArguments)]$Rest) $null = $Uri, $Method, $Rest }
@@ -1012,6 +1012,623 @@ Describe 'o365-secure-score-extract' {
         It 'downgrades an Inquire debug preference (Windows PowerShell 5.1 -Debug) to Continue' {
             $source = Get-Content -LiteralPath $script:scriptPath -Raw
             $source | Should -Match "(?s)ContainsKey\('Debug'\).{0,80}ActionPreference\]::Inquire.{0,200}DebugPreference = \[System\.Management\.Automation\.ActionPreference\]::Continue"
+        }
+    }
+
+    Context 'members-only MFA adoption' {
+        It 'adds member and guest figures next to the unchanged all-users figures' {
+            $outPath = Join-Path -Path $script:tempDir -ChildPath 'members.json'
+            $summary = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile $outPath -Compact
+
+            $a = (Read-Json -Path $outPath).MfaAdoptionSummary
+            # unchanged all-users fields (3 members and 1 guest)
+            $a.TotalUsers | Should -Be 4
+            $a.MfaRegisteredPercent | Should -Be 50
+            $a.MfaCapablePercent | Should -Be 25
+            $a.AdminsWithoutMfaCount | Should -Be 1
+            # new members-only fields
+            $a.MemberUserCount | Should -Be 3
+            $a.GuestUserCount | Should -Be 1
+            $a.MemberMfaRegisteredCount | Should -Be 2
+            $a.MemberMfaRegisteredPercent | Should -Be 66.7
+            $a.MemberMfaCapableCount | Should -Be 1
+            $a.MemberMfaCapablePercent | Should -Be 33.3
+            $a.MemberPasswordlessCapableCount | Should -Be 1
+            $a.MemberAdminCount | Should -Be 2
+            $a.MemberAdminWithoutMfaCount | Should -Be 1
+            $a.GuestMfaRegisteredCount | Should -Be 0
+            $a.MemberFiguresNote | Should -Match 'accountEnabled'
+            (Read-Json -Path $outPath).MfaAdoptionSummaryDescription | Should -Match 'Disabled accounts are still counted'
+
+            $summary.MfaMemberUserCount | Should -Be 3
+            $summary.MfaMemberRegisteredCount | Should -Be 2
+            $summary.MfaMemberRegisteredPercent | Should -Be 66.7
+            $summary.MfaMemberCapableCount | Should -Be 1
+            $summary.MfaMemberCapablePercent | Should -Be 33.3
+            $summary.MfaMemberAdminWithoutMfaCount | Should -Be 1
+            $summary.MfaGuestUserCount | Should -Be 1
+            $summary.MfaRegisteredCount | Should -Be 2
+
+            (Read-Json -Path $summary.CompactDataFile).MfaAdoptionSummary.MemberMfaRegisteredPercent | Should -Be 66.7
+        }
+
+        It 'does not let guests dilute the member rate (guest-heavy tenant)' {
+            $users = @(
+                @{ id = 'm1'; isAdmin = $true; isMfaRegistered = $true; isMfaCapable = $true; userType = 'member'; methodsRegistered = @('fido2') }
+                @{ id = 'm2'; isAdmin = $false; isMfaRegistered = $true; isMfaCapable = $true; userType = 'Member'; methodsRegistered = @('fido2') }
+            )
+            1..8 | ForEach-Object { $users += @{ id = "g$_"; isAdmin = $false; isMfaRegistered = $false; isMfaCapable = $false; userType = 'guest'; methodsRegistered = @() } }
+            $mockState.Graph.details = @{ value = $users }
+            $outPath = Join-Path -Path $script:tempDir -ChildPath 'guest-heavy.json'
+            $null = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile $outPath
+
+            $a = (Read-Json -Path $outPath).MfaAdoptionSummary
+            $a.MfaRegisteredPercent | Should -Be 20
+            $a.MemberMfaRegisteredPercent | Should -Be 100
+            $a.MemberMfaCapablePercent | Should -Be 100
+            $a.GuestUserCount | Should -Be 8
+            $a.MemberAdminWithoutMfaCount | Should -Be 0
+        }
+
+        It 'reports null member percentages when there are no members and counts a missing userType as a member' {
+            $mockState.Graph.details = @{ value = @(@{ id = 'g1'; isAdmin = $false; isMfaRegistered = $false; isMfaCapable = $false; userType = 'guest'; methodsRegistered = @() }) }
+            $outPath = Join-Path -Path $script:tempDir -ChildPath 'no-members.json'
+            $null = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile $outPath
+            $a = (Read-Json -Path $outPath).MfaAdoptionSummary
+            $a.MemberUserCount | Should -Be 0
+            $a.MemberMfaRegisteredPercent | Should -BeNullOrEmpty
+            $a.MemberMfaCapablePercent | Should -BeNullOrEmpty
+
+            $mockState.Graph.details = @{ value = @(@{ id = 'x1'; isAdmin = $false; isMfaRegistered = $true; isMfaCapable = $true; methodsRegistered = @() }) }
+            $null = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile $outPath
+            $a = (Read-Json -Path $outPath).MfaAdoptionSummary
+            $a.MemberUserCount | Should -Be 1
+            $a.MemberMfaRegisteredPercent | Should -Be 100
+        }
+    }
+
+    Context 'NoData and data quality' {
+        It 'marks an empty secureScores response as NoData instead of Succeeded' {
+            $mockState.Graph.scores = @{ value = @() }
+            $outPath = Join-Path -Path $script:tempDir -ChildPath 'nodata.json'
+            $summary = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile $outPath -Compact -WarningAction SilentlyContinue
+
+            $summary.StagesNoData | Should -Be 1
+            $summary.StagesSucceeded | Should -Be 5
+            $summary.StagesDegraded | Should -Be 0
+            $summary.ScoredControlCount | Should -Be 0
+            $summary.OpenControlCount | Should -Be 0
+            $LASTEXITCODE | Should -Be 0
+
+            foreach ($path in @($outPath, $summary.CompactDataFile)) {
+                $json = Read-Json -Path $path
+                $json.StageStatus.SecureScore.Status | Should -Be 'NoData'
+                $json.StageStatus.SecureScore.Reason | Should -Match 'does not mean the tenant is clean|do not mean the tenant is clean'
+                $json.StageStatus.SecureScore.ItemCount | Should -Be 0
+                $json.StageStatus.ControlProfiles.Status | Should -Be 'Succeeded'
+                $json.StageStatus.ControlProfiles.Reason | Should -Match 'nothing was scored'
+                $json.DataQuality.Complete | Should -BeFalse
+                @($json.DataQuality.NoDataStages) | Should -Contain 'SecureScore'
+            }
+        }
+
+        It 'reports a complete data set for a clean run' {
+            $outPath = Join-Path -Path $script:tempDir -ChildPath 'quality-clean.json'
+            $summary = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile $outPath -Compact
+            $summary.StagesNoData | Should -Be 0
+            foreach ($path in @($outPath, $summary.CompactDataFile)) {
+                $q = (Read-Json -Path $path).DataQuality
+                $q.Complete | Should -BeTrue
+                @($q.DegradedStages).Count | Should -Be 0
+                @($q.NoDataStages).Count | Should -Be 0
+                @($q.SkippedStages).Count | Should -Be 0
+                $q.Note | Should -Match 'unknown, not as empty'
+            }
+        }
+
+        It 'lists degraded and skipped stages in DataQuality' {
+            $mockState.context = [pscustomobject]@{ Account = $null; AppName = 'Contoso Extractor'; ClientId = $mockState.appClientId; TenantId = $mockState.tenantGuid; AuthType = 'AppOnly'; Scopes = @() }
+            $mockState.Graph.secdef = { throw 'Response status code does not indicate success: 403 (Forbidden).' }
+            $outPath = Join-Path -Path $script:tempDir -ChildPath 'quality-degraded.json'
+            $null = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile $outPath -WarningAction SilentlyContinue
+            $q = (Read-Json -Path $outPath).DataQuality
+            $q.Complete | Should -BeFalse
+            @($q.DegradedStages) | Should -Contain 'SecurityDefaults'
+            @($q.SkippedStages) | Should -Contain 'MfaRegistrationActivity'
+        }
+    }
+
+    Context 'compact and full size options' {
+        BeforeEach {
+            $mockState.Graph.scores = @{
+                value = @(
+                    @{
+                        createdDateTime = '2026-03-02T00:00:00Z'
+                        currentScore    = 12
+                        maxScore        = 18
+                        controlScores   = @(
+                            @{ controlName = 'AdminMFAV2'; score = 4; scoreInPercentage = 40; controlCategory = 'Identity'; implementationStatus = '<p>3 admins without MFA</p>'; lastSynced = '2026-03-01T00:00:00Z'; on = 'false'; description = ('Generic Microsoft description. ' * 20) }
+                            @{ controlName = 'BlockLegacyAuth'; score = 8; scoreInPercentage = 100; controlCategory = 'Identity'; description = ('Another generic description. ' * 20) }
+                        )
+                    }
+                )
+            }
+        }
+
+        It 'drops the per-control description from the compact Latest but keeps everything else' {
+            $outPath = Join-Path -Path $script:tempDir -ChildPath 'trim.json'
+            $summary = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile $outPath -Compact
+
+            $compactScores = @((Read-Json -Path $summary.CompactDataFile).SecureScore.Latest.controlScores)
+            $compactScores.Count | Should -Be 2
+            foreach ($control in $compactScores) {
+                $control.PSObject.Properties.Name | Should -Not -Contain 'description'
+            }
+            $compactScores[0].controlName | Should -Be 'AdminMFAV2'
+            $compactScores[0].score | Should -Be 4
+            $compactScores[0].scoreInPercentage | Should -Be 40
+            $compactScores[0].controlCategory | Should -Be 'Identity'
+            $compactScores[0].implementationStatus | Should -Match 'admins without MFA'
+            $compactScores[0].on | Should -Be 'false'
+            (Read-Json -Path $summary.CompactDataFile).SecureScore.Latest.currentScore | Should -Be 12
+            @((Read-Json -Path $summary.CompactDataFile).ExportOptions.CompactTrimmedFields) | Should -Contain 'SecureScore.Latest.controlScores[].description'
+
+            # the full export is unchanged and still has the description
+            $fullScores = @((Read-Json -Path $outPath).SecureScore.Latest.controlScores)
+            $fullScores[0].description | Should -Match 'Generic Microsoft description'
+            $summary.CompactSizeKB | Should -BeLessThan $summary.FullSizeKB
+        }
+
+        It 'keeps the compact Latest working when there is no snapshot' {
+            $mockState.Graph.scores = @{ value = @() }
+            $summary = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile (Join-Path -Path $script:tempDir -ChildPath 'trim-empty.json') -Compact -WarningAction SilentlyContinue
+            $compact = Read-Json -Path $summary.CompactDataFile
+            $compact.SecureScore.Latest | Should -BeNullOrEmpty
+        }
+
+        It 'keeps not-applicable profiles by default and leaves them out with -ExcludeNotApplicable' {
+            $defaultPath = Join-Path -Path $script:tempDir -ChildPath 'na-default.json'
+            $excludePath = Join-Path -Path $script:tempDir -ChildPath 'na-exclude.json'
+            $null = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile $defaultPath
+            $excluded = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile $excludePath -ExcludeNotApplicable -Compact
+
+            $d = Read-Json -Path $defaultPath
+            $e = Read-Json -Path $excludePath
+            @($d.SecureScoreControls.All).Count | Should -Be 3
+            @($e.SecureScoreControls.All).Count | Should -Be 2
+            @($e.SecureScoreControls.All).id | Should -Not -Contain 'InfoControl'
+            $e.SecureScoreControls.NotApplicableCount | Should -Be 1
+            $e.SecureScoreControls.TotalProfileCount | Should -Be 3
+            $d.SecureScoreControls.TotalProfileCount | Should -Be 3
+            $e.StageStatus.ControlProfiles.ItemCount | Should -Be 3
+            @($e.SecureScoreControls.Open).Count | Should -Be @($d.SecureScoreControls.Open).Count
+            $e.ExportOptions.ExcludeNotApplicable | Should -BeTrue
+            $d.ExportOptions.ExcludeNotApplicable | Should -BeFalse
+            (Get-Item -LiteralPath $excludePath).Length | Should -BeLessThan (Get-Item -LiteralPath $defaultPath).Length
+            (Read-Json -Path $excluded.CompactDataFile).SecureScoreControls.TotalCount | Should -Be 3
+        }
+
+        It 'writes an empty All array with -ExcludeNotApplicable when nothing is scored' {
+            $mockState.Graph.scores = @{ value = @() }
+            $outPath = Join-Path -Path $script:tempDir -ChildPath 'na-empty.json'
+            $null = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile $outPath -ExcludeNotApplicable -WarningAction SilentlyContinue
+            $full = Read-Json -Path $outPath
+            @($full.SecureScoreControls.All).Count | Should -Be 0
+            $full.SecureScoreControls.NotApplicableCount | Should -Be 3
+            (Get-Content -LiteralPath $outPath -Raw) | Should -Match '"All":\s*\[\s*\]'
+        }
+    }
+
+    Context 'Conditional Access role names' {
+        It 'resolves built-in role template IDs to names and keeps the GUIDs' {
+            $mockState.Graph.ca = @{
+                value = @(
+                    @{
+                        id = 'ca-roles'; displayName = 'Admin session limits'; state = 'enabled'
+                        conditions = @{
+                            users = @{
+                                includeRoles = @('62e90394-69f5-4237-9190-012177145e10', '194AE4CB-B126-40B2-BD5B-6091B380977D', 'f28a1f50-f6e7-4571-818b-6a12f2af6b6c', '29232cdf-9323-42fd-ade2-1d097af3e4de', '729827e3-9c14-49f7-bb1b-9608f156bbb8')
+                                excludeRoles = @('deadbeef-0000-0000-0000-000000000000')
+                            }
+                        }
+                    }
+                )
+            }
+            $outPath = Join-Path -Path $script:tempDir -ChildPath 'roles.json'
+            $summary = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile $outPath -Compact
+
+            foreach ($path in @($outPath, $summary.CompactDataFile)) {
+                $policy = @((Read-Json -Path $path).ConditionalAccess)[0]
+                $names = @($policy.ResolvedRoles.IncludeRoles | ForEach-Object { $_.Name })
+                $names | Should -Be @('Global Administrator', 'Security Administrator', 'SharePoint Administrator', 'Exchange Administrator', 'Helpdesk Administrator')
+                $policy.ResolvedRoles.IncludeRoles[0].Id | Should -Be '62e90394-69f5-4237-9190-012177145e10'
+                $policy.ResolvedRoles.ExcludeRoles[0].Name | Should -Be 'Unknown or custom role'
+                @($policy.Conditions.users.includeRoles).Count | Should -Be 5
+            }
+        }
+
+        It 'returns empty role lists for policies without role conditions' {
+            $mockState.Graph.ca = @{ value = @(@{ id = 'ca-none'; displayName = 'No roles'; state = 'enabled'; conditions = @{ users = @{ includeUsers = @('All') } } }) }
+            $outPath = Join-Path -Path $script:tempDir -ChildPath 'roles-none.json'
+            $null = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile $outPath
+            $policy = @((Read-Json -Path $outPath).ConditionalAccess)[0]
+            @($policy.ResolvedRoles.IncludeRoles).Count | Should -Be 0
+            @($policy.ResolvedRoles.ExcludeRoles).Count | Should -Be 0
+        }
+
+        It 'covers the full built-in role list from the Microsoft Entra reference' {
+            $source = Get-Content -LiteralPath $script:scriptPath -Raw
+            $table = [regex]::Matches($source, '(?m)^[A-Za-z0-9 .\-&()/]+\|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$')
+            $table.Count | Should -BeGreaterOrEqual 130
+            @($table | ForEach-Object { ($_.Value -split '\|')[1] } | Select-Object -Unique).Count | Should -Be $table.Count
+        }
+    }
+
+    Context 'redaction' {
+        BeforeEach {
+            $mockState.Graph.profiles = @{
+                value = @(
+                    @{ id = 'AdminMFAV2'; title = 'Require MFA for administrative roles'; rank = 1; tier = 'Core'; maxScore = 10; controlStateUpdates = @(@{ state = 'Ignored'; updatedBy = 'ops.admin@contoso.com'; updatedDateTime = '2026-02-01T00:00:00Z'; comment = 'Accepted risk per ticket 4711' }) }
+                    @{ id = 'BlockLegacyAuth'; title = 'Block legacy authentication'; rank = 2; tier = 'Core'; maxScore = 8; controlStateUpdates = @(@{ state = 'Default'; updatedBy = 'other.admin@contoso.com'; updatedDateTime = '2026-02-01T00:00:00Z'; comment = '' }) }
+                    @{ id = 'InfoControl'; title = 'Informational item'; rank = 3; tier = 'informational'; maxScore = 0; controlStateUpdates = @(@{ state = 'Reviewed'; updatedBy = 'third.admin@contoso.com'; comment = 'n/a for us' }) }
+                )
+            }
+            $mockState.Graph.ca = @{
+                value = @(
+                    @{
+                        id = 'ca-1'; displayName = 'Require MFA'; state = 'enabled'
+                        conditions = @{ users = @{ includeUsers = @('aaaaaaaa-0000-0000-0000-000000000001'); excludeUsers = @('bbbbbbbb-0000-0000-0000-000000000002'); includeGroups = @('cccccccc-0000-0000-0000-000000000003'); includeRoles = @('62e90394-69f5-4237-9190-012177145e10') } }
+                    }
+                    @{
+                        id = 'ca-2'; displayName = 'Guests'; state = 'enabled'
+                        conditions = @{ users = @{ includeUsers = @('GuestsOrExternalUsers'); excludeUsers = @('BBBBBBBB-0000-0000-0000-000000000002', 'dddddddd-0000-0000-0000-000000000004') } }
+                    }
+                )
+            }
+        }
+
+        It 'leaves everything unchanged when -Redact is not used' {
+            $outPath = Join-Path -Path $script:tempDir -ChildPath 'noredact.json'
+            $summary = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile $outPath -Compact
+            $raw = Get-Content -LiteralPath $outPath -Raw
+            $raw | Should -Match 'aaaaaaaa-0000-0000-0000-000000000001'
+            $raw | Should -Match 'ops.admin@contoso.com'
+            $raw | Should -Match 'Accepted risk per ticket 4711'
+            $full = Read-Json -Path $outPath
+            $full.Redacted | Should -BeFalse
+            $full.ExportOptions.Redacted | Should -BeFalse
+            $full.CollectedBy | Should -Be 'secadmin@contoso.com'
+            $summary.Redacted | Should -BeFalse
+            (Read-Json -Path $summary.CompactDataFile).Redacted | Should -BeFalse
+        }
+
+        It 'redacts user GUIDs, control-state UPNs and comments, and the CollectedBy account' {
+            $outPath = Join-Path -Path $script:tempDir -ChildPath 'redact.json'
+            $summary = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile $outPath -Compact -Redact
+
+            $raw = Get-Content -LiteralPath $outPath -Raw
+            $rawCompact = Get-Content -LiteralPath $summary.CompactDataFile -Raw
+            foreach ($text in @($raw, $rawCompact)) {
+                $text | Should -Not -Match '(?i)aaaaaaaa-0000-0000-0000-000000000001'
+                $text | Should -Not -Match '(?i)bbbbbbbb-0000-0000-0000-000000000002'
+                $text | Should -Not -Match '(?i)dddddddd-0000-0000-0000-000000000004'
+                $text | Should -Not -Match 'secadmin@contoso.com'
+            }
+            foreach ($text in @($raw)) {
+                $text | Should -Not -Match 'ops.admin@contoso.com'
+                $text | Should -Not -Match 'other.admin@contoso.com'
+                $text | Should -Not -Match 'Accepted risk per ticket 4711'
+                $text | Should -Not -Match 'n/a for us'
+            }
+
+            $full = Read-Json -Path $outPath
+            $full.Redacted | Should -BeTrue
+            $full.ExportOptions.Redacted | Should -BeTrue
+            $full.CollectedBy | Should -Be '[redacted]@contoso.com'
+            $summary.Redacted | Should -BeTrue
+            $summary.CollectedBy | Should -Be '[redacted]@contoso.com'
+            (Read-Json -Path $summary.CompactDataFile).Redacted | Should -BeTrue
+            (Read-Json -Path $summary.CompactDataFile).ExportOptions.Redacted | Should -BeTrue
+
+            $one = $full.ConditionalAccess[0].Conditions.users
+            @($one.includeUsers) | Should -Be @('[redacted-user-1]')
+            @($one.excludeUsers) | Should -Be @('[redacted-user-2]')
+            # group and role identifiers are not user identifiers and stay
+            @($one.includeGroups) | Should -Be @('cccccccc-0000-0000-0000-000000000003')
+            @($one.includeRoles) | Should -Be @('62e90394-69f5-4237-9190-012177145e10')
+            $two = $full.ConditionalAccess[1].Conditions.users
+            @($two.includeUsers) | Should -Be @('GuestsOrExternalUsers')
+            # same user (different casing) gets the same placeholder, a new user gets the next one
+            @($two.excludeUsers) | Should -Be @('[redacted-user-2]', '[redacted-user-3]')
+            $full.ConditionalAccess[0].ResolvedRoles.IncludeRoles[0].Name | Should -Be 'Global Administrator'
+        }
+
+        It 'keeps the control state and timestamps that decide whether a control is open' {
+            $outPath = Join-Path -Path $script:tempDir -ChildPath 'redact-state.json'
+            $summary = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile $outPath -Redact
+            $summary.AddressedWithPointsRemaining | Should -Be 1
+            $summary.OpenControlCount | Should -Be 0
+
+            $full = Read-Json -Path $outPath
+            $admin = @($full.SecureScoreControls.All) | Where-Object { $_.id -eq 'AdminMFAV2' }
+            $admin.effectiveState | Should -Be 'Ignored'
+            $admin.controlStateUpdates[0].state | Should -Be 'Ignored'
+            $admin.controlStateUpdates[0].updatedDateTime | Should -Not -BeNullOrEmpty
+            $admin.controlStateUpdates[0].updatedBy | Should -Be '[redacted]'
+            $admin.controlStateUpdates[0].comment | Should -Be '[redacted]'
+            $legacy = @($full.SecureScoreControls.All) | Where-Object { $_.id -eq 'BlockLegacyAuth' }
+            $legacy.controlStateUpdates[0].comment | Should -BeNullOrEmpty
+        }
+
+        It 'does not change an application label for app-only sessions' {
+            $mockState.context = [pscustomobject]@{ Account = $null; AppName = 'Contoso Extractor'; ClientId = $mockState.appClientId; TenantId = $mockState.tenantGuid; AuthType = 'AppOnly'; Scopes = @() }
+            $summary = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile (Join-Path -Path $script:tempDir -ChildPath 'redact-app.json') -Redact
+            $summary.CollectedBy | Should -Be ('Contoso Extractor ({0}) [AppOnly]' -f $mockState.appClientId)
+        }
+        It 'copes with policies that have no conditions and with all options combined' {
+            $mockState.Graph.ca = @{
+                value = @(
+                    @{ id = 'ca-bare'; displayName = 'No conditions'; state = 'disabled' }
+                    @{ id = 'ca-nousers'; displayName = 'No users node'; state = 'enabled'; conditions = @{ applications = @{ includeApplications = @('All') } } }
+                )
+            }
+            $outPath = Join-Path -Path $script:tempDir -ChildPath 'redact-bare.json'
+            $summary = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile $outPath -Compact -Redact -ExcludeNotApplicable -FailOnDegraded
+            $summary.ConditionalAccessCount | Should -Be 2
+            $summary.StagesDegraded | Should -Be 0
+            $LASTEXITCODE | Should -Be 0
+            $policy = @((Read-Json -Path $outPath).ConditionalAccess)[0]
+            @($policy.ResolvedRoles.IncludeRoles).Count | Should -Be 0
+            (Read-Json -Path $summary.CompactDataFile).ExportOptions.ExcludeNotApplicable | Should -BeTrue
+            (Read-Json -Path $summary.CompactDataFile).ExportOptions.Redacted | Should -BeTrue
+        }
+    }
+
+    Context 'national clouds and Graph host allowlist' {
+        It 'passes -Environment to Connect-MgGraph and talks to the matching Graph host' {
+            $mockState.contextCalls = 0
+            Mock Get-MgContext -MockWith ({
+                $mockState.contextCalls++
+                if ($mockState.contextCalls -eq 1) { return $null }
+                $mockState.context
+            }.GetNewClosure())
+            $outPath = Join-Path -Path $script:tempDir -ChildPath 'usgov.json'
+            $null = & $script:scriptPath -TenantDomain 'contoso.com' -Environment USGov -DataFile $outPath
+
+            Should -Invoke Connect-MgGraph -Times 1 -Exactly -Scope It -ParameterFilter { $Environment -eq 'USGov' -and $TenantId -eq 'contoso.com' }
+            @($mockState.graphCalls | Where-Object { $_ -notlike 'https://graph.microsoft.us/*' }).Count | Should -Be 0
+            $mockState.graphCalls.Count | Should -BeGreaterThan 5
+            (Read-Json -Path $outPath).ExportOptions.GraphEnvironment | Should -Be 'USGov'
+        }
+
+        It 'does not pass -Environment by default and reports Global' {
+            $mockState.contextCalls = 0
+            Mock Get-MgContext -MockWith ({
+                $mockState.contextCalls++
+                if ($mockState.contextCalls -eq 1) { return $null }
+                $mockState.context
+            }.GetNewClosure())
+            $outPath = Join-Path -Path $script:tempDir -ChildPath 'global.json'
+            $null = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile $outPath
+            Should -Invoke Connect-MgGraph -Times 1 -Exactly -Scope It -ParameterFilter { -not $Environment }
+            @($mockState.graphCalls | Where-Object { $_ -notlike 'https://graph.microsoft.com/*' }).Count | Should -Be 0
+            (Read-Json -Path $outPath).ExportOptions.GraphEnvironment | Should -Be 'Global'
+        }
+
+        It 'infers the environment from a national cloud -GraphBaseUri' {
+            $mockState.contextCalls = 0
+            Mock Get-MgContext -MockWith ({
+                $mockState.contextCalls++
+                if ($mockState.contextCalls -eq 1) { return $null }
+                $mockState.context
+            }.GetNewClosure())
+            $null = & $script:scriptPath -TenantDomain 'contoso.com' -GraphBaseUri 'https://microsoftgraph.chinacloudapi.cn/' -DataFile (Join-Path -Path $script:tempDir -ChildPath 'china.json')
+            Should -Invoke Connect-MgGraph -Times 1 -Exactly -Scope It -ParameterFilter { $Environment -eq 'China' }
+            @($mockState.graphCalls | Where-Object { $_ -notlike 'https://microsoftgraph.chinacloudapi.cn/*' }).Count | Should -Be 0
+        }
+
+        It 'reconnects when the active session is in a different cloud' {
+            $mockState.context = [pscustomobject]@{ Account = 'secadmin@contoso.com'; TenantId = $mockState.tenantGuid; AuthType = 'Delegated'; Scopes = $mockState.allScopes; Environment = 'Global' }
+            $null = & $script:scriptPath -TenantDomain 'contoso.com' -Environment USGov -DataFile (Join-Path -Path $script:tempDir -ChildPath 'cloud-switch.json') -WarningAction SilentlyContinue
+            Should -Invoke Disconnect-MgGraph -Times 1 -Exactly -Scope It
+            Should -Invoke Connect-MgGraph -Times 1 -Exactly -Scope It -ParameterFilter { $Environment -eq 'USGov' }
+        }
+
+        It 'rejects an -Environment that contradicts -GraphBaseUri' {
+            { & $script:scriptPath -TenantDomain 'contoso.com' -Environment China -GraphBaseUri 'https://graph.microsoft.us' -DataFile (Join-Path -Path $script:tempDir -ChildPath 'x.json') } |
+                Should -Throw -ExpectedMessage '*does not match the -GraphBaseUri host*'
+        }
+
+        It 'rejects -GraphBaseUri value <Uri>' -ForEach @(
+            @{ Uri = 'https://graph.evil.example' }
+            @{ Uri = 'https://graph.microsoft.com.evil.example' }
+            @{ Uri = 'https://evilgraph.microsoft.com' }
+            @{ Uri = 'http://graph.microsoft.com' }
+            @{ Uri = 'https://graph.microsoft.com:8443' }
+            @{ Uri = 'https://user@graph.microsoft.com' }
+            @{ Uri = 'https://graph.microsoft.com/beta' }
+            @{ Uri = 'https://graph.microsoft.com?x=1' }
+        ) {
+            { & $script:scriptPath -TenantDomain 'contoso.com' -GraphBaseUri $Uri -DataFile (Join-Path -Path $script:tempDir -ChildPath 'x.json') } |
+                Should -Throw -ExpectedMessage '*GraphBaseUri*'
+            $mockState.graphCalls.Count | Should -Be 0
+        }
+
+        It 'accepts every national cloud host' -ForEach @(
+            @{ Uri = 'https://graph.microsoft.com' }
+            @{ Uri = 'https://graph.microsoft.us' }
+            @{ Uri = 'https://dod-graph.microsoft.us/' }
+            @{ Uri = 'https://microsoftgraph.chinacloudapi.cn' }
+            @{ Uri = 'https://graph.microsoft.de' }
+            @{ Uri = 'https://GRAPH.microsoft.com' }
+        ) {
+            $summary = & $script:scriptPath -TenantDomain 'contoso.com' -GraphBaseUri $Uri -DataFile (Join-Path -Path $script:tempDir -ChildPath 'host.json')
+            $summary.StagesSucceeded | Should -Be 6
+        }
+    }
+
+    Context 'exit code with -FailOnDegraded' {
+        It 'keeps exit code 0 for a degraded stage by default' {
+            $mockState.Graph.secdef = { throw 'Response status code does not indicate success: 403 (Forbidden).' }
+            $summary = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile (Join-Path -Path $script:tempDir -ChildPath 'fod-default.json') -WarningAction SilentlyContinue
+            $summary.StagesDegraded | Should -Be 1
+            $LASTEXITCODE | Should -Be 0
+        }
+
+        It 'exits 2 for a degraded stage and still emits the summary' {
+            $mockState.Graph.secdef = { throw 'Response status code does not indicate success: 403 (Forbidden).' }
+            $summary = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile (Join-Path -Path $script:tempDir -ChildPath 'fod-degraded.json') -FailOnDegraded -WarningAction SilentlyContinue
+            $summary.StagesDegraded | Should -Be 1
+            Test-Path -LiteralPath $summary.FullDataFile | Should -BeTrue
+            $LASTEXITCODE | Should -Be 2
+        }
+
+        It 'exits 2 when Secure Score returned no data' {
+            $mockState.Graph.scores = @{ value = @() }
+            $summary = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile (Join-Path -Path $script:tempDir -ChildPath 'fod-nodata.json') -FailOnDegraded -WarningAction SilentlyContinue
+            $summary.StagesNoData | Should -Be 1
+            $LASTEXITCODE | Should -Be 2
+        }
+
+        It 'exits 0 for a clean run and for a skipped stage' {
+            $null = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile (Join-Path -Path $script:tempDir -ChildPath 'fod-clean.json') -FailOnDegraded
+            $LASTEXITCODE | Should -Be 0
+
+            $mockState.context = [pscustomobject]@{ Account = $null; AppName = 'Contoso Extractor'; ClientId = $mockState.appClientId; TenantId = $mockState.tenantGuid; AuthType = 'AppOnly'; Scopes = @() }
+            $summary = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile (Join-Path -Path $script:tempDir -ChildPath 'fod-skipped.json') -FailOnDegraded
+            $summary.StagesSkipped | Should -Be 1
+            $LASTEXITCODE | Should -Be 0
+        }
+
+        It 'uses exit code 1, not 2, when a tenant fails outright' {
+            $mockState.Graph.scores = { throw 'Response status code does not indicate success: 403 (Forbidden).' }
+            try {
+                $null = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile (Join-Path -Path $script:tempDir -ChildPath 'fod-failed.json') -FailOnDegraded -WarningAction SilentlyContinue
+            }
+            catch {
+                $null = $_
+            }
+            $LASTEXITCODE | Should -Be 1
+        }
+    }
+
+    Context 'Retry-After header formats' {
+        BeforeAll {
+            if (-not ('SsTestGraphHttpException' -as [type])) {
+                Add-Type -TypeDefinition 'public class SsTestGraphHttpException : System.Exception { public object Response; public SsTestGraphHttpException(string message, object response) : base(message) { Response = response; } }'
+            }
+        }
+
+        BeforeEach {
+            $mockState.secdefCalls = 0
+            $mockState.retryAfter = $null
+            $mockState.Graph.secdef = {
+                $mockState.secdefCalls++
+                if ($mockState.secdefCalls -eq 1) {
+                    throw [SsTestGraphHttpException]::new('Response status code does not indicate success: 429 (TooManyRequests).', [pscustomobject]@{ StatusCode = 429; Headers = @{ 'Retry-After' = $mockState.retryAfter } })
+                }
+                return @{ id = 'sd'; isEnabled = $true }
+            }.GetNewClosure()
+        }
+
+        It 'waits for an HTTP-date Retry-After' {
+            $mockState.retryAfter = [DateTime]::UtcNow.AddSeconds(30).ToString('r', [System.Globalization.CultureInfo]::InvariantCulture)
+            $summary = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile (Join-Path -Path $script:tempDir -ChildPath 'ra-date.json') -WarningAction SilentlyContinue
+            $summary.StagesDegraded | Should -Be 0
+            $mockState.sleeps.Count | Should -Be 1
+            $mockState.sleeps[0] | Should -BeGreaterOrEqual 20000
+            $mockState.sleeps[0] | Should -BeLessOrEqual 31000
+        }
+
+        It 'still honours delta-seconds' {
+            $mockState.retryAfter = '3'
+            $null = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile (Join-Path -Path $script:tempDir -ChildPath 'ra-delta.json') -WarningAction SilentlyContinue
+            $mockState.sleeps[0] | Should -Be 3000
+        }
+
+        It 'does not wait for an HTTP date in the past' {
+            $mockState.retryAfter = [DateTime]::UtcNow.AddMinutes(-5).ToString('r', [System.Globalization.CultureInfo]::InvariantCulture)
+            $null = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile (Join-Path -Path $script:tempDir -ChildPath 'ra-past.json') -WarningAction SilentlyContinue
+            $mockState.sleeps[0] | Should -Be 0
+        }
+
+        It 'caps a far-future HTTP date at the maximum Retry-After wait' {
+            $mockState.retryAfter = [DateTime]::UtcNow.AddHours(1).ToString('r', [System.Globalization.CultureInfo]::InvariantCulture)
+            $null = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile (Join-Path -Path $script:tempDir -ChildPath 'ra-cap.json') -WarningAction SilentlyContinue
+            $mockState.sleeps[0] | Should -Be 120000
+        }
+
+        It 'falls back to exponential backoff when Retry-After cannot be parsed' {
+            $mockState.retryAfter = 'soon-ish'
+            $null = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile (Join-Path -Path $script:tempDir -ChildPath 'ra-bad.json') -InitialBackoffMs 400 -WarningAction SilentlyContinue
+            $mockState.sleeps[0] | Should -BeGreaterOrEqual 400
+            $mockState.sleeps[0] | Should -BeLessOrEqual 500
+        }
+    }
+
+    Context 'additive compatibility and documentation' {
+        It 'keeps every earlier export, summary and compact property name' {
+            $outPath = Join-Path -Path $script:tempDir -ChildPath 'compat.json'
+            $summary = & $script:scriptPath -TenantDomain 'contoso.com' -DataFile $outPath -Compact
+            $full = Read-Json -Path $outPath
+            $compact = Read-Json -Path $summary.CompactDataFile
+
+            foreach ($name in @('Tenant', 'CollectionDate', 'TenantId', 'CollectedBy', 'SecureScore', 'SecureScoreControls', 'ConditionalAccess', 'SecurityDefaults', 'MfaRegistrationSummary', 'MfaRegistrationSummaryDescription', 'MfaAdoptionSummary', 'MfaAdoptionSummaryDescription', 'StageStatus')) {
+                $full.PSObject.Properties.Name | Should -Contain $name
+            }
+            foreach ($name in @('All', 'Open', 'TopOpen', 'ScoredControlCount', 'OpenControlCount', 'FullyAchievedCount', 'AddressedWithPointsRemaining', 'NotApplicableCount', 'TotalPointsAvailable', 'UnknownMaxCount', 'Unknown')) {
+                $full.SecureScoreControls.PSObject.Properties.Name | Should -Contain $name
+            }
+            foreach ($name in @('Source', 'TotalUsers', 'MfaRegisteredCount', 'MfaRegisteredPercent', 'MfaCapableCount', 'MfaCapablePercent', 'PasswordlessCapableCount', 'SsprEnabledCount', 'SsprRegisteredCount', 'SsprCapableCount', 'AdminCount', 'AdminMfaRegisteredCount', 'AdminMfaCapableCount', 'AdminsWithoutMfaCount', 'MethodsRegisteredCounts', 'DefaultMfaMethodCounts', 'UserTypeCounts')) {
+                $full.MfaAdoptionSummary.PSObject.Properties.Name | Should -Contain $name
+            }
+            foreach ($name in @('DisplayName', 'State', 'CreatedDate', 'ModifiedDate', 'Conditions', 'GrantControls', 'SessionControls', 'Id')) {
+                $full.ConditionalAccess[0].PSObject.Properties.Name | Should -Contain $name
+            }
+            foreach ($name in @('Tenant', 'TenantId', 'CollectionDate', 'CollectedBy', 'SecureScore', 'SecureScoreControls', 'ConditionalAccess', 'ConditionalAccessTotalCount', 'ConditionalAccessTruncated', 'SecurityDefaults', 'MfaRegistrationSummary', 'MfaAdoptionSummary', 'StageStatus')) {
+                $compact.PSObject.Properties.Name | Should -Contain $name
+            }
+            foreach ($name in @('TotalCount', 'OpenCount', 'ScoredControlCount', 'OpenControlCount', 'FullyAchievedCount', 'AddressedWithPointsRemaining', 'NotApplicableCount', 'UnknownMaxCount', 'TotalPointsAvailable', 'TopOpen')) {
+                $compact.SecureScoreControls.PSObject.Properties.Name | Should -Contain $name
+            }
+            foreach ($name in @('Tenant', 'TenantId', 'CollectedBy', 'CollectionDate', 'FullDataFile', 'FullSizeKB', 'CompactDataFile', 'CompactSizeKB', 'LatestScore', 'MaxScore', 'OpenControlCount', 'ScoredControlCount', 'FullyAchievedCount', 'AddressedWithPointsRemaining', 'NotApplicableCount', 'TotalPointsAvailable', 'ConditionalAccessCount', 'SecurityDefaultsEnabled', 'MfaRecordCount', 'StagesSucceeded', 'StagesDegraded', 'ElapsedSeconds', 'UnknownMaxCount', 'StagesSkipped', 'MfaAdoptionUserCount', 'MfaRegisteredCount', 'MfaCapableCount', 'StageErrors')) {
+                $summary.PSObject.Properties.Name | Should -Contain $name
+            }
+            # default behaviour is unchanged
+            $summary.StagesSucceeded | Should -Be 6
+            $full.Redacted | Should -BeFalse
+            @($full.SecureScoreControls.All).Count | Should -Be 3
+            $full.SecureScore.Latest.PSObject.Properties.Name | Should -Contain 'controlScores'
+        }
+
+        It 'documents every new parameter in the comment-based help' {
+            $help = Get-Help -Name $script:scriptPath -Full
+            $documented = @($help.parameters.parameter | ForEach-Object { $_.name })
+            foreach ($name in @('ExcludeNotApplicable', 'Redact', 'Environment', 'FailOnDegraded')) {
+                $documented | Should -Contain $name
+                ($help.parameters.parameter | Where-Object { $_.name -eq $name }).description.Text | Should -Not -BeNullOrEmpty
+            }
+        }
+    }
+
+    Context 'prompt files' {
+        It '<File> has a Data notes section for the current export fields' -ForEach @(
+            @{ File = 'prompt-short.txt' }
+            @{ File = 'prompt-long.txt' }
+            @{ File = 'prompt-asd.txt' }
+            @{ File = 'prompt-e8.txt' }
+        ) {
+            $promptPath = Join-Path -Path (Split-Path -Parent $script:scriptPath) -ChildPath $File
+            $text = Get-Content -LiteralPath $promptPath -Raw
+            $text | Should -Match 'Data notes'
+            foreach ($token in @('MfaAdoptionSummary', 'MemberMfaRegisteredPercent', 'StageStatus', 'Degraded', 'Skipped', 'NoData', 'ConditionalAccessTruncated', 'Unknown', 'Redacted')) {
+                $text | Should -Match ([regex]::Escape($token))
+            }
+            # the field names the prompts rely on exist in the script
+            $source = Get-Content -LiteralPath $script:scriptPath -Raw
+            foreach ($token in @('MemberMfaRegisteredPercent', 'ConditionalAccessTruncated', 'StageStatus', 'Redacted')) {
+                $source | Should -Match ([regex]::Escape($token))
+            }
         }
     }
 }

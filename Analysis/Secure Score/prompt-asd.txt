@@ -2,6 +2,12 @@ You are a cybersecurity analyst specializing in Australian Signals Directorate (
 
 I have provided a JSON file. This file contains detailed information from our Microsoft 365 Secure Score export, including controls around identity protection, device compliance, policy states, secure configuration, and administrative access. Based on this dataset, please create a thorough security posture report that specifically evaluates our environment’s alignment with the ASD Secure Cloud Blueprint.
 
+## Data notes (read before analysing)
+- MFA adoption: use the members-only figures in `MfaAdoptionSummary` (`MemberMfaRegisteredPercent`, `MemberMfaCapablePercent`, `MemberAdminWithoutMfaCount`), not the all-users percentages. The all-users figures include guest accounts (`GuestUserCount`) and understate member adoption. Disabled accounts are still counted.
+- Missing data: check `StageStatus` and `DataQuality` first. A stage with status `Degraded`, `Skipped` or `NoData` is missing data. Do not report it as "no policies", "nothing configured" or a clean result (`NoData` on SecureScore means nothing was scored).
+- Truncation and unknowns: if `ConditionalAccessTruncated` is true, only the first policies are listed (see `ConditionalAccessTotalCount`). Controls in `Unknown` (`UnknownMaxCount`) have no known maximum score, so do not count them as open or achieved.
+- Identifiers: Conditional Access `ResolvedRoles` gives built-in role names for role GUIDs; other GUIDs are IDs only. If `Redacted` is true, user identifiers were removed on purpose.
+
 Please follow these steps:
 
 1. **Data Loading and Preparation**

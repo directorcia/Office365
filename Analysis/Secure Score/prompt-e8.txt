@@ -31,6 +31,12 @@ I have provided a JSON file containing our organization’s Microsoft 365 securi
    - Save the report as a Microsoft Word file (e.g., `essential8_compliance_report.md`). After generating the file, use the appropriate function to sync the file to a downloadable link (e.g., `computer.sync_file`) so the report can be retrieved easily.
    - Reference all sources correctly for E8 guidance or standards (if pulled from external references, cite using the appropriate tool syntax, e.g., `【<citation_id>†L<line_start>-L<line_end>】`). However, ensure that the final report itself is stand-alone and understandable without having to check those citations.
 
+## Data notes (read before analysing)
+- MFA adoption: use the members-only figures in `MfaAdoptionSummary` (`MemberMfaRegisteredPercent`, `MemberMfaCapablePercent`, `MemberAdminWithoutMfaCount`), not the all-users percentages. The all-users figures include guest accounts (`GuestUserCount`) and understate member adoption. Disabled accounts are still counted.
+- Missing data: check `StageStatus` and `DataQuality` first. A stage with status `Degraded`, `Skipped` or `NoData` is missing data. Do not report it as "no policies", "nothing configured" or a clean result (`NoData` on SecureScore means nothing was scored).
+- Truncation and unknowns: if `ConditionalAccessTruncated` is true, only the first policies are listed (see `ConditionalAccessTotalCount`). Controls in `Unknown` (`UnknownMaxCount`) have no known maximum score, so do not count them as open or achieved.
+- Identifiers: Conditional Access `ResolvedRoles` gives built-in role names for role GUIDs; other GUIDs are IDs only. If `Redacted` is true, user identifiers were removed on purpose.
+
 **Input File:**
 - `secure-score-data_ciaopslabs-onmicrosoft-com_2026-01-22_compact.json` — Microsoft Secure Score export containing data on M365 security controls (MFA registration, policy states, compliance scores, etc.)
 
