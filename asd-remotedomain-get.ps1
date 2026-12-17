@@ -1,183 +1,302 @@
-<#
+﻿<#
 .SYNOPSIS
-    Check Exchange Online Remote Domain settings against ASD Blueprint requirements
+    Checks Exchange Online Remote Domain settings against ASD Blueprint for Secure Cloud requirements.
 
 .DESCRIPTION
-    This script checks all Exchange Online Remote Domain configurations against 
-    ASD's Blueprint for Secure Cloud requirements. It validates all remote domains
-    in the tenant, including the 'Default' domain and any custom domains (such as 
-    domains configured for email forwarding).
-    
+    asd-remotedomain-get.ps1 audits all Exchange Online Remote Domain configurations (including the
+    'Default' domain and any custom remote domains) against the Australian Signals Directorate (ASD)
+    Blueprint for Secure Cloud baseline. It compares 10 security settings per remote domain, generates
+    a self-contained HTML compliance report, and optionally exports CSV, JSON, and a detailed log.
+
+    The script is strictly read-only. It only calls Exchange Online read cmdlets:
+      - Get-ConnectionInformation  (reuses an active session and checks session metadata)
+      - Get-OrganizationConfig     (tenant display name and organization details)
+      - Get-AcceptedDomain         (verifies the connected tenant against -TenantId)
+      - Get-RemoteDomain           (retrieves all remote domain configurations)
+
+    Sign-in options:
+      - Default: reuses an existing connected Exchange Online session if one is active; otherwise
+        initiates interactive Connect-ExchangeOnline sign-in.
+      - -UseDeviceCode (alias -Device): device code sign-in for headless or remote sessions.
+      - -ClientId (alias -AppId) with -TenantId (alias -Organization) and either
+        -CertificateThumbprint or -CertificateFilePath (plus optional -CertificatePassword):
+        app-only certificate sign-in.
+      - -SkipConnection: requires an existing connected Exchange Online session and never signs in.
+    The script disconnects from Exchange Online in its finally block ONLY when it created the
+    connection itself.
+
+    Tenant safety: when -TenantId (a tenant GUID or any accepted domain) is supplied, the script
+    verifies the connected session against Get-ConnectionInformation, Get-OrganizationConfig, and
+    Get-AcceptedDomain before collecting remote domains or writing any output file. On mismatch,
+    it stops with exit code 1 and writes zero files.
+
+    Baseline sources (in order of precedence):
+      1. Custom local file or URL specified via -BaselinePath
+      2. Default GitHub baseline:
+         https://raw.githubusercontent.com/directorcia/bp/main/ASD/Exchange-Online/Mail-flow/remote-domains.json
+      3. Built-in ASD Blueprint defaults (fallback if the baseline cannot be loaded; marks the run
+         as Degraded)
+
     Reference: https://blueprint.asd.gov.au/configuration/exchange-online/mail-flow/remote-domains/
+
+.PARAMETER ExportToCSV
+    Export compliance check results to a CSV file in addition to the HTML report.
+
+.PARAMETER CSVPath
+    Custom path for the CSV export file (used when -ExportToCSV is specified).
+    Supports relative paths and ~. Defaults to <OutputPath>/asd-remotedomain-get-<timestamp>.csv.
+
+.PARAMETER BaselinePath
+    Path or HTTP(S) URL to a baseline JSON file. Defaults to the official CIAOPS/ASD Blueprint
+    GitHub URL for remote-domains.json.
+
+.PARAMETER DetailedLogging
+    Write a detailed execution log file once outputs are written.
+
+.PARAMETER LogPath
+    Custom path for the log file when -DetailedLogging is enabled. Supports relative paths and ~.
+    Defaults to <OutputPath>/asd-remotedomain-get-<timestamp>.log.
+
+.PARAMETER OutputPath
+    Output directory for default HTML, CSV, JSON, and log files. Alias: OutputFolder.
+    Supports relative paths and ~. Defaults to the parent directory of the script (or current
+    working directory if the script path cannot be resolved).
+
+.PARAMETER HTMLPath
+    Custom file path for the HTML compliance report. Alias: HtmlReportPath. Supports relative
+    paths and ~. Defaults to <OutputPath>/asd-remotedomain-get-<timestamp>.html.
+
+.PARAMETER ExportJson
+    Export structured compliance results, tenant metadata, and run status to a JSON file.
+
+.PARAMETER JsonPath
+    Custom file path for the JSON export when -ExportJson is specified. Supports relative paths
+    and ~. Defaults to <OutputPath>/asd-remotedomain-get-<timestamp>.json.
+
+.PARAMETER NoBrowser
+    Do not open the HTML report in the default browser when the script finishes. Browser launch
+    is also skipped automatically in non-interactive or headless Linux environments.
+
+.PARAMETER TenantId
+    Expected Exchange Online tenant, specified as a tenant GUID or any accepted domain (for
+    example contoso.onmicrosoft.com or contoso.com). Aliases: Organization, TenantDomain.
+    Verified before collecting data or writing files; required for app-only certificate auth.
+
+.PARAMETER UseDeviceCode
+    Sign in with the Exchange Online device code flow. Alias: Device.
+
+.PARAMETER ClientId
+    Application (client) ID for app-only certificate sign-in. Alias: AppId. Requires -TenantId
+    and either -CertificateThumbprint or -CertificateFilePath.
+
+.PARAMETER CertificateThumbprint
+    Thumbprint of a certificate in the current user certificate store for app-only sign-in.
+
+.PARAMETER CertificateFilePath
+    Path to a PFX certificate file for app-only sign-in (supports ~ and relative paths).
+
+.PARAMETER CertificatePassword
+    Password for the PFX certificate file specified by -CertificateFilePath, as a SecureString.
+
+.PARAMETER SkipConnection
+    Reuse an existing connected Exchange Online session and never call Connect-ExchangeOnline.
+    Exits with code 1 if no active Exchange Online session is found.
+
+.PARAMETER FailOnNonCompliant
+    Exit with code 2 if overall compliance is less than 100%.
+
+.PARAMETER FailOnDegraded
+    Exit with code 2 if the run completed in a degraded state (for example, the remote baseline
+    could not be loaded and built-in ASD Blueprint defaults were used instead).
+
+.PARAMETER PassThru
+    Return a structured summary object containing tenant metadata, compliance totals, degraded
+    status, output paths, and per-domain check results to the pipeline.
 
 .EXAMPLE
     .\asd-remotedomain-get.ps1
-    
-    Connects to Exchange Online, downloads latest baseline from GitHub, checks remote domain 
-    settings, and automatically generates an HTML report in the script directory that opens 
-    in the default browser
+
+    Connects to Exchange Online (or reuses an active session), downloads the latest ASD Blueprint
+    baseline from GitHub, evaluates all remote domains, and writes an HTML report.
 
 .EXAMPLE
-    .\asd-remotedomain-get.ps1 -ExportToCSV
-    
-    Runs the check with both HTML report (automatic) and CSV export.
-    Downloads latest baseline from GitHub. All files created in parent directory.
+    .\asd-remotedomain-get.ps1 -ExportToCSV -ExportJson -OutputPath "~/reports/exo" -NoBrowser
+
+    Writes HTML, CSV, and JSON reports into ~/reports/exo without launching a browser.
 
 .EXAMPLE
-    .\asd-remotedomain-get.ps1 -BaselinePath "C:\Baselines\prod-remote-domains.json"
-    
-    Uses a custom baseline JSON file for the compliance check
+    .\asd-remotedomain-get.ps1 -TenantId "contoso.onmicrosoft.com" -SkipConnection -NoBrowser -FailOnNonCompliant
+
+    Reuses an existing Exchange Online session, verifies it belongs to contoso.onmicrosoft.com,
+    writes the HTML report, and exits with code 2 if any remote domain setting is non-compliant.
 
 .EXAMPLE
-    .\asd-remotedomain-get.ps1 -BaselinePath ".\baselines\dev-environment.json" -ExportToCSV
-    
-    Uses a development environment baseline and exports results to CSV
+    .\asd-remotedomain-get.ps1 -ClientId $appId -TenantId "contoso.onmicrosoft.com" -CertificateFilePath "~/exo.pfx" -CertificatePassword $securePass -NoBrowser
+
+    Connects headless with app-only certificate authentication, audits all remote domains, and
+    disconnects cleanly on exit.
 
 .EXAMPLE
-    .\asd-remotedomain-get.ps1 -CSVPath "C:\Reports\custom-report.csv" -ExportToCSV
-    
-    Exports CSV to a custom location instead of the default parent directory
+    .\asd-remotedomain-get.ps1 -BaselinePath ".\custom-remote-domains.json" -ExportToCSV -DetailedLogging
 
-.EXAMPLE
-    .\asd-remotedomain-get.ps1 -DetailedLogging
-    
-    Runs the check with detailed logging enabled. Log file created in parent directory
+    Evaluates remote domains against a local custom baseline JSON file with CSV and log output.
 
-.EXAMPLE
-    .\asd-remotedomain-get.ps1 -DetailedLogging -LogPath "C:\Logs\custom-log.log"
-    
-    Runs the check with detailed logging to a custom log file location
+.OUTPUTS
+    None by default. With -PassThru, returns a PSCustomObject containing run metadata, tenant
+    details, compliance summary, output file paths, and per-domain check results.
 
 .NOTES
     Author: CIAOPS
-    Date: 11-04-2025
-    Version: 1.0
-    
+    Version: 2.0
+
     Requirements:
-    - ExchangeOnlineManagement PowerShell module
-    - Exchange Online Permissions (one of the following roles):
+    - Windows PowerShell 5.1 or PowerShell 7+ (Windows, Linux, or macOS)
+    - ExchangeOnlineManagement PowerShell module (3.x recommended)
+    - Exchange Online read-only role (one of):
       * Exchange Administrator
       * Global Administrator
       * Global Reader
       * View-Only Organization Management
       * Compliance Administrator
-    - Internet connection (to download baseline from GitHub by default)
-    
-    Baseline Sources (in order of precedence):
-    1. Custom path specified via -BaselinePath parameter
-    2. GitHub (default): https://raw.githubusercontent.com/directorcia/bp/main/ASD/Exchange-Online/Mail-flow/remote-domains.json
-    3. Built-in ASD Blueprint defaults (fallback if GitHub unavailable)
-    
-    File Locations (Default):
-    - HTML Report: {parent-directory}\asd-remotedomain-get-{timestamp}.html
-    - CSV Export: {parent-directory}\asd-remotedomain-get-{timestamp}.csv
-    - Log File (if enabled): {parent-directory}\asd-remotedomain-get-{timestamp}.log
+
+    Exit Codes:
+      0  Success (completed cleanly; non-compliant or degraded runs also exit 0 unless
+         -FailOnNonCompliant or -FailOnDegraded is specified)
+      1  Failure (invalid parameters, missing module, connection failure, tenant mismatch,
+         insufficient permissions, no remote domains retrieved, or report write failure)
+      2  Non-compliant with -FailOnNonCompliant, or degraded with -FailOnDegraded
 
 .LINK
-    https://github.com/directorcia/office365
-    https://github.com/directorcia/Office365/wiki/ASD-Remote-Domain-Configuration-Check - Documentation
-    https://github.com/directorcia/bp/wiki/Exchange-Online-Remote-Domain-Security-Controls - Exchange Online Remote Domain Security Controls
-    
-    https://blueprint.asd.gov.au/configuration/exchange-online/mail-flow/remote-domains/
-#>
+    https://github.com/directorcia/Office365/wiki/ASD-Remote-Domain-Configuration-Check
 
-#Requires -Modules ExchangeOnlineManagement
+.LINK
+    https://blueprint.asd.gov.au/configuration/exchange-online/mail-flow/remote-domains/
+
+.LINK
+    https://github.com/directorcia/bp/wiki/Exchange-Online-Remote-Domain-Security-Controls
+#>
 
 [CmdletBinding()]
 param(
     [switch]$ExportToCSV,
+
     [string]$CSVPath,
-    [Parameter(HelpMessage = "Path or URL to baseline JSON file. Defaults to GitHub URL for latest ASD Blueprint settings")]
+
+    [Parameter(HelpMessage = 'Path or URL to baseline JSON file. Defaults to GitHub URL for latest ASD Blueprint settings.')]
     [string]$BaselinePath,
-    [Parameter(HelpMessage = "Enable detailed logging to file")]
+
+    [Parameter(HelpMessage = 'Enable detailed logging to file.')]
     [switch]$DetailedLogging,
-    [Parameter(HelpMessage = "Path to log file. Defaults to parent directory with timestamp")]
-    [string]$LogPath
+
+    [Parameter(HelpMessage = 'Path to log file. Defaults to output directory with timestamp.')]
+    [string]$LogPath,
+
+    [Alias('OutputFolder')]
+    [string]$OutputPath,
+
+    [Alias('HtmlReportPath')]
+    [string]$HTMLPath,
+
+    [switch]$ExportJson,
+
+    [string]$JsonPath,
+
+    [switch]$NoBrowser,
+
+    [Alias('Organization', 'TenantDomain')]
+    [string]$TenantId,
+
+    [Alias('Device')]
+    [switch]$UseDeviceCode,
+
+    [Alias('AppId')]
+    [string]$ClientId,
+
+    [string]$CertificateThumbprint,
+
+    [string]$CertificateFilePath,
+
+    [securestring]$CertificatePassword,
+
+    [switch]$SkipConnection,
+
+    [switch]$FailOnNonCompliant,
+
+    [switch]$FailOnDegraded,
+
+    [switch]$PassThru
 )
 
-# Get script and parent directory paths
-$scriptPath = Split-Path -Parent $MyInvocation.MyCommand.Definition
-$parentPath = Split-Path -Parent $scriptPath
+Set-StrictMode -Version Latest
 
-# Set default paths for all files in parent directory
-if (-not $CSVPath) {
-    $CSVPath = Join-Path $parentPath "asd-remotedomain-get-$(Get-Date -Format 'yyyyMMdd-HHmmss').csv"
-}
+#region Script State
+$script:ScriptVersion = '2.0'
+$script:ScriptName = 'ASD Remote Domains Check'
+$script:DefaultGitHubUrl = 'https://raw.githubusercontent.com/directorcia/bp/main/ASD/Exchange-Online/Mail-flow/remote-domains.json'
+$script:BaselineSourcePath = if ([string]::IsNullOrWhiteSpace($BaselinePath)) { $script:DefaultGitHubUrl } else { $BaselinePath }
+$script:BaselineLoaded = $false
+$script:ConnectedByScript = $false
+$script:Degraded = $false
+$script:DegradedReasons = [System.Collections.Generic.List[string]]::new()
+$script:LogBuffer = [System.Collections.Generic.List[string]]::new()
+$script:RunTimestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+#endregion
 
-# Set default log path if detailed logging is enabled
-if ($DetailedLogging -and -not $LogPath) {
-    $LogPath = Join-Path $parentPath "asd-remotedomain-get-$(Get-Date -Format 'yyyyMMdd-HHmmss').log"
-}
-
-# Default GitHub URL for baseline settings
-$defaultGitHubURL = "https://raw.githubusercontent.com/directorcia/bp/main/ASD/Exchange-Online/Mail-flow/remote-domains.json"
-
-# Set default baseline path if not provided (in parent directory)
-if (-not $BaselinePath) {
-    $BaselinePath = $defaultGitHubURL
-}
-
-# Script-scope variables for tracking state
-$script:BaselinePath = $BaselinePath
-$script:baselineLoaded = $false
-$script:HTMLPath = Join-Path $parentPath "asd-remotedomain-get-$(Get-Date -Format 'yyyyMMdd-HHmmss').html"
-$script:LogPath = $LogPath
-$script:DetailedLogging = $DetailedLogging
-
-# Script variables
-$scriptVersion = "1.0"
-$scriptName = "ASD Remote Domains Check"
-
-# Logging function
-function Write-Log {
+#region Helper Functions
+function Write-LogEntry {
+    <#
+    .SYNOPSIS
+        Buffers a timestamped log entry in memory (flushed only once outputs are written).
+    #>
     param(
+        [AllowEmptyString()]
         [string]$Message,
-        [string]$Level = "INFO"
+
+        [ValidateSet('INFO', 'WARN', 'ERROR')]
+        [string]$Level = 'INFO'
     )
-    
-    if ($script:DetailedLogging -and $script:LogPath) {
-        try {
-            $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
-            $logEntry = "[$timestamp] [$Level] $Message"
-            Add-Content -Path $script:LogPath -Value $logEntry -ErrorAction Stop
-        }
-        catch {
-            Write-Warning "Failed to write to log file: $($_.Exception.Message)"
-        }
+
+    if ($DetailedLogging) {
+        $timestamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+        $script:LogBuffer.Add("[$timestamp] [$Level] $Message")
     }
 }
 
-# Color output functions
 function Write-ColorOutput {
+    <#
+    .SYNOPSIS
+        Writes coloured console output (the single place the script calls Write-Host).
+    #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingWriteHost', '', Justification = 'Coloured interactive console output. Write-Host writes to the information stream (6) in PowerShell 5+, so it can still be captured or silenced.')]
     param(
-        [string]$Message,
-        [string]$Type = "Info"
+        [AllowEmptyString()]
+        [string]$Message = '',
+
+        [ValidateSet('Success', 'Warning', 'Error', 'Info', 'Plain')]
+        [string]$Type = 'Info'
     )
-    
-    # Map Type to log Level
+
     $logLevel = switch ($Type) {
-        "Success" { "INFO" }
-        "Warning" { "WARN" }
-        "Error"   { "ERROR" }
-        "Info"    { "INFO" }
-        default   { "INFO" }
+        'Warning' { 'WARN' }
+        'Error'   { 'ERROR' }
+        default   { 'INFO' }
     }
-    
-    # Write to log
-    Write-Log -Message $Message -Level $logLevel
-    
-    # Write to console
+    Write-LogEntry -Message $Message -Level $logLevel
+
     switch ($Type) {
-        "Success" { Write-Host $Message -ForegroundColor Green }
-        "Warning" { Write-Host $Message -ForegroundColor Yellow }
-        "Error"   { Write-Host $Message -ForegroundColor Red }
-        "Info"    { Write-Host $Message -ForegroundColor Cyan }
+        'Success' { Write-Host $Message -ForegroundColor Green }
+        'Warning' { Write-Host $Message -ForegroundColor Yellow }
+        'Error'   { Write-Host $Message -ForegroundColor Red }
+        'Info'    { Write-Host $Message -ForegroundColor Cyan }
         default   { Write-Host $Message }
     }
 }
 
-# HTML-encode dynamic values before inserting into report markup
-function Convert-ToHtmlEncoded {
+function ConvertTo-HtmlText {
+    <#
+    .SYNOPSIS
+        HTML-encodes dynamic values before inserting them into report markup.
+    #>
     param(
         [AllowNull()]
         [object]$Value
@@ -187,18 +306,94 @@ function Convert-ToHtmlEncoded {
         return ''
     }
 
-    return [System.Net.WebUtility]::HtmlEncode($Value.ToString())
+    return [System.Net.WebUtility]::HtmlEncode([string]$Value)
 }
 
-# Get a human-readable baseline source for report output
+function Resolve-ExpandedPath {
+    <#
+    .SYNOPSIS
+        Expands a leading ~ and resolves relative paths against the current working directory.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path
+    )
+
+    $expanded = $Path.Trim()
+    if ($expanded -eq '~') {
+        $expanded = $HOME
+    }
+    elseif ($expanded -match '^~[\\/]') {
+        $expanded = Join-Path -Path $HOME -ChildPath $expanded.Substring(2)
+    }
+
+    if ([System.IO.Path]::IsPathRooted($expanded)) {
+        return [System.IO.Path]::GetFullPath($expanded)
+    }
+
+    return [System.IO.Path]::GetFullPath((Join-Path -Path (Get-Location).ProviderPath -ChildPath $expanded))
+}
+
+function Resolve-OutputFilePath {
+    <#
+    .SYNOPSIS
+        Resolves a file path for HTML, CSV, JSON, or log output using an optional override or base folder.
+    #>
+    param(
+        [string]$ExplicitPath,
+        [Parameter(Mandatory)]
+        [string]$BaseFolder,
+        [Parameter(Mandatory)]
+        [string]$DefaultFileName
+    )
+
+    if ([string]::IsNullOrWhiteSpace($ExplicitPath)) {
+        return Join-Path -Path $BaseFolder -ChildPath $DefaultFileName
+    }
+
+    $resolved = Resolve-ExpandedPath -Path $ExplicitPath
+    if (Test-Path -LiteralPath $resolved -PathType Container) {
+        return Join-Path -Path $resolved -ChildPath $DefaultFileName
+    }
+
+    return $resolved
+}
+
+function Test-IsHeadlessEnvironment {
+    <#
+    .SYNOPSIS
+        Returns $true when launching a desktop browser should be skipped automatically.
+    #>
+    if (-not [System.Environment]::UserInteractive) {
+        return $true
+    }
+
+    $isLinuxHost = $false
+    if (Test-Path -Path 'Variable:\IsLinux') {
+        $isLinuxHost = [bool](Get-Variable -Name 'IsLinux' -ValueOnly)
+    }
+
+    if ($isLinuxHost) {
+        if ([string]::IsNullOrWhiteSpace($env:DISPLAY) -and [string]::IsNullOrWhiteSpace($env:WAYLAND_DISPLAY)) {
+            return $true
+        }
+    }
+
+    return $false
+}
+
 function Get-BaselineSourceDisplay {
+    <#
+    .SYNOPSIS
+        Returns a plain-text display label for the baseline source used in this run.
+    #>
     param(
         [string]$SourcePath,
         [bool]$LoadedFromExternalSource
     )
 
     if (-not $LoadedFromExternalSource) {
-        return 'Built-in Defaults'
+        return 'Built-in ASD Blueprint Defaults (Fallback)'
     }
 
     if ($SourcePath -match '^https?://') {
@@ -208,405 +403,734 @@ function Get-BaselineSourceDisplay {
             if ([string]::IsNullOrWhiteSpace($fileName)) {
                 $fileName = $uri.Host
             }
-            return "$(Convert-ToHtmlEncoded $fileName) (Online)"
+            return "$fileName (Online)"
         }
         catch {
-            return "$(Convert-ToHtmlEncoded $SourcePath) (Online)"
+            return "$SourcePath (Online)"
         }
     }
 
-    return "$(Convert-ToHtmlEncoded (Split-Path -Leaf $SourcePath)) (Local)"
+    return "$(Split-Path -Leaf $SourcePath) (Local)"
 }
 
-# Helper to safely read JSON values
-function Get-BaselineValue {
-    param(
-        [object]$Parent,
-        [string]$Property,
-        [object]$Default
-    )
-
-    if ($null -eq $Parent) { return $Default }
-    try {
-        $val = $Parent.$Property
-        if ($null -eq $val) { return $Default }
-        return $val
-    }
-    catch {
-        return $Default
+function Get-BuiltInBaselineRecord {
+    <#
+    .SYNOPSIS
+        Returns the built-in ASD Blueprint for Secure Cloud default remote domain baseline.
+    #>
+    return [pscustomobject]@{
+        Identity                          = 'Default'
+        DomainName                        = '*'
+        AllowedOOFType                    = 'External'
+        AutoReplyEnabled                  = $false
+        AutoForwardEnabled                = $false
+        DeliveryReportEnabled             = $false
+        NDRRequired                       = $false
+        MeetingForwardNotificationEnabled = $false
+        TNEFEnabled                       = $null
+        CharacterSet                      = $null
+        NonMIMECharacterSet               = $null
     }
 }
 
-# Validate baseline JSON schema
 function Test-BaselineSchema {
+    <#
+    .SYNOPSIS
+        Validates that a parsed baseline JSON object or array contains all required ASD fields.
+    #>
     param(
+        [AllowNull()]
         [object]$Baseline
     )
-    # Validate it's an array with at least one element
-    if ($null -eq $Baseline) { return $false }
-    if ($Baseline -is [string]) { return $false }
-    if (-not ($Baseline -is [System.Array] -or $Baseline -is [System.Collections.ArrayList])) { return $false }
-    if ($Baseline.Count -lt 1) { return $false }
-    
-    $requiredFields = @(
-        @{Path = 'Identity'; Description = 'Remote domain identity (Default)'},
-        @{Path = 'DomainName'; Description = 'Domain name pattern'},
-        @{Path = 'AllowedOOFType'; Description = 'Out of Office type'},
-        @{Path = 'AutoReplyEnabled'; Description = 'Automatic replies allowed'},
-        @{Path = 'AutoForwardEnabled'; Description = 'Automatic forwarding allowed'},
-        @{Path = 'DeliveryReportEnabled'; Description = 'Delivery reports allowed'},
-        @{Path = 'NDRRequired'; Description = 'NDR required'},
-        @{Path = 'MeetingForwardNotificationEnabled'; Description = 'Meeting forward notifications'},
-        @{Path = 'TNEFEnabled'; Description = 'TNEF (Rich Text)'},
-        @{Path = 'CharacterSet'; Description = 'MIME character set'},
-        @{Path = 'NonMIMECharacterSet'; Description = 'Non-MIME character set'}
-    )
-    $BaselineToCheck = $Baseline[0]
-    
-    $missingFields = @()
-    
-    foreach ($field in $requiredFields) {
-        $pathParts = $field.Path -split '\.'
-        $current = $BaselineToCheck
-        $found = $true
-        
-        foreach ($part in $pathParts) {
-            if ($null -eq $current) {
-                $found = $false
-                break
-            }
-            
-            try {
-                # Check if property exists (not if it's null - null values are valid)
-                $properties = $current.PSObject.Properties.Name
-                if ($properties -notcontains $part) {
-                    $found = $false
-                    break
-                }
-                $current = $current.$part
-            }
-            catch {
-                $found = $false
-                break
-            }
-        }
-        
-        if (-not $found) {
-            $missingFields += @{
-                Path = $field.Path
-                Description = $field.Description
-            }
-        }
-    }
-    
-    if ($missingFields.Count -gt 0) {
-        Write-ColorOutput "`n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━" -Type Error
-        Write-ColorOutput "❌ BASELINE JSON SCHEMA VALIDATION FAILED" -Type Error
-        Write-ColorOutput "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━" -Type Error
-        Write-Host ""
-        Write-ColorOutput "Missing required fields:" -Type Error
-        foreach ($missing in $missingFields) {
-            Write-Host "  • $($missing.Path)"
-            Write-Host "    └─ $($missing.Description)"
-        }
-        Write-Host ""
-        Write-ColorOutput "The baseline JSON file does not conform to the expected schema." -Type Warning
-        Write-ColorOutput "Please check the file format or use the default GitHub baseline." -Type Warning
-        Write-Host ""
-        Write-ColorOutput "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━" -Type Error
+
+    if ($null -eq $Baseline -or $Baseline -is [string] -or $Baseline -is [ValueType]) {
         return $false
     }
-    
+
+    $records = @($Baseline)
+    if ($records.Count -lt 1) {
+        return $false
+    }
+
+    $requiredFields = @(
+        @{ Path = 'Identity'; Description = 'Remote domain identity (Default)' }
+        @{ Path = 'DomainName'; Description = 'Domain name pattern' }
+        @{ Path = 'AllowedOOFType'; Description = 'Out of Office type' }
+        @{ Path = 'AutoReplyEnabled'; Description = 'Automatic replies allowed' }
+        @{ Path = 'AutoForwardEnabled'; Description = 'Automatic forwarding allowed' }
+        @{ Path = 'DeliveryReportEnabled'; Description = 'Delivery reports allowed' }
+        @{ Path = 'NDRRequired'; Aliases = @('NDREnabled'); Description = 'Non-delivery reports allowed' }
+        @{ Path = 'MeetingForwardNotificationEnabled'; Description = 'Meeting forward notifications' }
+        @{ Path = 'TNEFEnabled'; Description = 'TNEF (Rich Text)' }
+        @{ Path = 'CharacterSet'; Description = 'MIME character set' }
+        @{ Path = 'NonMIMECharacterSet'; Description = 'Non-MIME character set' }
+    )
+
+    $firstRecord = $records[0]
+    if ($null -eq $firstRecord -or $firstRecord -is [string] -or $firstRecord -is [ValueType]) {
+        return $false
+    }
+
+    $properties = @($firstRecord.PSObject.Properties.Name)
+    $missingFields = [System.Collections.Generic.List[hashtable]]::new()
+
+    foreach ($field in $requiredFields) {
+        $found = ($properties -contains $field.Path)
+        if (-not $found -and $field.ContainsKey('Aliases')) {
+            foreach ($alias in $field.Aliases) {
+                if ($properties -contains $alias) {
+                    $found = $true
+                    break
+                }
+            }
+        }
+
+        if (-not $found) {
+            $missingFields.Add(@{
+                Path        = $field.Path
+                Description = $field.Description
+            })
+        }
+    }
+
+    if ($missingFields.Count -gt 0) {
+        Write-ColorOutput "`n===================================================" -Type Error
+        Write-ColorOutput 'BASELINE JSON SCHEMA VALIDATION FAILED' -Type Error
+        Write-ColorOutput '===================================================' -Type Error
+        Write-ColorOutput 'Missing required fields:' -Type Error
+        foreach ($missing in $missingFields) {
+            Write-ColorOutput "  - $($missing.Path): $($missing.Description)" -Type Plain
+        }
+        Write-ColorOutput 'The baseline JSON does not match the expected schema; falling back to built-in ASD defaults.' -Type Warning
+        return $false
+    }
+
     return $true
 }
 
-# Load baseline from JSON file or URL
-function Get-BaselineSettings {
-    param([string]$Path)
-    Write-Log "Starting baseline settings load from: $Path" -Level "INFO"
-    $script:baselineLoaded = $false
-    $isUrl = $Path -match '^https?://'
-    $record = $null
-    try {
-        $raw = if ($isUrl) {
-            Write-Progress -Activity "Loading Baseline" -Status "Downloading..." -PercentComplete 20
-            (Invoke-WebRequest -Uri $Path -UseBasicParsing -ErrorAction Stop).Content
-        } else {
-            Write-Progress -Activity "Loading Baseline" -Status "Reading file..." -PercentComplete 20
-            Get-Content -Path $Path -Raw -ErrorAction Stop
-        }
-        Write-Progress -Activity "Loading Baseline" -Status "Parsing JSON..." -PercentComplete 45
-        $json = $raw | ConvertFrom-Json -ErrorAction Stop
-        if (-not (Test-BaselineSchema -Baseline $json)) { throw "Baseline JSON schema invalid (array format expected)." }
-        $record = ($json | Where-Object { $_.Identity -eq 'Default' } | Select-Object -First 1)
-        if (-not $record) { throw "No 'Default' identity record found in baseline." }
-        $script:baselineLoaded = $true
-        Write-Progress -Activity "Loading Baseline" -Completed
-        Write-ColorOutput "✓ Baseline loaded successfully (array schema)" -Type Success
+function ConvertTo-BaselineHashtable {
+    <#
+    .SYNOPSIS
+        Normalizes a baseline record into a standard hashtable.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [object]$Record
+    )
+
+    $propNames = @($Record.PSObject.Properties.Name)
+    $ndrValue = if ($propNames -contains 'NDRRequired') {
+        $Record.NDRRequired
     }
-    catch {
-        Write-Progress -Activity "Loading Baseline" -Completed
-        Write-Log "Baseline load failed: $($_.Exception.Message)" -Level "WARN"
-        Write-ColorOutput "Failed to load baseline: $($_.Exception.Message)" -Type Warning
-        Write-ColorOutput "Using built-in ASD Blueprint defaults instead." -Type Warning
-        # Built-in defaults (ASD recommended posture)
-        $record = [pscustomobject]@{
-            Identity = 'Default'
-            DomainName = '*'
-            AllowedOOFType = 'External'
-            AutoReplyEnabled = $true
-            AutoForwardEnabled = $false
-            DeliveryReportEnabled = $true
-            NDRRequired = $true
-            MeetingForwardNotificationEnabled = $true
-            TNEFEnabled = $null   # Follow user settings
-            CharacterSet = $null  # Use automatic (most flexible)
-            NonMIMECharacterSet = $null  # Use automatic (most flexible)
-        }
-        $script:baselineLoaded = $false
+    elseif ($propNames -contains 'NDREnabled') {
+        $Record.NDREnabled
+    }
+    else {
+        $false
     }
 
     return @{
-        Name = $record.Identity
-        DomainName = $record.DomainName
-        AllowedOOFType = $record.AllowedOOFType
-        AutoReplyEnabled = $record.AutoReplyEnabled
-        AutoForwardEnabled = $record.AutoForwardEnabled
-        DeliveryReportEnabled = $record.DeliveryReportEnabled
-        NDRRequired = $record.NDRRequired
-        MeetingForwardNotificationEnabled = $record.MeetingForwardNotificationEnabled
-        TNEFEnabled = $record.TNEFEnabled
-        CharacterSet = $record.CharacterSet
-        NonMIMECharacterSet = $record.NonMIMECharacterSet
+        Name                              = $Record.Identity
+        DomainName                        = $Record.DomainName
+        AllowedOOFType                    = $Record.AllowedOOFType
+        AutoReplyEnabled                  = $Record.AutoReplyEnabled
+        AutoForwardEnabled                = $Record.AutoForwardEnabled
+        DeliveryReportEnabled             = $Record.DeliveryReportEnabled
+        NDRRequired                       = $ndrValue
+        MeetingForwardNotificationEnabled = $Record.MeetingForwardNotificationEnabled
+        TNEFEnabled                       = $Record.TNEFEnabled
+        CharacterSet                      = $Record.CharacterSet
+        NonMIMECharacterSet               = $Record.NonMIMECharacterSet
     }
 }
 
-# Check if ExchangeOnlineManagement module is installed and load it
-function Test-ExchangeModule {
-    Write-Log "Checking for ExchangeOnlineManagement module" -Level "INFO"
-    Write-ColorOutput "Checking for ExchangeOnlineManagement module..." -Type Info
-    
-    # Check if module is already loaded
-    if (Get-Module -Name ExchangeOnlineManagement) {
-        Write-Log "ExchangeOnlineManagement module already loaded" -Level "INFO"
-        Write-ColorOutput "ExchangeOnlineManagement module already loaded." -Type Success
-        return $true
+function Get-BaselineSetting {
+    <#
+    .SYNOPSIS
+        Loads the ASD remote domain baseline from a URL or local JSON file, falling back to built-in defaults.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path
+    )
+
+    Write-LogEntry -Message "Starting baseline settings load from: $Path" -Level 'INFO'
+    $script:BaselineLoaded = $false
+    $isUrl = $Path -match '^https?://'
+    $records = @()
+
+    try {
+        $raw = if ($isUrl) {
+            Write-Progress -Activity 'Loading Baseline' -Status 'Downloading baseline JSON...' -PercentComplete 20
+            $requestParams = @{
+                Uri         = $Path
+                ErrorAction = 'Stop'
+            }
+            if ($PSVersionTable.PSVersion.Major -lt 6) {
+                $requestParams['UseBasicParsing'] = $true
+            }
+            (Invoke-WebRequest @requestParams).Content
+        }
+        else {
+            Write-Progress -Activity 'Loading Baseline' -Status 'Reading local baseline file...' -PercentComplete 20
+            $resolvedBaseline = Resolve-ExpandedPath -Path $Path
+            Get-Content -LiteralPath $resolvedBaseline -Raw -ErrorAction Stop
+        }
+
+        Write-Progress -Activity 'Loading Baseline' -Status 'Parsing JSON...' -PercentComplete 50
+        $parsed = @($raw | ConvertFrom-Json -ErrorAction Stop)
+        if (-not (Test-BaselineSchema -Baseline $parsed)) {
+            throw 'Baseline JSON schema invalid.'
+        }
+
+        $defaultRecord = $parsed | Where-Object { $_.Identity -eq 'Default' } | Select-Object -First 1
+        if ($null -eq $defaultRecord) {
+            throw "No 'Default' identity record found in baseline."
+        }
+
+        $records = $parsed
+        $script:BaselineLoaded = $true
+        Write-Progress -Activity 'Loading Baseline' -Completed
+        Write-ColorOutput 'Baseline loaded successfully.' -Type Success
     }
-    
-    # Check if module is available
-    if (-not (Get-Module -ListAvailable -Name ExchangeOnlineManagement)) {
-        Write-Log "ExchangeOnlineManagement module not found" -Level "ERROR"
-        Write-ColorOutput "ExchangeOnlineManagement module not found!" -Type Error
-        Write-ColorOutput "Install it with: Install-Module -Name ExchangeOnlineManagement -Scope CurrentUser" -Type Warning
+    catch {
+        Write-Progress -Activity 'Loading Baseline' -Completed
+        $reason = "Failed to load baseline from '$Path': $($_.Exception.Message). Using built-in ASD Blueprint defaults."
+        $script:Degraded = $true
+        $script:DegradedReasons.Add($reason)
+        Write-ColorOutput $reason -Type Warning
+        $records = @(Get-BuiltInBaselineRecord)
+        $script:BaselineLoaded = $false
+    }
+
+    $byIdentity = @{}
+    foreach ($rec in $records) {
+        if (-not [string]::IsNullOrWhiteSpace([string]$rec.Identity)) {
+            $byIdentity[[string]$rec.Identity] = ConvertTo-BaselineHashtable -Record $rec
+        }
+    }
+
+    return @{
+        Default    = $byIdentity['Default']
+        ByIdentity = $byIdentity
+    }
+}
+
+function Test-ParameterCombination {
+    <#
+    .SYNOPSIS
+        Validates authentication parameter combinations before connecting or writing any files.
+    #>
+    param(
+        [switch]$SkipConnection,
+        [switch]$UseDeviceCode,
+        [string]$ClientId,
+        [string]$TenantId,
+        [string]$CertificateThumbprint,
+        [string]$CertificateFilePath,
+        [securestring]$CertificatePassword
+    )
+
+    $hasCertParam = (
+        -not [string]::IsNullOrWhiteSpace($ClientId) -or
+        -not [string]::IsNullOrWhiteSpace($CertificateThumbprint) -or
+        -not [string]::IsNullOrWhiteSpace($CertificateFilePath) -or
+        $null -ne $CertificatePassword
+    )
+
+    if ($SkipConnection -and ($UseDeviceCode -or $hasCertParam)) {
+        Write-ColorOutput 'Invalid parameters: -SkipConnection cannot be combined with -UseDeviceCode or certificate authentication parameters.' -Type Error
         return $false
     }
-    
-    # Load the module
-    Write-Log "Loading ExchangeOnlineManagement module" -Level "INFO"
-    Write-ColorOutput "Loading ExchangeOnlineManagement module..." -Type Info
+
+    if ($UseDeviceCode -and $hasCertParam) {
+        Write-ColorOutput 'Invalid parameters: -UseDeviceCode cannot be combined with certificate authentication parameters.' -Type Error
+        return $false
+    }
+
+    if ($hasCertParam) {
+        if ([string]::IsNullOrWhiteSpace($ClientId)) {
+            Write-ColorOutput 'Invalid parameters: -ClientId (or -AppId) is required for certificate authentication.' -Type Error
+            return $false
+        }
+        if ([string]::IsNullOrWhiteSpace($TenantId)) {
+            Write-ColorOutput 'Invalid parameters: -TenantId (or -Organization) is required for certificate authentication.' -Type Error
+            return $false
+        }
+        $hasThumb = -not [string]::IsNullOrWhiteSpace($CertificateThumbprint)
+        $hasFile = -not [string]::IsNullOrWhiteSpace($CertificateFilePath)
+        if ($hasThumb -and $hasFile) {
+            Write-ColorOutput 'Invalid parameters: specify either -CertificateThumbprint or -CertificateFilePath, not both.' -Type Error
+            return $false
+        }
+        if (-not $hasThumb -and -not $hasFile) {
+            Write-ColorOutput 'Invalid parameters: certificate authentication requires either -CertificateThumbprint or -CertificateFilePath.' -Type Error
+            return $false
+        }
+        if ($hasFile) {
+            $resolvedCertPath = Resolve-ExpandedPath -Path $CertificateFilePath
+            if (-not (Test-Path -LiteralPath $resolvedCertPath -PathType Leaf)) {
+                Write-ColorOutput "Certificate file not found: $resolvedCertPath" -Type Error
+                return $false
+            }
+        }
+    }
+
+    return $true
+}
+
+function Test-ExchangeModule {
+    <#
+    .SYNOPSIS
+        Ensures the ExchangeOnlineManagement module is installed and imported.
+    #>
+    Write-ColorOutput 'Checking for ExchangeOnlineManagement module...' -Type Info
+
+    if (Get-Module -Name ExchangeOnlineManagement) {
+        Write-ColorOutput 'ExchangeOnlineManagement module already loaded.' -Type Success
+        return $true
+    }
+
+    if (-not (Get-Module -ListAvailable -Name ExchangeOnlineManagement)) {
+        Write-ColorOutput 'ExchangeOnlineManagement module not found.' -Type Error
+        Write-ColorOutput 'Install it with: Install-Module -Name ExchangeOnlineManagement -Scope CurrentUser' -Type Warning
+        return $false
+    }
+
+    Write-ColorOutput 'Loading ExchangeOnlineManagement module...' -Type Info
     try {
-        Import-Module ExchangeOnlineManagement -ErrorAction Stop
-        Write-Log "ExchangeOnlineManagement module loaded successfully" -Level "INFO"
-        Write-ColorOutput "ExchangeOnlineManagement module loaded successfully." -Type Success
+        Import-Module -Name ExchangeOnlineManagement -ErrorAction Stop
+        Write-ColorOutput 'ExchangeOnlineManagement module loaded successfully.' -Type Success
         return $true
     }
     catch {
-        Write-Log "Failed to load module: $($_.Exception.Message)" -Level "ERROR"
         Write-ColorOutput "Failed to load ExchangeOnlineManagement module: $($_.Exception.Message)" -Type Error
         return $false
     }
 }
 
-# Connect to Exchange Online
-function Connect-EXO {
-    Write-Log "Checking Exchange Online connection status" -Level "INFO"
-    Write-ColorOutput "`nChecking Exchange Online connection..." -Type Info
-    
+function Get-ActiveExoConnection {
+    <#
+    .SYNOPSIS
+        Returns the most recent connected Exchange Online (non-EOP) session, or $null if none exists.
+    #>
     try {
-        # Try to run a simple command to test if already connected
-        try {
-            $null = Get-OrganizationConfig -ErrorAction Stop
-            Write-Log "Already connected to Exchange Online" -Level "INFO"
-            Write-ColorOutput "Already connected to Exchange Online." -Type Success
-            return $true
-        }
-        catch {
-            # Not connected or connection expired, need to authenticate
-            Write-Log "Not connected - initiating Exchange Online connection" -Level "INFO"
-            Write-ColorOutput "Not connected. Connecting to Exchange Online..." -Type Info
-            Connect-ExchangeOnline -ShowBanner:$false -ErrorAction Stop
-            Write-Log "Successfully connected to Exchange Online" -Level "INFO"
-            Write-ColorOutput "Successfully connected to Exchange Online." -Type Success
-            return $true
+        $connections = @(
+            Get-ConnectionInformation -ErrorAction Stop |
+                Where-Object {
+                    $null -ne $_ -and
+                    [string]$_.State -eq 'Connected' -and
+                    -not [bool]$_.IsEopSession
+                }
+        )
+        if ($connections.Count -gt 0) {
+            return $connections[$connections.Count - 1]
         }
     }
     catch {
-        Write-Log "Failed to connect to Exchange Online: $($_.Exception.Message)" -Level "ERROR"
+        Write-LogEntry -Message "Get-ConnectionInformation check failed: $($_.Exception.Message)" -Level 'WARN'
+    }
+
+    return $null
+}
+
+function Connect-ExoSession {
+    <#
+    .SYNOPSIS
+        Reuses an active Exchange Online session or connects using the requested authentication flow.
+    #>
+    param(
+        [switch]$SkipConnection,
+        [switch]$UseDeviceCode,
+        [string]$ClientId,
+        [string]$TenantId,
+        [string]$CertificateThumbprint,
+        [string]$CertificateFilePath,
+        [securestring]$CertificatePassword
+    )
+
+    Write-ColorOutput "`nChecking Exchange Online connection..." -Type Info
+
+    $existing = Get-ActiveExoConnection
+    if ($null -ne $existing) {
+        Write-ColorOutput 'Reusing existing Exchange Online session.' -Type Success
+        $script:ConnectedByScript = $false
+        return $true
+    }
+
+    if ($SkipConnection) {
+        Write-ColorOutput 'No active Exchange Online session found and -SkipConnection was specified.' -Type Error
+        return $false
+    }
+
+    $connectParams = @{
+        ShowBanner  = $false
+        ErrorAction = 'Stop'
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($ClientId)) {
+        $connectParams['AppId'] = $ClientId
+        $connectParams['Organization'] = $TenantId
+        if (-not [string]::IsNullOrWhiteSpace($CertificateThumbprint)) {
+            $connectParams['CertificateThumbprint'] = $CertificateThumbprint
+        }
+        else {
+            $connectParams['CertificateFilePath'] = Resolve-ExpandedPath -Path $CertificateFilePath
+            if ($null -ne $CertificatePassword) {
+                $connectParams['CertificatePassword'] = $CertificatePassword
+            }
+        }
+        Write-ColorOutput "Connecting to Exchange Online using app-only certificate authentication ($TenantId)..." -Type Info
+    }
+    elseif ($UseDeviceCode) {
+        $connectParams['Device'] = $true
+        if (-not [string]::IsNullOrWhiteSpace($TenantId)) {
+            $connectParams['Organization'] = $TenantId
+        }
+        Write-ColorOutput 'Connecting to Exchange Online using device code authentication...' -Type Info
+    }
+    else {
+        if (-not [string]::IsNullOrWhiteSpace($TenantId)) {
+            $connectParams['Organization'] = $TenantId
+        }
+        Write-ColorOutput 'Not connected. Connecting to Exchange Online...' -Type Info
+    }
+
+    try {
+        Connect-ExchangeOnline @connectParams
+        $script:ConnectedByScript = $true
+        Write-ColorOutput 'Successfully connected to Exchange Online.' -Type Success
+        return $true
+    }
+    catch {
         Write-ColorOutput "Failed to connect to Exchange Online: $($_.Exception.Message)" -Type Error
         return $false
     }
 }
 
-# Check Exchange Online permissions
-function Test-ExchangePermissions {
-    Write-ColorOutput "`nValidating Exchange Online permissions..." -Type Info
-    
+function Disconnect-ExoIfOwned {
+    <#
+    .SYNOPSIS
+        Disconnects from Exchange Online only if this script opened the session.
+    #>
+    if ($script:ConnectedByScript) {
+        try {
+            Disconnect-ExchangeOnline -Confirm:$false -ErrorAction Stop | Out-Null
+            Write-ColorOutput 'Disconnected from Exchange Online.' -Type Info
+        }
+        catch {
+            Write-LogEntry -Message "Disconnect-ExchangeOnline failed: $($_.Exception.Message)" -Level 'WARN'
+        }
+        $script:ConnectedByScript = $false
+    }
+}
+
+function Exit-Script {
+    <#
+    .SYNOPSIS
+        Disconnects (if owned) and exits with the specified exit code.
+    #>
+    param(
+        [int]$Code = 0
+    )
+
+    Disconnect-ExoIfOwned
+    exit $Code
+}
+
+function Test-ExoTenantMatch {
+    <#
+    .SYNOPSIS
+        Verifies the connected Exchange Online session belongs to -TenantId (if specified) and returns tenant info.
+    #>
+    param(
+        [string]$ExpectedTenant
+    )
+
+    $conn = Get-ActiveExoConnection
+    $tenantGuid = if ($null -ne $conn -and $conn.PSObject.Properties.Name -contains 'TenantID') { [string]$conn.TenantID } else { '' }
+    $connOrg = if ($null -ne $conn -and $conn.PSObject.Properties.Name -contains 'Organization') { [string]$conn.Organization } else { '' }
+    $connectedAccount = if ($null -ne $conn -and $conn.PSObject.Properties.Name -contains 'UserPrincipalName') { [string]$conn.UserPrincipalName } else { '' }
+
+    $orgConfig = $null
+    $orgDisplayName = ''
+    $orgDomain = ''
     try {
-        # Try to get organization config (requires View-Only Organization Management minimum)
-        $null = Get-OrganizationConfig -ErrorAction Stop
-        
-        # Try to get a remote domain (specific permission test)
-        $null = Get-RemoteDomain -Identity "Default" -ErrorAction Stop
-        
-        Write-ColorOutput "Permission validation passed." -Type Success
-        return $true
+        $orgConfig = Get-OrganizationConfig -ErrorAction Stop
+        if ($null -ne $orgConfig) {
+            if ($orgConfig.PSObject.Properties.Name -contains 'DisplayName' -and -not [string]::IsNullOrWhiteSpace([string]$orgConfig.DisplayName)) {
+                $orgDisplayName = [string]$orgConfig.DisplayName
+            }
+            if ($orgConfig.PSObject.Properties.Name -contains 'OrganizationalUnitRoot' -and -not [string]::IsNullOrWhiteSpace([string]$orgConfig.OrganizationalUnitRoot)) {
+                $orgDomain = [string]$orgConfig.OrganizationalUnitRoot
+            }
+            elseif ($orgConfig.PSObject.Properties.Name -contains 'Name' -and -not [string]::IsNullOrWhiteSpace([string]$orgConfig.Name)) {
+                $orgDomain = [string]$orgConfig.Name
+            }
+            elseif ($orgConfig.PSObject.Properties.Name -contains 'OrganizationId' -and -not [string]::IsNullOrWhiteSpace([string]$orgConfig.OrganizationId)) {
+                $parts = [string]$orgConfig.OrganizationId -split '/'
+                if ($parts.Count -gt 1) {
+                    $orgDomain = $parts[1]
+                }
+            }
+        }
+    }
+    catch {
+        Write-LogEntry -Message "Get-OrganizationConfig lookup failed: $($_.Exception.Message)" -Level 'WARN'
+        if ([string]::IsNullOrWhiteSpace($ExpectedTenant)) {
+            $script:Degraded = $true
+            $script:DegradedReasons.Add("Organization metadata lookup failed: $($_.Exception.Message)")
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($orgDomain) -and -not [string]::IsNullOrWhiteSpace($connOrg)) {
+        $orgDomain = $connOrg
+    }
+
+    $acceptedDomains = [System.Collections.Generic.List[string]]::new()
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedTenant)) {
+        $expected = $ExpectedTenant.Trim().ToLowerInvariant()
+        $candidates = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+        if (-not [string]::IsNullOrWhiteSpace($tenantGuid)) { [void]$candidates.Add($tenantGuid.Trim()) }
+        if (-not [string]::IsNullOrWhiteSpace($connOrg)) { [void]$candidates.Add($connOrg.Trim()) }
+        if (-not [string]::IsNullOrWhiteSpace($orgDomain)) { [void]$candidates.Add($orgDomain.Trim()) }
+
+        try {
+            $domains = @(Get-AcceptedDomain -ErrorAction Stop)
+            foreach ($d in $domains) {
+                if ($null -ne $d -and -not [string]::IsNullOrWhiteSpace([string]$d.DomainName)) {
+                    $domainText = ([string]$d.DomainName).Trim()
+                    $acceptedDomains.Add($domainText)
+                    [void]$candidates.Add($domainText)
+                }
+            }
+        }
+        catch {
+            Write-LogEntry -Message "Get-AcceptedDomain failed during tenant verification: $($_.Exception.Message)" -Level 'WARN'
+        }
+
+        if ($candidates.Count -eq 0) {
+            Write-ColorOutput "Tenant verification failed: could not determine the connected tenant to match '$ExpectedTenant'." -Type Error
+            return [pscustomobject]@{
+                Matched          = $false
+                TenantId         = $tenantGuid
+                DisplayName      = $orgDisplayName
+                Domain           = $orgDomain
+                ConnectedAccount = $connectedAccount
+                AcceptedDomains  = @($acceptedDomains)
+            }
+        }
+
+        if (-not $candidates.Contains($expected)) {
+            $actualSummary = if (-not [string]::IsNullOrWhiteSpace($orgDomain)) { $orgDomain } elseif (-not [string]::IsNullOrWhiteSpace($tenantGuid)) { $tenantGuid } else { 'unknown' }
+            Write-ColorOutput "Tenant mismatch: expected '$ExpectedTenant', but connected session belongs to '$actualSummary' (TenantId: $tenantGuid)." -Type Error
+            return [pscustomobject]@{
+                Matched          = $false
+                TenantId         = $tenantGuid
+                DisplayName      = $orgDisplayName
+                Domain           = $orgDomain
+                ConnectedAccount = $connectedAccount
+                AcceptedDomains  = @($acceptedDomains)
+            }
+        }
+
+        Write-ColorOutput "Tenant verified: $ExpectedTenant" -Type Success
+    }
+
+    return [pscustomobject]@{
+        Matched          = $true
+        TenantId         = $tenantGuid
+        DisplayName      = $orgDisplayName
+        Domain           = $orgDomain
+        ConnectedAccount = $connectedAccount
+        AcceptedDomains  = @($acceptedDomains)
+    }
+}
+
+function Test-ExchangePermission {
+    <#
+    .SYNOPSIS
+        Verifies that the connected session can read Exchange Online remote domains.
+    #>
+    Write-ColorOutput "`nValidating Exchange Online permissions..." -Type Info
+
+    try {
+        $domains = @(Get-RemoteDomain -ErrorAction Stop)
+        if ($domains.Count -eq 0) {
+            Write-ColorOutput 'No remote domains were returned by Get-RemoteDomain.' -Type Error
+            return [pscustomobject]@{
+                Authorized    = $false
+                RemoteDomains = @()
+            }
+        }
+
+        Write-ColorOutput 'Permission validation passed.' -Type Success
+        return [pscustomobject]@{
+            Authorized    = $true
+            RemoteDomains = $domains
+        }
     }
     catch {
         $errorMessage = $_.Exception.Message
-        
-        # Check if it's a permission-related error
-        if ($errorMessage -match "Access.*Denied|not have permission|Insufficient|Unauthorized|Authorization|forbidden") {
-            Write-ColorOutput "`n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━" -Type Error
-            Write-ColorOutput "❌ INSUFFICIENT PERMISSIONS" -Type Error
-            Write-ColorOutput "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━" -Type Error
-            Write-Host ""
-            Write-ColorOutput "This script requires Exchange Online read permissions." -Type Warning
-            Write-Host ""
-            Write-ColorOutput "Required Roles (one of the following):" -Type Info
-            Write-Host "  • Exchange Administrator"
-            Write-Host "  • Global Administrator" 
-            Write-Host "  • Global Reader"
-            Write-Host "  • View-Only Organization Management"
-            Write-Host "  • Compliance Administrator"
-            Write-Host ""
-            Write-ColorOutput "Error Details:" -Type Warning
-            Write-Host "  $errorMessage"
-            Write-Host ""
-            Write-ColorOutput "Action Required:" -Type Info
-            Write-Host "  1. Contact your Exchange Online administrator"
-            Write-Host "  2. Request one of the roles listed above"
-            Write-Host "  3. Wait for role assignment to propagate (may take a few minutes)"
-            Write-Host "  4. Re-run this script after role assignment"
-            Write-Host ""
-            Write-ColorOutput "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━" -Type Error
-            return $false
+        if ($errorMessage -match 'Access.*Denied|not have permission|Insufficient|Unauthorized|Authorization|forbidden') {
+            Write-ColorOutput "`n===================================================" -Type Error
+            Write-ColorOutput 'INSUFFICIENT PERMISSIONS' -Type Error
+            Write-ColorOutput '===================================================' -Type Error
+            Write-ColorOutput 'This script requires Exchange Online read permissions (one of):' -Type Warning
+            Write-ColorOutput '  - Exchange Administrator' -Type Plain
+            Write-ColorOutput '  - Global Administrator' -Type Plain
+            Write-ColorOutput '  - Global Reader' -Type Plain
+            Write-ColorOutput '  - View-Only Organization Management' -Type Plain
+            Write-ColorOutput '  - Compliance Administrator' -Type Plain
+            Write-ColorOutput "Error Details: $errorMessage" -Type Warning
         }
         else {
-            # Some other error occurred
             Write-ColorOutput "Permission check failed: $errorMessage" -Type Error
-            Write-ColorOutput "Please verify your Exchange Online connection and try again." -Type Warning
-            return $false
+            Write-ColorOutput 'Please verify your Exchange Online connection and try again.' -Type Warning
+        }
+
+        return [pscustomobject]@{
+            Authorized    = $false
+            RemoteDomains = @()
         }
     }
 }
 
-# Check a single setting
-function Test-Setting {
+function Test-RemoteDomainSetting {
+    <#
+    .SYNOPSIS
+        Evaluates a single remote domain property against its ASD Blueprint requirement.
+    #>
     param(
+        [Parameter(Mandatory)]
+        [string]$DomainIdentity,
+
+        [AllowNull()]
+        [string]$DomainPattern,
+
+        [Parameter(Mandatory)]
         [string]$SettingName,
+
+        [AllowNull()]
         [object]$CurrentValue,
+
+        [AllowNull()]
         [object]$RequiredValue,
+
+        [Parameter(Mandatory)]
         [string]$Description
     )
-    
-    # Perform comparison BEFORE converting to strings (to handle enums properly)
+
     $isCompliant = $false
-    
-    # Special handling for null values (meaning "not set" or "follow defaults")
-    if ($null -eq $RequiredValue -and $null -eq $CurrentValue) {
-        $isCompliant = $true
-    }
-    elseif ($null -eq $RequiredValue) {
-        # If required is null, we accept any value
+
+    if ($null -eq $RequiredValue) {
+        # Null requirement in ASD baseline means "Not enforced / Follow defaults"
         $isCompliant = $true
     }
     elseif ($null -eq $CurrentValue) {
-        # Current is null but required is not
         $isCompliant = $false
     }
+    elseif ($RequiredValue -is [bool] -and $CurrentValue -is [bool]) {
+        $isCompliant = ($CurrentValue -eq $RequiredValue)
+    }
     else {
-        # Compare as strings to handle enums and other types
-        $currentStr = $CurrentValue.ToString()
-        $requiredStr = $RequiredValue.ToString()
-        $isCompliant = ($currentStr -eq $requiredStr)
+        $currentStr = ([string]$CurrentValue).Trim()
+        $requiredStr = ([string]$RequiredValue).Trim()
+        $isCompliant = $currentStr.Equals($requiredStr, [System.StringComparison]::OrdinalIgnoreCase)
     }
-    
-    # Format display values with better context
-    $currentDisplay = if ($null -eq $CurrentValue) { 
-        "Not set (null)" 
-    } elseif ($CurrentValue -is [bool]) {
-        $CurrentValue.ToString()
-    } else { 
-        $CurrentValue.ToString() 
+
+    $currentDisplay = if ($null -eq $CurrentValue -or [string]::IsNullOrWhiteSpace([string]$CurrentValue)) {
+        'Not set (null)'
     }
-    
-    $requiredDisplay = if ($null -eq $RequiredValue) { 
-        "Not set (null)" 
-    } elseif ($RequiredValue -is [bool]) {
-        $RequiredValue.ToString()
-    } else { 
-        $RequiredValue.ToString() 
+    else {
+        [string]$CurrentValue
     }
-    
-    $result = @{
-        Setting = $SettingName
-        Description = $Description
-        CurrentValue = $currentDisplay
+
+    $requiredDisplay = if ($null -eq $RequiredValue) {
+        'Not set (null)'
+    }
+    else {
+        [string]$RequiredValue
+    }
+
+    $status = if ($isCompliant) { 'PASS' } else { 'FAIL' }
+    Write-LogEntry -Message "[$DomainIdentity] Check: $SettingName - Current: $currentDisplay, Required: $requiredDisplay, Status: $status" -Level $(if ($isCompliant) { 'INFO' } else { 'WARN' })
+
+    return [pscustomobject]@{
+        Domain        = $DomainIdentity
+        DomainName    = $DomainPattern
+        Setting       = $SettingName
+        Description   = $Description
+        CurrentValue  = $currentDisplay
         RequiredValue = $requiredDisplay
-        Compliant = $isCompliant
-        Status = if ($isCompliant) { "PASS" } else { "FAIL" }
+        Compliant     = $isCompliant
+        Status        = $status
     }
-    
-    # Log the check result
-    $logMsg = "Check: $SettingName - Current: $($result.CurrentValue), Required: $($result.RequiredValue), Status: $($result.Status)"
-    Write-Log -Message $logMsg -Level $(if ($result.Compliant) { "INFO" } else { "WARN" })
-    
-    return $result
 }
 
-# Generate HTML Report
-function New-HTMLReport {
+function Export-HtmlReport {
+    <#
+    .SYNOPSIS
+        Generates and writes the self-contained HTML compliance report.
+    #>
     param(
+        [Parameter(Mandatory)]
         [array]$AllDomainResults,
-        [string]$OutputPath
+
+        [Parameter(Mandatory)]
+        [string]$ReportPath,
+
+        [Parameter(Mandatory)]
+        [pscustomobject]$TenantInfo
     )
-    
-    # Calculate overall statistics
-    $totalAllChecks = ($AllDomainResults | ForEach-Object { $_.TotalChecks } | Measure-Object -Sum).Sum
-    $totalAllPassed = ($AllDomainResults | ForEach-Object { $_.PassedChecks } | Measure-Object -Sum).Sum
+
+    $totalAllChecks = 0
+    $totalAllPassed = 0
+    foreach ($dr in $AllDomainResults) {
+        $totalAllChecks += [int]$dr.TotalChecks
+        $totalAllPassed += [int]$dr.PassedChecks
+    }
     $totalAllFailed = $totalAllChecks - $totalAllPassed
     $overallCompliance = if ($totalAllChecks -gt 0) { [math]::Round(($totalAllPassed / $totalAllChecks) * 100, 2) } else { 0 }
-    $overallStatus = if ($overallCompliance -eq 100) { "COMPLIANT" } else { "NON-COMPLIANT" }
-    $statusColor = if ($overallCompliance -eq 100) { "#28a745" } else { "#dc3545" }
-    
-    # Get organization/domain name
-    $domainName = $null
-    try {
-        $orgConfig = Get-OrganizationConfig -ErrorAction Stop
-        if ($orgConfig.OrganizationalUnitRoot) {
-            $domainName = $orgConfig.OrganizationalUnitRoot
-        }
-        elseif ($orgConfig.OrganizationId) {
-            $domainName = ($orgConfig.OrganizationId -split '/')[1]
-        }
+    $overallStatus = if ($overallCompliance -eq 100) { 'COMPLIANT' } else { 'NON-COMPLIANT' }
+    $statusColor = if ($overallCompliance -eq 100) { '#28a745' } else { '#dc3545' }
+
+    $tenantHeaderParts = [System.Collections.Generic.List[string]]::new()
+    if (-not [string]::IsNullOrWhiteSpace($TenantInfo.DisplayName)) {
+        $tenantHeaderParts.Add($TenantInfo.DisplayName)
     }
-    catch {
-        $domainName = $null
+    if (-not [string]::IsNullOrWhiteSpace($TenantInfo.Domain) -and $TenantInfo.Domain -ne $TenantInfo.DisplayName) {
+        $tenantHeaderParts.Add($TenantInfo.Domain)
     }
-    
-    # Create domain HTML if available
-    $domainHtml = if ($domainName) {
-        $encodedDomainName = Convert-ToHtmlEncoded $domainName
-        "<p style='margin-top:6px;font-size:1.05em;font-weight:600'>$encodedDomainName</p>"
-    } else { 
-        '' 
+    $tenantLabel = $tenantHeaderParts -join ' - '
+    $domainHtml = if (-not [string]::IsNullOrWhiteSpace($tenantLabel)) {
+        $encodedTenantLabel = ConvertTo-HtmlText $tenantLabel
+        "<p style='margin-top:6px;font-size:1.05em;font-weight:600'>$encodedTenantLabel</p>"
     }
-    
-    $reportDate = Convert-ToHtmlEncoded (Get-Date -Format "dd MMMM yyyy - HH:mm:ss")
-    $domainsCheckedDisplay = Convert-ToHtmlEncoded ($AllDomainResults.Domain.Identity -join ', ')
-    $baselineSourceDisplay = Get-BaselineSourceDisplay -SourcePath $script:BaselinePath -LoadedFromExternalSource $script:baselineLoaded
-    
-    $html = @"
+    else {
+        ''
+    }
+
+    $reportDate = ConvertTo-HtmlText (Get-Date -Format 'dd MMMM yyyy - HH:mm:ss')
+    $domainNames = @($AllDomainResults | ForEach-Object { [string]$_.Domain.Identity })
+    $domainsCheckedDisplay = ConvertTo-HtmlText ($domainNames -join ', ')
+    $baselineSourceDisplay = ConvertTo-HtmlText (Get-BaselineSourceDisplay -SourcePath $script:BaselineSourcePath -LoadedFromExternalSource $script:BaselineLoaded)
+    $tenantIdDisplay = if (-not [string]::IsNullOrWhiteSpace($TenantInfo.TenantId)) { ConvertTo-HtmlText $TenantInfo.TenantId } else { 'Unavailable' }
+
+    $degradedBanner = ''
+    if ($script:Degraded) {
+        $reasonsHtml = ($script:DegradedReasons | ForEach-Object { "<li>$(ConvertTo-HtmlText $_)</li>" }) -join ''
+        $degradedBanner = @"
+        <div class="degraded-banner">
+            <strong>Degraded Run Notice:</strong>
+            <ul>$reasonsHtml</ul>
+        </div>
+"@
+    }
+
+    $sb = [System.Text.StringBuilder]::new()
+    [void]$sb.AppendLine(@"
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -614,46 +1138,39 @@ function New-HTMLReport {
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ASD Remote Domains Compliance Report</title>
     <style>
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-        }
-        
+        * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
             font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
             background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
             padding: 20px;
             line-height: 1.6;
+            color: #212529;
         }
-        
         .container {
             max-width: 1200px;
             margin: 0 auto;
             background: white;
             border-radius: 10px;
-            box-shadow: 0 10px 40px rgba(0,0,0,0.3);
+            box-shadow: 0 10px 40px rgba(0,0,0,0.2);
             overflow: hidden;
         }
-        
         .header {
             background: linear-gradient(135deg, #1e3c72 0%, #2a5298 100%);
             color: white;
             padding: 30px;
             text-align: center;
         }
-        
-        .header h1 {
-            font-size: 2.5em;
-            margin-bottom: 10px;
-            text-shadow: 2px 2px 4px rgba(0,0,0,0.3);
+        .header h1 { font-size: 2.2em; margin-bottom: 8px; }
+        .timestamp { opacity: 0.9; font-size: 0.95em; margin-top: 6px; }
+        .degraded-banner {
+            background: #fff3cd;
+            color: #664d03;
+            border-left: 5px solid #ffc107;
+            padding: 15px 25px;
+            margin: 20px 30px 0 30px;
+            border-radius: 5px;
         }
-        
-        .header p {
-            font-size: 1.1em;
-            opacity: 0.9;
-        }
-        
+        .degraded-banner ul { margin: 8px 0 0 20px; }
         .summary {
             display: grid;
             grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
@@ -661,267 +1178,95 @@ function New-HTMLReport {
             padding: 30px;
             background: #f8f9fa;
         }
-        
-        .domain-filter {
-            padding: 20px 30px;
-            background: #e9ecef;
-            border-bottom: 1px solid #dee2e6;
-        }
-        
-        .domain-filter h3 {
-            margin-bottom: 10px;
-            color: #2a5298;
-        }
-        
-        .domain-tabs {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 10px;
-        }
-        
-        .domain-tab {
-            padding: 8px 16px;
-            background: white;
-            border: 2px solid #2a5298;
-            border-radius: 5px;
-            cursor: pointer;
-            transition: all 0.3s ease;
-            font-weight: 500;
-        }
-        
-        .domain-tab:hover {
-            background: #2a5298;
-            color: white;
-        }
-        
-        .domain-tab.active {
-            background: #2a5298;
-            color: white;
-        }
-        
-        .domain-section {
-            display: none;
-        }
-        
-        .domain-section.active {
-            display: block;
-        }
-        
-        .domain-header {
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            color: white;
-            padding: 15px 30px;
-            margin: 20px 30px;
-            border-radius: 8px;
-        }
-        
-        .domain-header h3 {
-            margin: 0;
-            font-size: 1.3em;
-        }
-        
         .summary-card {
             background: white;
             padding: 20px;
             border-radius: 8px;
-            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+            box-shadow: 0 2px 10px rgba(0,0,0,0.08);
             text-align: center;
-            transition: transform 0.3s ease;
         }
-        
-        .summary-card:hover {
-            transform: translateY(-5px);
-            box-shadow: 0 5px 20px rgba(0,0,0,0.15);
-        }
-        
         .summary-card h3 {
             color: #6c757d;
-            font-size: 0.9em;
+            font-size: 0.85em;
             text-transform: uppercase;
             margin-bottom: 10px;
             letter-spacing: 1px;
         }
-        
-        .summary-card .value {
-            font-size: 2.5em;
-            font-weight: bold;
-            margin: 10px 0;
-        }
-        
-        .summary-card.total .value { color: #007bff; }
+        .summary-card .value { font-size: 2.2em; font-weight: bold; }
+        .summary-card.total .value { color: #2a5298; }
         .summary-card.passed .value { color: #28a745; }
         .summary-card.failed .value { color: #dc3545; }
         .summary-card.compliance .value { color: $statusColor; }
-        
         .info-section {
-            padding: 30px;
-            background: white;
+            padding: 25px 30px;
             border-bottom: 1px solid #e9ecef;
         }
-        
-        .info-section h2 {
-            color: #2a5298;
-            margin-bottom: 15px;
-            font-size: 1.5em;
-            border-bottom: 2px solid #2a5298;
-            padding-bottom: 10px;
-        }
-        
+        .info-section h2 { color: #1e3c72; margin-bottom: 15px; font-size: 1.3em; }
         .info-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-            gap: 15px;
-            margin-top: 15px;
+            grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+            gap: 12px;
         }
-        
         .info-item {
             background: #f8f9fa;
-            padding: 12px;
-            border-radius: 5px;
+            padding: 12px 15px;
+            border-radius: 6px;
             border-left: 4px solid #2a5298;
-            word-wrap: break-word;
-            overflow-wrap: break-word;
         }
-        
-        .info-item strong {
-            color: #495057;
-            display: inline-block;
-            min-width: 120px;
+        .results-section { padding: 25px 30px; }
+        .domain-banner {
+            color: white;
+            padding: 15px 20px;
+            margin-bottom: 15px;
+            border-radius: 6px;
         }
-        
-        .results-section {
-            padding: 30px;
-        }
-        
-        .results-section h2 {
-            color: #2a5298;
-            margin-bottom: 20px;
-            font-size: 1.5em;
-            border-bottom: 2px solid #2a5298;
-            padding-bottom: 10px;
-        }
-        
+        .domain-banner h2 { margin: 0; font-size: 1.3em; }
+        .domain-banner p { margin: 5px 0 0 0; font-size: 0.9em; opacity: 0.95; }
         .result-table {
             width: 100%;
             border-collapse: collapse;
-            margin-top: 20px;
-            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+            box-shadow: 0 2px 8px rgba(0,0,0,0.06);
         }
-        
-        .result-table thead {
-            background: linear-gradient(135deg, #1e3c72 0%, #2a5298 100%);
-            color: white;
-        }
-        
         .result-table th {
-            padding: 15px;
+            background: #2a5298;
+            color: white;
+            padding: 12px 14px;
             text-align: left;
             font-weight: 600;
-            text-transform: uppercase;
-            font-size: 0.85em;
-            letter-spacing: 0.5px;
         }
-        
         .result-table td {
-            padding: 12px 15px;
+            padding: 12px 14px;
             border-bottom: 1px solid #e9ecef;
+            vertical-align: top;
         }
-        
-        .result-table tbody tr {
-            background: white;
-            transition: background-color 0.2s ease;
-        }
-        
-        .result-table tbody tr:hover {
-            background: #f8f9fa;
-        }
-        
-        .result-table tbody tr:nth-child(even) {
-            background: #f8f9fa;
-        }
-        
-        .result-table tbody tr:nth-child(even):hover {
-            background: #e9ecef;
-        }
-        
+        .result-table tr:nth-child(even) { background: #f8f9fa; }
         .status-badge {
             display: inline-block;
-            padding: 5px 12px;
-            border-radius: 20px;
-            font-weight: bold;
+            padding: 4px 10px;
+            border-radius: 12px;
+            font-weight: 600;
             font-size: 0.85em;
-            text-transform: uppercase;
+            white-space: nowrap;
         }
-        
-        .status-pass {
-            background: #d4edda;
-            color: #155724;
-            border: 1px solid #c3e6cb;
-        }
-        
-        .status-fail {
-            background: #f8d7da;
-            color: #721c24;
-            border: 1px solid #f5c6cb;
-        }
-        
-        .status-icon {
-            font-size: 1.2em;
-            margin-right: 5px;
-        }
-        
+        .status-pass { background: #d4edda; color: #155724; }
+        .status-fail { background: #f8d7da; color: #721c24; }
         .overall-status {
-            text-align: center;
-            padding: 30px;
             background: $statusColor;
             color: white;
-        }
-        
-        .overall-status h2 {
-            font-size: 2.5em;
-            margin-bottom: 10px;
-            text-shadow: 2px 2px 4px rgba(0,0,0,0.3);
-        }
-        
-        .footer {
-            padding: 20px;
+            padding: 25px 30px;
             text-align: center;
+        }
+        .overall-status h2 { font-size: 1.8em; }
+        .overall-status p { font-size: 1.1em; margin-top: 8px; }
+        .footer {
             background: #f8f9fa;
+            padding: 20px 30px;
+            text-align: center;
             color: #6c757d;
             font-size: 0.9em;
         }
-        
-        .footer a {
-            color: #2a5298;
-            text-decoration: none;
-            font-weight: bold;
-        }
-        
-        .footer a:hover {
-            text-decoration: underline;
-        }
-        
-        .timestamp {
-            color: #ffffff;
-            font-size: 1em;
-            margin-top: 10px;
-            opacity: 0.95;
-        }
-        
-        @media print {
-            body {
-                background: white;
-                padding: 0;
-            }
-            
-            .container {
-                box-shadow: none;
-            }
-            
-            .summary-card:hover {
-                transform: none;
-            }
-        }
+        .footer a { color: #2a5298; text-decoration: none; }
+        .footer a:hover { text-decoration: underline; }
     </style>
 </head>
 <body>
@@ -931,7 +1276,7 @@ function New-HTMLReport {
             $domainHtml
             <p class="timestamp">Generated: $reportDate</p>
         </div>
-        
+        $degradedBanner
         <div class="summary">
             <div class="summary-card total">
                 <h3>Total Domains</h3>
@@ -954,37 +1299,29 @@ function New-HTMLReport {
                 <div class="value">$overallCompliance%</div>
             </div>
         </div>
-        
         <div class="info-section">
             <h2>📋 Report Information</h2>
             <div class="info-grid">
-                <div class="info-item">
-                    <strong>Total Domains:</strong> $($AllDomainResults.Count)
-                </div>
-                <div class="info-item">
-                    <strong>Domains Checked:</strong> $domainsCheckedDisplay
-                </div>
-                <div class="info-item">
-                    <strong>Baseline Source:</strong> $baselineSourceDisplay
-                </div>
+                <div class="info-item"><strong>Total Domains:</strong> $($AllDomainResults.Count)</div>
+                <div class="info-item"><strong>Domains Checked:</strong> $domainsCheckedDisplay</div>
+                <div class="info-item"><strong>Tenant ID:</strong> $tenantIdDisplay</div>
+                <div class="info-item"><strong>Baseline Source:</strong> $baselineSourceDisplay</div>
             </div>
         </div>
-"@
+"@)
 
-    # Generate domain sections
     foreach ($domainResult in $AllDomainResults) {
         $domain = $domainResult.Domain
-        $checkResults = $domainResult.CheckResults
         $domainCompliance = $domainResult.CompliancePercentage
-        $domainStatusColor = if ($domainCompliance -eq 100) { "#28a745" } else { "#dc3545" }
-        $domainIdentityEncoded = Convert-ToHtmlEncoded $domain.Identity
-        $domainNameEncoded = Convert-ToHtmlEncoded $domain.DomainName
-        
-        $html += @"
+        $domainStatusColor = if ($domainCompliance -eq 100) { '#28a745' } else { '#dc3545' }
+        $domainIdentityEncoded = ConvertTo-HtmlText $domain.Identity
+        $domainNameEncoded = ConvertTo-HtmlText $domain.DomainName
+
+        [void]$sb.AppendLine(@"
         <div class="results-section">
-            <div style="background: $domainStatusColor; color: white; padding: 15px; margin: 0 0 20px 0; border-radius: 5px;">
-                <h2 style="margin: 0; border: none; padding: 0;">🌐 Domain: $domainIdentityEncoded</h2>
-                <p style="margin: 5px 0 0 0; font-size: 0.9em;">Domain Name: $domainNameEncoded | Compliance: $domainCompliance%</p>
+            <div class="domain-banner" style="background: $domainStatusColor;">
+                <h2>🌐 Domain: $domainIdentityEncoded</h2>
+                <p>Domain Name: $domainNameEncoded | Compliance: $domainCompliance% ($($domainResult.PassedChecks)/$($domainResult.TotalChecks) passed)</p>
             </div>
             <table class="result-table">
                 <thead>
@@ -997,59 +1334,56 @@ function New-HTMLReport {
                     </tr>
                 </thead>
                 <tbody>
-"@
+"@)
 
-        foreach ($result in $checkResults) {
-            $statusClass = if ($result.Compliant) { "status-pass" } else { "status-fail" }
-            $statusIcon = if ($result.Compliant) { "✓" } else { "✗" }
-            $statusText = if ($result.Compliant) { "PASS" } else { "FAIL" }
-            $settingEncoded = Convert-ToHtmlEncoded $result.Setting
-            $descriptionEncoded = Convert-ToHtmlEncoded $result.Description
-            $currentValueEncoded = Convert-ToHtmlEncoded $result.CurrentValue
-            $requiredValueEncoded = Convert-ToHtmlEncoded $result.RequiredValue
-            
-            $html += @"
+        foreach ($result in $domainResult.CheckResults) {
+            $statusClass = if ($result.Compliant) { 'status-pass' } else { 'status-fail' }
+            $statusIcon = if ($result.Compliant) { '✓' } else { '✗' }
+            $statusText = ConvertTo-HtmlText $result.Status
+            $settingEncoded = ConvertTo-HtmlText $result.Setting
+            $descriptionEncoded = ConvertTo-HtmlText $result.Description
+            $currentValueEncoded = ConvertTo-HtmlText $result.CurrentValue
+            $requiredValueEncoded = ConvertTo-HtmlText $result.RequiredValue
+
+            [void]$sb.AppendLine(@"
                     <tr>
-                        <td>
-                            <span class="status-badge $statusClass">
-                                <span class="status-icon">$statusIcon</span>$statusText
-                            </span>
-                        </td>
+                        <td><span class="status-badge $statusClass">$statusIcon $statusText</span></td>
                         <td><strong>$settingEncoded</strong></td>
                         <td>$descriptionEncoded</td>
                         <td>$currentValueEncoded</td>
                         <td>$requiredValueEncoded</td>
                     </tr>
-"@
+"@)
         }
 
-        $html += @"
+        [void]$sb.AppendLine(@"
                 </tbody>
             </table>
         </div>
-"@
+"@)
     }
 
-    $html += @"
-        
+    [void]$sb.AppendLine(@"
         <div class="overall-status">
             <h2>Overall Status: $overallStatus</h2>
-            <p style="font-size: 1.2em; margin-top: 10px;">
-                $totalAllPassed out of $totalAllChecks checks passed across $($AllDomainResults.Count) domain(s)
-            </p>
+            <p>$totalAllPassed out of $totalAllChecks checks passed across $($AllDomainResults.Count) domain(s)</p>
         </div>
-        
         <div class="footer">
-            <p><strong>Reference:</strong> <a href="https://blueprint.asd.gov.au/configuration/exchange-online/mail-flow/remote-domains/" target="_blank">ASD's Blueprint for Secure Cloud - Remote Domains</a></p>
-            <p style="margin-top: 10px;"><strong>Security Controls Explanation:</strong> <a href="https://github.com/directorcia/bp/wiki/Exchange-Online-Remote-Domain-Security-Controls" target="_blank">Why These Recommendations Matter</a></p>
+            <p><strong>Reference:</strong> <a href="https://blueprint.asd.gov.au/configuration/exchange-online/mail-flow/remote-domains/" target="_blank" rel="noopener noreferrer">ASD's Blueprint for Secure Cloud - Remote Domains</a></p>
+            <p style="margin-top: 8px;"><strong>Documentation:</strong> <a href="https://github.com/directorcia/Office365/wiki/ASD-Remote-Domain-Configuration-Check" target="_blank" rel="noopener noreferrer">ASD Remote Domain Configuration Check Wiki</a> | <a href="https://github.com/directorcia/bp/wiki/Exchange-Online-Remote-Domain-Security-Controls" target="_blank" rel="noopener noreferrer">Security Controls Explanation</a></p>
         </div>
     </div>
 </body>
 </html>
-"@
+"@)
 
     try {
-        $html | Out-File -FilePath $OutputPath -Encoding UTF8 -Force
+        $parentDir = Split-Path -Parent $ReportPath
+        if (-not [string]::IsNullOrWhiteSpace($parentDir) -and -not (Test-Path -LiteralPath $parentDir)) {
+            $null = New-Item -Path $parentDir -ItemType Directory -Force -ErrorAction Stop
+        }
+        $utf8Bom = [System.Text.UTF8Encoding]::new($true)
+        [System.IO.File]::WriteAllText($ReportPath, $sb.ToString(), $utf8Bom)
         return $true
     }
     catch {
@@ -1058,401 +1392,461 @@ function New-HTMLReport {
     }
 }
 
-# Main check function
 function Invoke-RemoteDomainCheck {
+    <#
+    .SYNOPSIS
+        Evaluates all retrieved remote domains against the ASD Blueprint baseline and writes reports.
+    #>
     param(
-        [hashtable]$Requirements
+        [Parameter(Mandatory)]
+        [hashtable]$Baseline,
+
+        [Parameter(Mandatory)]
+        [array]$RemoteDomains,
+
+        [Parameter(Mandatory)]
+        [pscustomobject]$TenantInfo,
+
+        [Parameter(Mandatory)]
+        [hashtable]$OutputPaths,
+
+        [switch]$ExportToCSV,
+
+        [switch]$ExportJson,
+
+        [switch]$NoBrowser
     )
-    
+
     Write-ColorOutput "`n========================================" -Type Info
-    Write-ColorOutput "  $scriptName v$scriptVersion" -Type Info
-    Write-ColorOutput "  ASD Blueprint Compliance Check" -Type Info
+    Write-ColorOutput "  $script:ScriptName v$script:ScriptVersion" -Type Info
+    Write-ColorOutput '  ASD Blueprint Compliance Check' -Type Info
     Write-ColorOutput "========================================`n" -Type Info
-    
-    # Initialize progress
-    Write-Progress -Activity "ASD Remote Domain Check" -Status "Initializing..." -PercentComplete 0
-    
-    # Get all remote domains
-    Write-Progress -Activity "ASD Remote Domain Check" -Status "Retrieving all remote domain configurations..." -PercentComplete 10
-    Write-ColorOutput "Retrieving all remote domain configurations..." -Type Info
-    
-    try {
-        $remoteDomains = @(Get-RemoteDomain -ErrorAction Stop)
-        
-        if (-not $remoteDomains -or $remoteDomains.Count -eq 0) {
-            Write-ColorOutput "No remote domains found!" -Type Error
-            return
-        }
-        
-        Write-ColorOutput "Found $($remoteDomains.Count) remote domain(s): $($remoteDomains.Identity -join ', ')`n" -Type Success
-        
-    }
-    catch {
-        Write-Progress -Activity "ASD Remote Domain Check" -Completed
-        Write-ColorOutput "Failed to retrieve remote domains: $($_.Exception.Message)" -Type Error
-        return
-    }
-    
-    # Array to store all results for all domains
-    $allDomainResults = @()
-    
-    # Process each remote domain
+
+    $domainIdentities = @($RemoteDomains | ForEach-Object { [string]$_.Identity })
+    Write-ColorOutput "Found $($RemoteDomains.Count) remote domain(s): $($domainIdentities -join ', ')`n" -Type Success
+
+    $allDomainResults = [System.Collections.Generic.List[pscustomobject]]::new()
     $domainIndex = 0
-    foreach ($remoteDomain in $remoteDomains) {
+
+    foreach ($remoteDomain in $RemoteDomains) {
         $domainIndex++
-        
+        $identity = [string]$remoteDomain.Identity
+        $domainPattern = [string]$remoteDomain.DomainName
+
         Write-ColorOutput "`n========================================" -Type Info
-        Write-ColorOutput "Checking Domain $domainIndex of $($remoteDomains.Count): $($remoteDomain.Identity)" -Type Info
-        Write-ColorOutput "Domain Name Pattern: $($remoteDomain.DomainName)" -Type Info
+        Write-ColorOutput "Checking Domain $domainIndex of $($RemoteDomains.Count): $identity" -Type Info
+        Write-ColorOutput "Domain Name Pattern: $domainPattern" -Type Info
         Write-ColorOutput "========================================`n" -Type Info
-        
-        # Array to store check results for this domain
-        $checkResults = @()
-        
-        # Check each setting
-        Write-Progress -Activity "ASD Remote Domain Check" -Status "Checking domain $domainIndex of $($remoteDomains.Count): $($remoteDomain.Identity)" -PercentComplete (10 + ($domainIndex / $remoteDomains.Count * 50))
-        
-        # Define total checks for progress calculation
-        $totalChecks = 10
-        $currentCheck = 0
-        
-        # Domain Name (special handling: only Default must be '*')
-        $currentCheck++
-        if ($remoteDomain.Identity -eq 'Default') {
-            $checkResults += Test-Setting -SettingName "DomainName" `
+
+        $percent = [int](10 + (($domainIndex / [Math]::Max(1, $RemoteDomains.Count)) * 50))
+        Write-Progress -Activity 'ASD Remote Domain Check' -Status "Checking domain $domainIndex of $($RemoteDomains.Count): $identity" -PercentComplete $percent
+
+        # Use domain-specific baseline entry if present, otherwise fall back to Default baseline
+        $requirements = $Baseline.Default
+        $hasDomainSpecificBaseline = $false
+        foreach ($key in $Baseline.ByIdentity.Keys) {
+            if ($key.Equals($identity, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $requirements = $Baseline.ByIdentity[$key]
+                $hasDomainSpecificBaseline = -not $identity.Equals('Default', [System.StringComparison]::OrdinalIgnoreCase)
+                break
+            }
+        }
+
+        $checkResults = [System.Collections.Generic.List[pscustomobject]]::new()
+
+        # 1. DomainName (Default must match baseline '*'; custom domains are informational PASS unless explicitly defined in baseline)
+        if ($identity.Equals('Default', [System.StringComparison]::OrdinalIgnoreCase) -or $hasDomainSpecificBaseline) {
+            $checkResults.Add((Test-RemoteDomainSetting -DomainIdentity $identity -DomainPattern $domainPattern `
+                -SettingName 'DomainName' `
                 -CurrentValue $remoteDomain.DomainName `
-                -RequiredValue $Requirements.DomainName `
-                -Description "Default remote domain wildcard (should be *)"
+                -RequiredValue $requirements.DomainName `
+                -Description 'Remote domain name pattern (Default should be *)'))
         }
         else {
-            # For non-default remote domains, the baseline does not mandate '*'; treat as informational PASS
-            $checkResults += [pscustomobject]@{
-                Setting      = 'DomainName'
-                Description  = 'Custom remote domain name (not required to be *)'
-                CurrentValue = $remoteDomain.DomainName
-                RequiredValue= 'Not enforced'
-                Compliant    = $true
-                Status       = 'PASS'
-            }
+            $domainDisplay = if ([string]::IsNullOrWhiteSpace($domainPattern)) { 'Not set (null)' } else { $domainPattern }
+            $checkResults.Add([pscustomobject]@{
+                Domain        = $identity
+                DomainName    = $domainPattern
+                Setting       = 'DomainName'
+                Description   = 'Custom remote domain name (not required to be *)'
+                CurrentValue  = $domainDisplay
+                RequiredValue = 'Not enforced'
+                Compliant     = $true
+                Status        = 'PASS'
+            })
         }
-        
-        # Out of Office Type - Normalize baseline value (ExternalOnly -> External)
-        $currentCheck++
-        $requiredOOFType = $Requirements.AllowedOOFType
-        if ($requiredOOFType -eq "ExternalOnly") {
-            $requiredOOFType = "External"
+
+        # 2. AllowedOOFType (normalize ExternalOnly -> External)
+        $requiredOof = $requirements.AllowedOOFType
+        if ($null -ne $requiredOof -and ([string]$requiredOof).Equals('ExternalOnly', [System.StringComparison]::OrdinalIgnoreCase)) {
+            $requiredOof = 'External'
         }
-        $checkResults += Test-Setting -SettingName "AllowedOOFType" `
+        $checkResults.Add((Test-RemoteDomainSetting -DomainIdentity $identity -DomainPattern $domainPattern `
+            -SettingName 'AllowedOOFType' `
             -CurrentValue $remoteDomain.AllowedOOFType `
-            -RequiredValue $requiredOOFType `
-            -Description "Out of Office automatic reply types"
-        
-        # Auto Reply
-        $currentCheck++
-        $checkResults += Test-Setting -SettingName "AutoReplyEnabled" `
+            -RequiredValue $requiredOof `
+            -Description 'Out of Office automatic reply types'))
+
+        # 3. AutoReplyEnabled
+        $checkResults.Add((Test-RemoteDomainSetting -DomainIdentity $identity -DomainPattern $domainPattern `
+            -SettingName 'AutoReplyEnabled' `
             -CurrentValue $remoteDomain.AutoReplyEnabled `
-            -RequiredValue $Requirements.AutoReplyEnabled `
-            -Description "Allow automatic replies"
-        
-        # Auto Forward
-        $currentCheck++
-        $checkResults += Test-Setting -SettingName "AutoForwardEnabled" `
+            -RequiredValue $requirements.AutoReplyEnabled `
+            -Description 'Allow automatic replies'))
+
+        # 4. AutoForwardEnabled
+        $checkResults.Add((Test-RemoteDomainSetting -DomainIdentity $identity -DomainPattern $domainPattern `
+            -SettingName 'AutoForwardEnabled' `
             -CurrentValue $remoteDomain.AutoForwardEnabled `
-            -RequiredValue $Requirements.AutoForwardEnabled `
-            -Description "Allow automatic forwarding"
-        
-        # Delivery Reports
-        $currentCheck++
-        $checkResults += Test-Setting -SettingName "DeliveryReportEnabled" `
+            -RequiredValue $requirements.AutoForwardEnabled `
+            -Description 'Allow automatic forwarding'))
+
+        # 5. DeliveryReportEnabled
+        $checkResults.Add((Test-RemoteDomainSetting -DomainIdentity $identity -DomainPattern $domainPattern `
+            -SettingName 'DeliveryReportEnabled' `
             -CurrentValue $remoteDomain.DeliveryReportEnabled `
-            -RequiredValue $Requirements.DeliveryReportEnabled `
-            -Description "Allow delivery reports"
-        
-        # NDR Required (Note: Exchange uses NDREnabled property)
-        $currentCheck++
-        $checkResults += Test-Setting -SettingName "NDREnabled" `
+            -RequiredValue $requirements.DeliveryReportEnabled `
+            -Description 'Allow delivery reports'))
+
+        # 6. NDREnabled (baseline uses NDRRequired)
+        $checkResults.Add((Test-RemoteDomainSetting -DomainIdentity $identity -DomainPattern $domainPattern `
+            -SettingName 'NDREnabled' `
             -CurrentValue $remoteDomain.NDREnabled `
-            -RequiredValue $Requirements.NDRRequired `
-            -Description "Send non-delivery reports"
-        
-        # Meeting Forward Notifications
-        $currentCheck++
-        $checkResults += Test-Setting -SettingName "MeetingForwardNotificationEnabled" `
+            -RequiredValue $requirements.NDRRequired `
+            -Description 'Send non-delivery reports'))
+
+        # 7. MeetingForwardNotificationEnabled
+        $checkResults.Add((Test-RemoteDomainSetting -DomainIdentity $identity -DomainPattern $domainPattern `
+            -SettingName 'MeetingForwardNotificationEnabled' `
             -CurrentValue $remoteDomain.MeetingForwardNotificationEnabled `
-            -RequiredValue $Requirements.MeetingForwardNotificationEnabled `
-            -Description "Allow meeting forward notifications"
-        
-        # TNEF (Rich Text Format)
-        $currentCheck++
-        $checkResults += Test-Setting -SettingName "TNEFEnabled" `
+            -RequiredValue $requirements.MeetingForwardNotificationEnabled `
+            -Description 'Allow meeting forward notifications'))
+
+        # 8. TNEFEnabled
+        $checkResults.Add((Test-RemoteDomainSetting -DomainIdentity $identity -DomainPattern $domainPattern `
+            -SettingName 'TNEFEnabled' `
             -CurrentValue $remoteDomain.TNEFEnabled `
-            -RequiredValue $Requirements.TNEFEnabled `
-            -Description "Use rich-text format (null = Follow user settings)"
-        
-        # Character Set
-        $currentCheck++
-        $checkResults += Test-Setting -SettingName "CharacterSet" `
+            -RequiredValue $requirements.TNEFEnabled `
+            -Description 'Use rich-text format (null = Follow user settings)'))
+
+        # 9. CharacterSet
+        $checkResults.Add((Test-RemoteDomainSetting -DomainIdentity $identity -DomainPattern $domainPattern `
+            -SettingName 'CharacterSet' `
             -CurrentValue $remoteDomain.CharacterSet `
-            -RequiredValue $Requirements.CharacterSet `
-            -Description "MIME character set"
-        
-        # Non-MIME Character Set
-        $currentCheck++
-        $checkResults += Test-Setting -SettingName "NonMIMECharacterSet" `
+            -RequiredValue $requirements.CharacterSet `
+            -Description 'MIME character set'))
+
+        # 10. NonMIMECharacterSet
+        $checkResults.Add((Test-RemoteDomainSetting -DomainIdentity $identity -DomainPattern $domainPattern `
+            -SettingName 'NonMIMECharacterSet' `
             -CurrentValue $remoteDomain.NonMIMECharacterSet `
-            -RequiredValue $Requirements.NonMIMECharacterSet `
-            -Description "Non-MIME character set"
-        
-        # Display results for this domain
-        Write-ColorOutput "`n  CHECK RESULTS - $($remoteDomain.Identity)" -Type Info
+            -RequiredValue $requirements.NonMIMECharacterSet `
+            -Description 'Non-MIME character set'))
+
+        Write-ColorOutput "`n  CHECK RESULTS - $identity" -Type Info
         Write-ColorOutput "  ========================================`n" -Type Info
-        
+
         foreach ($result in $checkResults) {
-            $statusColor = if ($result.Compliant) { "Success" } else { "Error" }
-            $statusSymbol = if ($result.Compliant) { "[✓]" } else { "[✗]" }
-            
+            $statusColor = if ($result.Compliant) { 'Success' } else { 'Error' }
+            $statusSymbol = if ($result.Compliant) { '[✓]' } else { '[✗]' }
             Write-ColorOutput "  $statusSymbol $($result.Setting)" -Type $statusColor
-            Write-Host "      Description : $($result.Description)"
-            Write-Host "      Current     : $($result.CurrentValue)"
-            Write-Host "      Required    : $($result.RequiredValue)"
-            Write-Host "      Status      : $($result.Status)"
-            Write-Host ""
+            Write-ColorOutput "      Description : $($result.Description)" -Type Plain
+            Write-ColorOutput "      Current     : $($result.CurrentValue)" -Type Plain
+            Write-ColorOutput "      Required    : $($result.RequiredValue)" -Type Plain
+            Write-ColorOutput "      Status      : $($result.Status)" -Type Plain
         }
-        
-        # Summary for this domain
+
         $totalChecks = $checkResults.Count
-        $passedChecks = ($checkResults | Where-Object { $_.Compliant }).Count
+        $passedChecks = @($checkResults | Where-Object { $_.Compliant }).Count
         $failedChecks = $totalChecks - $passedChecks
-        $compliancePercentage = [math]::Round(($passedChecks / $totalChecks) * 100, 2)
-        
-        Write-ColorOutput "  ========================================" -Type Info
-        Write-ColorOutput "  SUMMARY - $($remoteDomain.Identity)" -Type Info
-        Write-ColorOutput "  ========================================" -Type Info
-        Write-Host "  Total Checks    : $totalChecks"
+        $compliancePercentage = if ($totalChecks -gt 0) { [math]::Round(($passedChecks / $totalChecks) * 100, 2) } else { 0 }
+
+        Write-ColorOutput "`n  ========================================" -Type Info
+        Write-ColorOutput "  SUMMARY - $identity" -Type Info
+        Write-ColorOutput '  ========================================' -Type Info
+        Write-ColorOutput "  Total Checks    : $totalChecks" -Type Plain
         Write-ColorOutput "  Passed          : $passedChecks" -Type Success
-        
-        if ($failedChecks -gt 0) {
-            Write-ColorOutput "  Failed          : $failedChecks" -Type Error
-        } else {
-            Write-ColorOutput "  Failed          : $failedChecks" -Type Success
-        }
-        
-        Write-Host "  Compliance      : $compliancePercentage%"
-        
-        if ($compliancePercentage -eq 100) {
-            Write-ColorOutput "`n  Status          : COMPLIANT ✓" -Type Success
-        } else {
-            Write-ColorOutput "`n  Status          : NON-COMPLIANT ✗" -Type Error
-        }
-        
-        Write-ColorOutput "  ========================================`n" -Type Info
-        
-        # Store domain results
-        $allDomainResults += @{
-            Domain = $remoteDomain
-            CheckResults = $checkResults
-            TotalChecks = $totalChecks
-            PassedChecks = $passedChecks
-            FailedChecks = $failedChecks
+        Write-ColorOutput "  Failed          : $failedChecks" -Type $(if ($failedChecks -gt 0) { 'Error' } else { 'Success' })
+        Write-ColorOutput "  Compliance      : $compliancePercentage%" -Type Plain
+        Write-ColorOutput ("  Status          : " + $(if ($compliancePercentage -eq 100) { 'COMPLIANT ✓' } else { 'NON-COMPLIANT ✗' })) -Type $(if ($compliancePercentage -eq 100) { 'Success' } else { 'Error' })
+
+        $allDomainResults.Add([pscustomobject]@{
+            Domain               = $remoteDomain
+            Identity             = $identity
+            DomainName           = $domainPattern
+            CheckResults         = @($checkResults)
+            TotalChecks          = $totalChecks
+            PassedChecks         = $passedChecks
+            FailedChecks         = $failedChecks
             CompliancePercentage = $compliancePercentage
-        }
+            Compliant            = ($compliancePercentage -eq 100)
+        })
     }
-    
-    # Overall summary
-    Write-Progress -Activity "ASD Remote Domain Check" -Status "Generating overall summary..." -PercentComplete 60
-    Write-ColorOutput "`n========================================" -Type Info
-    Write-ColorOutput "  OVERALL SUMMARY (ALL DOMAINS)" -Type Info
-    Write-ColorOutput "========================================" -Type Info
-    Write-Host "Total Domains   : $($remoteDomains.Count)"
-    
-    $totalAllChecks = ($allDomainResults | ForEach-Object { $_.TotalChecks } | Measure-Object -Sum).Sum
-    $totalAllPassed = ($allDomainResults | ForEach-Object { $_.PassedChecks } | Measure-Object -Sum).Sum
+
+    $totalAllChecks = 0
+    $totalAllPassed = 0
+    foreach ($dr in $allDomainResults) {
+        $totalAllChecks += [int]$dr.TotalChecks
+        $totalAllPassed += [int]$dr.PassedChecks
+    }
     $totalAllFailed = $totalAllChecks - $totalAllPassed
     $overallCompliance = if ($totalAllChecks -gt 0) { [math]::Round(($totalAllPassed / $totalAllChecks) * 100, 2) } else { 0 }
-    
-    Write-Host "Total Checks    : $totalAllChecks"
+    $overallCompliant = ($overallCompliance -eq 100)
+
+    Write-Progress -Activity 'ASD Remote Domain Check' -Status 'Generating overall summary...' -PercentComplete 65
+    Write-ColorOutput "`n========================================" -Type Info
+    Write-ColorOutput '  OVERALL SUMMARY (ALL DOMAINS)' -Type Info
+    Write-ColorOutput '========================================' -Type Info
+    Write-ColorOutput "Total Domains   : $($RemoteDomains.Count)" -Type Plain
+    Write-ColorOutput "Total Checks    : $totalAllChecks" -Type Plain
     Write-ColorOutput "Passed          : $totalAllPassed" -Type Success
-    
-    if ($totalAllFailed -gt 0) {
-        Write-ColorOutput "Failed          : $totalAllFailed" -Type Error
-    } else {
-        Write-ColorOutput "Failed          : $totalAllFailed" -Type Success
-    }
-    
-    Write-Host "Compliance      : $overallCompliance%"
-    
-    if ($overallCompliance -eq 100) {
-        Write-ColorOutput "`nOverall Status  : COMPLIANT ✓" -Type Success
-    } else {
-        Write-ColorOutput "`nOverall Status  : NON-COMPLIANT ✗" -Type Error
-    }
-    
+    Write-ColorOutput "Failed          : $totalAllFailed" -Type $(if ($totalAllFailed -gt 0) { 'Error' } else { 'Success' })
+    Write-ColorOutput "Compliance      : $overallCompliance%" -Type Plain
+    Write-ColorOutput ("Overall Status  : " + $(if ($overallCompliant) { 'COMPLIANT ✓' } else { 'NON-COMPLIANT ✗' })) -Type $(if ($overallCompliant) { 'Success' } else { 'Error' })
     Write-ColorOutput "========================================`n" -Type Info
-    
-    # Export to CSV if requested
+
+    $writtenCsv = $null
     if ($ExportToCSV) {
-        Write-Progress -Activity "ASD Remote Domain Check" -Status "Exporting results to CSV..." -PercentComplete 70
-        try {
-            $csvData = @()
-            foreach ($domainResult in $allDomainResults) {
-                foreach ($check in $domainResult.CheckResults) {
-                    $csvData += [PSCustomObject]@{
-                        Domain = $domainResult.Domain.Identity
-                        DomainName = $domainResult.Domain.DomainName
-                        Setting = $check.Setting
-                        Description = $check.Description
-                        CurrentValue = $check.CurrentValue
-                        RequiredValue = $check.RequiredValue
-                        Status = $check.Status
+        Write-Progress -Activity 'ASD Remote Domain Check' -Status 'Exporting results to CSV...' -PercentComplete 72
+        $csvDir = Split-Path -Parent $OutputPaths.Csv
+        if (-not [string]::IsNullOrWhiteSpace($csvDir) -and -not (Test-Path -LiteralPath $csvDir)) {
+            $null = New-Item -Path $csvDir -ItemType Directory -Force -ErrorAction Stop
+        }
+        $csvRows = [System.Collections.Generic.List[pscustomobject]]::new()
+        foreach ($domainResult in $allDomainResults) {
+            foreach ($check in $domainResult.CheckResults) {
+                $csvRows.Add([pscustomobject]@{
+                    Domain        = $domainResult.Identity
+                    DomainName    = $domainResult.DomainName
+                    Setting       = $check.Setting
+                    Description   = $check.Description
+                    CurrentValue  = $check.CurrentValue
+                    RequiredValue = $check.RequiredValue
+                    Status        = $check.Status
+                })
+            }
+        }
+        $csvRows | Export-Csv -LiteralPath $OutputPaths.Csv -NoTypeInformation -Encoding UTF8 -ErrorAction Stop
+        $writtenCsv = $OutputPaths.Csv
+        Write-ColorOutput "Results exported to: $writtenCsv" -Type Success
+    }
+
+    Write-Progress -Activity 'ASD Remote Domain Check' -Status 'Generating HTML report...' -PercentComplete 80
+    Write-ColorOutput 'Generating HTML report...' -Type Info
+    $htmlOk = Export-HtmlReport -AllDomainResults @($allDomainResults) -ReportPath $OutputPaths.Html -TenantInfo $TenantInfo
+    if (-not $htmlOk) {
+        Write-Progress -Activity 'ASD Remote Domain Check' -Completed
+        throw "Failed to write HTML report to '$($OutputPaths.Html)'."
+    }
+    Write-ColorOutput "HTML report generated: $($OutputPaths.Html)" -Type Success
+
+    $writtenJson = $null
+    if ($ExportJson) {
+        Write-Progress -Activity 'ASD Remote Domain Check' -Status 'Exporting JSON report...' -PercentComplete 88
+        $jsonDir = Split-Path -Parent $OutputPaths.Json
+        if (-not [string]::IsNullOrWhiteSpace($jsonDir) -and -not (Test-Path -LiteralPath $jsonDir)) {
+            $null = New-Item -Path $jsonDir -ItemType Directory -Force -ErrorAction Stop
+        }
+        $jsonPayload = [ordered]@{
+            Metadata = [ordered]@{
+                ScriptName      = $script:ScriptName
+                ScriptVersion   = $script:ScriptVersion
+                GeneratedUtc    = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+                BaselineSource  = Get-BaselineSourceDisplay -SourcePath $script:BaselineSourcePath -LoadedFromExternalSource $script:BaselineLoaded
+                BaselinePath    = $script:BaselineSourcePath
+                Degraded        = $script:Degraded
+                DegradedReasons = @($script:DegradedReasons)
+            }
+            Tenant = [ordered]@{
+                DisplayName      = $TenantInfo.DisplayName
+                Domain           = $TenantInfo.Domain
+                TenantId         = $TenantInfo.TenantId
+                ConnectedAccount = $TenantInfo.ConnectedAccount
+            }
+            Summary = [ordered]@{
+                TotalDomains         = $allDomainResults.Count
+                TotalChecks          = $totalAllChecks
+                PassedChecks         = $totalAllPassed
+                FailedChecks         = $totalAllFailed
+                CompliancePercentage = $overallCompliance
+                Status               = if ($overallCompliant) { 'COMPLIANT' } else { 'NON-COMPLIANT' }
+            }
+            Domains = @(
+                foreach ($dr in $allDomainResults) {
+                    [ordered]@{
+                        Identity             = $dr.Identity
+                        DomainName           = $dr.DomainName
+                        TotalChecks          = $dr.TotalChecks
+                        PassedChecks         = $dr.PassedChecks
+                        FailedChecks         = $dr.FailedChecks
+                        CompliancePercentage = $dr.CompliancePercentage
+                        Compliant            = $dr.Compliant
+                        Checks               = @($dr.CheckResults)
                     }
                 }
-            }
-            $csvData | Export-Csv -Path $CSVPath -NoTypeInformation -Encoding UTF8
-            Write-ColorOutput "Results exported to: $CSVPath" -Type Success
+            )
         }
-        catch {
-            Write-ColorOutput "Failed to export results: $($_.Exception.Message)" -Type Error
-        }
+        $utf8Bom = [System.Text.UTF8Encoding]::new($true)
+        [System.IO.File]::WriteAllText($OutputPaths.Json, ($jsonPayload | ConvertTo-Json -Depth 10), $utf8Bom)
+        $writtenJson = $OutputPaths.Json
+        Write-ColorOutput "JSON report exported to: $writtenJson" -Type Success
     }
-    
-    # Generate HTML Report (always) - now with all domains
-    Write-Progress -Activity "ASD Remote Domain Check" -Status "Generating HTML report..." -PercentComplete 80
-    Write-ColorOutput "`nGenerating HTML report..." -Type Info
-    if (New-HTMLReport -AllDomainResults $allDomainResults -OutputPath $script:HTMLPath) {
-        Write-ColorOutput "HTML report generated: $script:HTMLPath" -Type Success
-        Write-Progress -Activity "ASD Remote Domain Check" -Status "Opening report in browser..." -PercentComplete 90
-        Write-ColorOutput "Opening report in default browser..." -Type Info
+
+    if (-not $NoBrowser -and -not (Test-IsHeadlessEnvironment)) {
+        Write-Progress -Activity 'ASD Remote Domain Check' -Status 'Opening report in browser...' -PercentComplete 95
+        Write-ColorOutput 'Opening report in default browser...' -Type Info
         try {
-            Start-Process $script:HTMLPath -ErrorAction Stop
+            Start-Process -FilePath $OutputPaths.Html -ErrorAction Stop
         }
         catch {
             Write-ColorOutput "Could not automatically open browser: $($_.Exception.Message)" -Type Warning
-            Write-ColorOutput "Please open the report manually: $script:HTMLPath" -Type Warning
+            Write-ColorOutput "Please open the report manually: $($OutputPaths.Html)" -Type Warning
         }
     }
-    else {
-        Write-ColorOutput "Failed to generate HTML report." -Type Error
-    }
-    
-    # Complete progress
-    Write-Progress -Activity "ASD Remote Domain Check" -Status "Completed" -PercentComplete 100
-    Write-Progress -Activity "ASD Remote Domain Check" -Completed
-    
-    return $allDomainResults
-}
 
-# Main execution
+    Write-Progress -Activity 'ASD Remote Domain Check' -Completed
+
+    return [pscustomobject]@{
+        ScriptVersion        = $script:ScriptVersion
+        Tenant               = $TenantInfo
+        BaselineSource       = Get-BaselineSourceDisplay -SourcePath $script:BaselineSourcePath -LoadedFromExternalSource $script:BaselineLoaded
+        Degraded             = $script:Degraded
+        DegradedReasons      = @($script:DegradedReasons)
+        TotalDomains         = $allDomainResults.Count
+        TotalChecks          = $totalAllChecks
+        PassedChecks         = $totalAllPassed
+        FailedChecks         = $totalAllFailed
+        CompliancePercentage = $overallCompliance
+        Compliant            = $overallCompliant
+        HtmlReportPath       = $OutputPaths.Html
+        CsvReportPath        = $writtenCsv
+        JsonReportPath       = $writtenJson
+        LogPath              = if ($DetailedLogging) { $OutputPaths.Log } else { $null }
+        DomainResults        = @($allDomainResults)
+    }
+}
+#endregion
+
+#region Main Execution
+$exitCode = 0
+$summaryResult = $null
+
 try {
-    # Initialize logging if enabled
-    if ($script:DetailedLogging) {
-        Write-Log "=== ASD Remote Domain Configuration Check Started ===" -Level "INFO"
-        Write-Log "Script Version: $scriptVersion" -Level "INFO"
-        Write-Log "PowerShell Version: $($PSVersionTable.PSVersion)" -Level "INFO"
-        Write-Log "Detailed Logging: Enabled" -Level "INFO"
-        Write-Log "Log Path: $script:LogPath" -Level "INFO"
+    $authParams = @{
+        SkipConnection        = $SkipConnection.IsPresent
+        UseDeviceCode         = $UseDeviceCode.IsPresent
+        ClientId              = $ClientId
+        TenantId              = $TenantId
+        CertificateThumbprint = $CertificateThumbprint
+        CertificateFilePath   = $CertificateFilePath
+        CertificatePassword   = $CertificatePassword
     }
-    
-    Write-ColorOutput "`n========================================" -Type Info
-    Write-ColorOutput "  ASD Remote Domain Configuration Check" -Type Info
-    Write-ColorOutput "========================================" -Type Info
-    $isUrl = $script:BaselinePath -match '^https?://'
-    if ($isUrl) {
-        Write-ColorOutput "Baseline: GitHub (latest)" -Type Info
+
+    if (-not (Test-ParameterCombination @authParams)) {
+        Exit-Script -Code 1
     }
-    elseif (Test-Path $script:BaselinePath) {
-        Write-ColorOutput "Baseline: Local File (found)" -Type Success
+
+    # Resolve base output folder (nothing is created on disk until reports are written)
+    if (-not [string]::IsNullOrWhiteSpace($OutputPath)) {
+        $baseOutputDir = Resolve-ExpandedPath -Path $OutputPath
+    }
+    elseif (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
+        $parentDir = Split-Path -Parent $PSScriptRoot
+        $baseOutputDir = if (-not [string]::IsNullOrWhiteSpace($parentDir)) { $parentDir } else { $PSScriptRoot }
     }
     else {
-        Write-ColorOutput "Baseline: Local File (not found - will use defaults)" -Type Warning
+        $baseOutputDir = (Get-Location).ProviderPath
     }
-    Write-ColorOutput "Location: $script:BaselinePath" -Type Info
-    Write-ColorOutput "Output:   $parentPath`n" -Type Info
-    
-    if ($script:DetailedLogging) {
-        Write-ColorOutput "Logging:  $script:LogPath" -Type Info
+
+    $outputPaths = @{
+        Html = Resolve-OutputFilePath -ExplicitPath $HTMLPath -BaseFolder $baseOutputDir -DefaultFileName "asd-remotedomain-get-$script:RunTimestamp.html"
+        Csv  = Resolve-OutputFilePath -ExplicitPath $CSVPath -BaseFolder $baseOutputDir -DefaultFileName "asd-remotedomain-get-$script:RunTimestamp.csv"
+        Json = Resolve-OutputFilePath -ExplicitPath $JsonPath -BaseFolder $baseOutputDir -DefaultFileName "asd-remotedomain-get-$script:RunTimestamp.json"
+        Log  = Resolve-OutputFilePath -ExplicitPath $LogPath -BaseFolder $baseOutputDir -DefaultFileName "asd-remotedomain-get-$script:RunTimestamp.log"
     }
-    
-    # Load baseline settings
-    $asdRequirements = Get-BaselineSettings -Path $BaselinePath
-    
-    if (-not $asdRequirements) {
-        Write-ColorOutput "`nFailed to load baseline settings. Cannot proceed." -Type Error
-        exit 1
-    }
-    
-    # Check module
+
+    Write-LogEntry -Message '=== ASD Remote Domain Configuration Check Started ===' -Level 'INFO'
+    Write-LogEntry -Message "Script Version: $script:ScriptVersion | PowerShell: $($PSVersionTable.PSVersion)" -Level 'INFO'
+
+    Write-ColorOutput "`n========================================" -Type Info
+    Write-ColorOutput '  ASD Remote Domain Configuration Check' -Type Info
+    Write-ColorOutput '========================================' -Type Info
+    Write-ColorOutput "Baseline: $script:BaselineSourcePath" -Type Info
+    Write-ColorOutput "Output:   $baseOutputDir`n" -Type Info
+
+    # 1. Check module
     if (-not (Test-ExchangeModule)) {
         Write-ColorOutput "`nExchangeOnlineManagement module is required. Please install it first." -Type Error
-        exit 1
+        Exit-Script -Code 1
     }
-    
-    # Connect to Exchange Online
-    if (-not (Connect-EXO)) {
+
+    # 2. Connect or reuse session
+    if (-not (Connect-ExoSession @authParams)) {
         Write-ColorOutput "`nFailed to connect to Exchange Online. Cannot proceed." -Type Error
-        exit 1
+        Exit-Script -Code 1
     }
-    
-    # Validate permissions before proceeding
-    if (-not (Test-ExchangePermissions)) {
-        Write-ColorOutput "`nScript cannot continue without proper permissions." -Type Error
-        exit 1
+
+    # 3. Verify tenant before reading remote domains or writing any files
+    $tenantInfo = Test-ExoTenantMatch -ExpectedTenant $TenantId
+    if (-not $tenantInfo.Matched) {
+        Write-ColorOutput "`nTenant verification failed. No files were written." -Type Error
+        Exit-Script -Code 1
     }
-    
-    # Run the check
-    Write-Log "Starting remote domain compliance check" -Level "INFO"
-    $results = Invoke-RemoteDomainCheck -Requirements $asdRequirements
-    
-    if ($results) {
-        Write-Log "Script completed successfully" -Level "INFO"
-        Write-ColorOutput "`nScript completed successfully." -Type Success
-        
-        if ($script:DetailedLogging) {
-            Write-ColorOutput "Detailed log saved to: $script:LogPath" -Type Info
+
+    # 4. Validate permissions and retrieve remote domains (before writing any files)
+    $permResult = Test-ExchangePermission
+    if (-not $permResult.Authorized) {
+        Write-ColorOutput "`nScript cannot continue without Exchange Online remote domain read access." -Type Error
+        Exit-Script -Code 1
+    }
+
+    # 5. Load baseline settings
+    $baseline = Get-BaselineSetting -Path $script:BaselineSourcePath
+
+    # 6. Run compliance checks and write reports
+    $summaryResult = Invoke-RemoteDomainCheck -Baseline $baseline -RemoteDomains $permResult.RemoteDomains -TenantInfo $tenantInfo -OutputPaths $outputPaths -ExportToCSV:$ExportToCSV -ExportJson:$ExportJson -NoBrowser:$NoBrowser
+
+    # 7. Flush buffered log entries only after successful run
+    if ($DetailedLogging) {
+        Write-LogEntry -Message '=== ASD Remote Domain Configuration Check Completed ===' -Level 'INFO'
+        $logDir = Split-Path -Parent $outputPaths.Log
+        if (-not [string]::IsNullOrWhiteSpace($logDir) -and -not (Test-Path -LiteralPath $logDir)) {
+            $null = New-Item -Path $logDir -ItemType Directory -Force -ErrorAction Stop
         }
+        $utf8Bom = [System.Text.UTF8Encoding]::new($true)
+        [System.IO.File]::WriteAllLines($outputPaths.Log, $script:LogBuffer, $utf8Bom)
+        Write-ColorOutput "Detailed log saved to: $($outputPaths.Log)" -Type Info
+    }
+
+    Write-ColorOutput "`nScript completed successfully." -Type Success
+
+    if ($FailOnNonCompliant -and -not $summaryResult.Compliant) {
+        $exitCode = 2
+    }
+    elseif ($FailOnDegraded -and $script:Degraded) {
+        $exitCode = 2
     }
     else {
-        Write-Log "Script completed with warnings" -Level "WARN"
-        Write-ColorOutput "`nScript completed with warnings. Please review the results." -Type Warning
-    }
-    
-    # Log final summary
-    if ($script:DetailedLogging) {
-        Write-Log "=== ASD Remote Domain Configuration Check Completed ===" -Level "INFO"
-        Write-Log "HTML Report: $script:HTMLPath" -Level "INFO"
-        if ($ExportToCSV) {
-            Write-Log "CSV Export: $CSVPath" -Level "INFO"
-        }
+        $exitCode = 0
     }
 }
 catch {
-    Write-Log "SCRIPT EXECUTION FAILED: $($_.Exception.Message)" -Level "ERROR"
-    Write-Log "Error Location: Line $($_.InvocationInfo.ScriptLineNumber) - $($_.InvocationInfo.Line.Trim())" -Level "ERROR"
-    if ($_.ScriptStackTrace) {
-        Write-Log "Stack Trace: $($_.ScriptStackTrace)" -Level "ERROR"
+    Write-ColorOutput "`n===================================================" -Type Error
+    Write-ColorOutput 'SCRIPT EXECUTION FAILED' -Type Error
+    Write-ColorOutput '===================================================' -Type Error
+    Write-ColorOutput "Error Message: $($_.Exception.Message)" -Type Error
+    if ($_.InvocationInfo) {
+        Write-ColorOutput "Error Location: Line $($_.InvocationInfo.ScriptLineNumber)" -Type Warning
     }
-    
-    Write-ColorOutput "`n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━" -Type Error
-    Write-ColorOutput "❌ SCRIPT EXECUTION FAILED" -Type Error
-    Write-ColorOutput "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━" -Type Error
-    Write-Host ""
-    Write-ColorOutput "Error Message:" -Type Error
-    Write-Host "  $($_.Exception.Message)"
-    Write-Host ""
-    Write-ColorOutput "Error Location:" -Type Warning
-    Write-Host "  Line: $($_.InvocationInfo.ScriptLineNumber)"
-    Write-Host "  Command: $($_.InvocationInfo.Line.Trim())"
-    Write-Host ""
-    if ($_.ScriptStackTrace) {
-        Write-ColorOutput "Stack Trace:" -Type Warning
-        Write-Host "  $($_.ScriptStackTrace)"
-    }
-    Write-Host ""
-    Write-ColorOutput "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━" -Type Error
-    
-    if ($script:DetailedLogging) {
-        Write-Host ""
-        Write-ColorOutput "Detailed error log saved to: $script:LogPath" -Type Info
-    }
-    
-    exit 1
+    $exitCode = 1
 }
+finally {
+    Disconnect-ExoIfOwned
+}
+
+if ($PassThru -and $null -ne $summaryResult) {
+    $summaryResult
+}
+
+exit $exitCode
+#endregion
