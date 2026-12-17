@@ -18,6 +18,15 @@ It includes tenant‑wide settings under OrganizationConfig and a list of mailbo
 	- Special accounts such as break‑glass or admin mailboxes 
 
 
+Data notes
+
+	- CategoryStatus gives each data set a Status: Succeeded, Degraded (collected, but some per-item lookups failed; see ItemErrors), Failed, or Skipped (cmdlet not available, usually because the tenant is not licensed for Microsoft Defender for Office 365). DataQuality summarises the run (Complete, DegradedCategories, FailedCategories, CriticalFailedCategories, SkippedCategories).
+	- Treat a Degraded, Failed or Skipped data set as unknown or incomplete. Never report it as "none configured", "no members" or "clean"; say the data was not collected and why.
+	- In DistributionGroups, UnifiedGroups and RoleGroups, MembersCollected = false means the member list could not be read (MembersError has the reason), not that the group is empty.
+	- TenantVerification confirms the export came from the tenant named in TenantDomain. CollectedBy is the signed-in account, or app:<AppId> for an app-only session.
+	- Custom anti-spam, anti-malware, anti-phishing, Safe Links and Safe Attachments policies only apply through their rules (AntiSpamRules, AntiMalwareRules, AntiPhishingRules, SafeLinksRules, SafeAttachmentsRules) or the preset policy rules (EOPProtectionPolicyRules, ATPProtectionPolicyRules). In the compact file, RuleState is Default, BuiltIn, Enabled, Disabled, NoRule (the policy exists but no rule applies it) or Unknown (the rules were not collected); IsEnabled is derived from it.
+
+
 Tasks
 
 	1. High‑level summary
