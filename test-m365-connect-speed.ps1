@@ -1,226 +1,237 @@
-#Requires -Version 5.1
-<#
+﻿<#
 .SYNOPSIS
-    Tests connection speed and latency to Microsoft 365 services
-    
+    Tests connection speed and latency to Microsoft 365 services.
+
 .DESCRIPTION
-    This script tests network connectivity, DNS resolution times, and HTTP response times 
-    to various Microsoft 365 service endpoints. It provides comprehensive network 
-    performance metrics for M365 services including Exchange Online, SharePoint Online,
-    Teams, OneDrive, and other core services.
-    
+    Tests network connectivity, DNS resolution times, TCP port 443 connectivity and HTTPS
+    response times to Microsoft 365 service endpoints (Exchange Online, SharePoint Online,
+    Teams, OneDrive, Microsoft Entra ID, Microsoft Graph, the Microsoft 365 portal, Power
+    Platform, Microsoft Viva and Microsoft Purview). Optionally measures download bandwidth,
+    checks authenticated Microsoft 365 sessions, and writes a console, CSV, JSON or HTML report.
+
+    The script is read-only against Microsoft 365. It never uploads results unless
+    -UploadResults is specified; there is no upload prompt.
+
+    Runs on Windows PowerShell 5.1 and PowerShell 7+ on Windows, Linux and macOS.
+
 .PARAMETER TestDuration
-    Duration in seconds for bandwidth testing (default: 10)
-    
+    Duration in seconds for each bandwidth test (5-300, default: 10).
+
 .PARAMETER IncludeBandwidthTest
-    Include bandwidth testing using Microsoft's network test endpoints
-    
+    Include download bandwidth testing against Microsoft web endpoints.
+
 .PARAMETER OutputFormat
-    Output format: Console, CSV, JSON, or HTML (default: HTML)
-    
+    Output format: Console, CSV, JSON, or HTML (default: HTML).
+
 .PARAMETER OutputPath
-    Path to save results when using CSV or JSON output
-    
+    Path for the output file. Relative paths are resolved against the current location.
+    Defaults to M365-Connection-Test.<ext> in the current directory. Parent folders are created.
+
 .PARAMETER DetailedLogging
-    Enable detailed logging to file
+    Write a transcript log to the system temp directory.
 
 .PARAMETER IncludeAuthentication
-    Include authentication tests for M365 services (requires interactive login)
+    Include authenticated service tests using existing Microsoft 365 PowerShell sessions.
+    When services are not connected, you are prompted to sign in unless -NoPrompt is used.
 
 .PARAMETER SkipAuthenticationCheck
-    Skip checking for existing authentication tokens
+    With -IncludeAuthentication, skip checking for and prompting for authentication.
 
 .PARAMETER UploadResults
-    Upload test results to CIAOPS secure Azure Blob Storage for analysis and support (unlimited uploads)
+    Upload the test results to CIAOPS secure Azure Blob Storage. Without this switch nothing
+    is uploaded.
 
 .PARAMETER ShowUploadStats
-    Display current upload statistics
+    Display upload information. When used on its own, no tests are run.
+
+.PARAMETER NoBrowser
+    Do not open the HTML report in a browser (useful for automation, CI and servers).
+
+.PARAMETER NoPrompt
+    Run non-interactively. Never calls Read-Host; unauthenticated services are not signed in to.
+
+.PARAMETER TimeoutSeconds
+    Timeout in seconds for DNS, TCP, HTTPS and public IP lookups (default: 15).
+
+.PARAMETER PassThru
+    Return the result object (Summary, Results, BandwidthResults, AuthenticationStatus,
+    OutputFiles) to the pipeline. Without -PassThru nothing is written to the pipeline.
 
 .EXAMPLE
-    .\test-m365-connection-speed.ps1
-    
-.EXAMPLE
-    .\test-m365-connection-speed.ps1 -IncludeAuthentication -DetailedLogging
-    
-.EXAMPLE
-    .\test-m365-connection-speed.ps1 -IncludeBandwidthTest -OutputFormat CSV -OutputPath "c:\temp\m365-test-results.csv"
-    
-.EXAMPLE
-    .\test-m365-connection-speed.ps1 -IncludeBandwidthTest -OutputFormat HTML
-    
-.EXAMPLE
-    .\test-m365-connection-speed.ps1 -TestDuration 30 -Verbose
+    .\test-m365-connect-speed.ps1
+    Tests all endpoints and writes an HTML report to the current directory.
 
 .EXAMPLE
-    .\test-m365-connection-speed.ps1 -UploadResults
-    
+    .\test-m365-connect-speed.ps1 -IncludeBandwidthTest -TestDuration 30
+
 .EXAMPLE
-    .\test-m365-connection-speed.ps1 -ShowUploadStats
+    .\test-m365-connect-speed.ps1 -OutputFormat CSV -OutputPath "C:\Reports\m365-test.csv" -NoBrowser
+
+.EXAMPLE
+    .\test-m365-connect-speed.ps1 -OutputFormat JSON -NoPrompt -NoBrowser -PassThru
+    Unattended run that returns the results to the pipeline.
+
+.EXAMPLE
+    .\test-m365-connect-speed.ps1 -IncludeAuthentication -NoPrompt
+    Tests authenticated access using sessions that are already connected.
+
+.EXAMPLE
+    .\test-m365-connect-speed.ps1 -UploadResults -NoPrompt
 
 .NOTES
     Author: CIAOPS
-    Version: 1.0
+    Version: 2.0
     Created: July 2025
-    
-    This script follows Azure/M365 best practices for network diagnostics and monitoring.
-    It implements proper error handling, logging, and performance measurement techniques.
-    
-.LINK
-    https://docs.microsoft.com/en-us/microsoft-365/enterprise/network-connectivity
-    
-.LINK
-    https://docs.microsoft.com/en-us/microsoft-365/enterprise/office-365-network-connectivity-principles
+    Updated: December 2026
 
 .LINK
     https://github.com/directorcia/Office365/wiki/Microsoft-365-Connection-Speed-Test
+
+.LINK
+    https://github.com/directorcia/Office365/blob/master/test-m365-connect-speed.ps1
+
+.LINK
+    https://learn.microsoft.com/microsoft-365/enterprise/network-connectivity
+
+.LINK
+    https://learn.microsoft.com/microsoft-365/enterprise/office-365-network-connectivity-principles
 #>
 
+#Requires -Version 5.1
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingWriteHost', '', Justification = 'Interactive console diagnostic tool; coloured host output is the intended user interface.')]
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $false)]
     [ValidateRange(5, 300)]
     [int]$TestDuration = 10,
-    
+
     [Parameter(Mandatory = $false)]
     [switch]$IncludeBandwidthTest,
-    
+
     [Parameter(Mandatory = $false)]
-    [ValidateSet("Console", "CSV", "JSON", "HTML")]
-    [string]$OutputFormat = "HTML",
-    
+    [ValidateSet('Console', 'CSV', 'JSON', 'HTML')]
+    [string]$OutputFormat = 'HTML',
+
     [Parameter(Mandatory = $false)]
     [string]$OutputPath,
-    
+
     [Parameter(Mandatory = $false)]
     [switch]$DetailedLogging,
-    
+
     [Parameter(Mandatory = $false)]
     [switch]$IncludeAuthentication,
-    
+
     [Parameter(Mandatory = $false)]
     [switch]$SkipAuthenticationCheck,
-    
+
     [Parameter(Mandatory = $false)]
     [switch]$UploadResults,
-    
+
     [Parameter(Mandatory = $false)]
-    [switch]$ShowUploadStats
+    [switch]$ShowUploadStats,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$NoBrowser,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$NoPrompt,
+
+    [Parameter(Mandatory = $false)]
+    [ValidateRange(1, 300)]
+    [int]$TimeoutSeconds = 15,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$PassThru
 )
 
-# Error handling and logging setup
-$ErrorActionPreference = "Continue"
-$WarningPreference = "Continue"
+Set-StrictMode -Version 3.0
+
+$script:ScriptVersion = '2.0'
+$script:DetailedLoggingEnabled = [bool]$DetailedLogging
+$script:TranscriptStarted = $false
 
 # Azure Blob Storage configuration for CIAOPS upload service
 $AzureUploadConfig = @{
-    SasUrl = "https://m365testresults.blob.core.windows.net/m365-metric-uploads?sp=cw&st=2025-07-21T22:44:29Z&se=2027-03-01T05:59:29Z&spr=https&sv=2024-11-04&sr=c&sig=VW2DQRwcublyIkByKae7xgcgQwk7SEVbcD3NngPR4bg%3D"
-    ContainerName = "m365-metric-uploads"
-    StorageAccount = "m365testresults"
+    SasUrl         = 'https://m365testresults.blob.core.windows.net/m365-metric-uploads?sp=cw&st=2025-07-21T22:44:29Z&se=2027-03-01T05:59:29Z&spr=https&sv=2024-11-04&sr=c&sig=VW2DQRwcublyIkByKae7xgcgQwk7SEVbcD3NngPR4bg%3D'
+    ContainerName  = 'm365-metric-uploads'
+    StorageAccount = 'm365testresults'
 }
 
-# Initialize logging
-if ($DetailedLogging) {
-    $LogPath = Join-Path $env:TEMP "m365-connection-test-$(Get-Date -Format 'yyyy-MM-dd_HH-mm-ss').log"
-    Start-Transcript -Path $LogPath -Append
-    Write-Host "Detailed logging enabled. Log file: $LogPath" -ForegroundColor Green
+# Microsoft 365 service endpoints (ordered). Secondary names are informational.
+$M365Endpoints = @(
+    [ordered]@{ Service = 'Exchange Online';        Primary = 'outlook.office365.com';    Secondary = 'outlook.office.com';       Port = 443; Protocol = 'HTTPS'; Description = 'Exchange Online mail service' }
+    [ordered]@{ Service = 'SharePoint Online';      Primary = 'sharepoint.com';           Secondary = 'tenant.sharepoint.com';    Port = 443; Protocol = 'HTTPS'; Description = 'SharePoint Online collaboration' }
+    [ordered]@{ Service = 'Microsoft Teams';        Primary = 'teams.microsoft.com';      Secondary = 'teams.live.com';           Port = 443; Protocol = 'HTTPS'; Description = 'Microsoft Teams communication' }
+    [ordered]@{ Service = 'OneDrive for Business';  Primary = 'onedrive.cloud.microsoft'; Secondary = 'tenant-my.sharepoint.com'; Port = 443; Protocol = 'HTTPS'; Description = 'OneDrive for Business file storage' }
+    [ordered]@{ Service = 'Microsoft Entra ID';     Primary = 'login.microsoftonline.com'; Secondary = 'login.microsoft.com';     Port = 443; Protocol = 'HTTPS'; Description = 'Microsoft Entra ID authentication' }
+    [ordered]@{ Service = 'Microsoft 365 Portal';   Primary = 'm365.cloud.microsoft';     Secondary = 'www.office.com';           Port = 443; Protocol = 'HTTPS'; Description = 'Microsoft 365 web apps and portal' }
+    [ordered]@{ Service = 'Microsoft Graph';        Primary = 'graph.microsoft.com';      Secondary = 'graph.microsoft.us';       Port = 443; Protocol = 'HTTPS'; Description = 'Microsoft Graph API' }
+    [ordered]@{ Service = 'Power Platform';         Primary = 'make.powerapps.com';       Secondary = 'admin.powerplatform.microsoft.com'; Port = 443; Protocol = 'HTTPS'; Description = 'Power Platform services' }
+    [ordered]@{ Service = 'Microsoft Viva';         Primary = 'insights.cloud.microsoft'; Secondary = 'insights.viva.office.com'; Port = 443; Protocol = 'HTTPS'; Description = 'Microsoft Viva employee experience' }
+    [ordered]@{ Service = 'Microsoft Purview';      Primary = 'purview.microsoft.com';    Secondary = 'compliance.microsoft.com'; Port = 443; Protocol = 'HTTPS'; Description = 'Microsoft Purview compliance' }
+)
+
+$BandwidthTestEndpoints = [ordered]@{
+    'Microsoft.com Homepage' = 'https://www.microsoft.com'
+    'Microsoft 365 Portal'   = 'https://www.office.com'
+    'Azure Portal'           = 'https://portal.azure.com'
 }
 
-# Define Microsoft 365 service endpoints for testing
-$M365Endpoints = @{
-    "Exchange Online" = @{
-        Primary = "outlook.office365.com"
-        Secondary = "outlook.office.com"
-        Port = 443
-        Protocol = "HTTPS"
-        Description = "Exchange Online mail service"
-    }
-    "SharePoint Online" = @{
-        Primary = "sharepoint.com"
-        Secondary = "*.sharepoint.com"
-        Port = 443
-        Protocol = "HTTPS"
-        Description = "SharePoint Online collaboration"
-    }
-    "Microsoft Teams" = @{
-        Primary = "teams.microsoft.com"
-        Secondary = "teams.live.com"
-        Port = 443
-        Protocol = "HTTPS"
-        Description = "Microsoft Teams communication"
-    }
-    "OneDrive for Business" = @{
-        Primary = "onedrive.live.com"
-        Secondary = "*.files.1drv.com"
-        Port = 443
-        Protocol = "HTTPS"
-        Description = "OneDrive file storage"
-    }
-    "Azure Active Directory" = @{
-        Primary = "login.microsoftonline.com"
-        Secondary = "login.windows.net"
-        Port = 443
-        Protocol = "HTTPS"
-        Description = "Azure AD authentication"
-    }
-    "Office Online" = @{
-        Primary = "office.com"
-        Secondary = "www.office.com"
-        Port = 443
-        Protocol = "HTTPS"
-        Description = "Office Online applications"
-    }
-    "Microsoft Graph" = @{
-        Primary = "graph.microsoft.com"
-        Secondary = "graph.windows.net"
-        Port = 443
-        Protocol = "HTTPS"
-        Description = "Microsoft Graph API"
-    }
-    "Power Platform" = @{
-        Primary = "make.powerapps.com"
-        Secondary = "powerapps.microsoft.com"
-        Port = 443
-        Protocol = "HTTPS"
-        Description = "Power Platform services"
-    }
-    "Microsoft Viva" = @{
-        Primary = "myanalytics.microsoft.com"
-        Secondary = "insights.viva.office.com"
-        Port = 443
-        Protocol = "HTTPS"
-        Description = "Microsoft Viva employee experience"
-    }
-    "Microsoft Purview" = @{
-        Primary = "compliance.microsoft.com"
-        Secondary = "purview.microsoft.com"
-        Port = 443
-        Protocol = "HTTPS"
-        Description = "Microsoft Purview compliance"
-    }
+#region Helper functions
+
+function Get-TempDirectoryPath {
+    <#
+    .SYNOPSIS
+        Returns the system temp directory on Windows, Linux and macOS.
+    #>
+    return [System.IO.Path]::GetTempPath()
 }
 
-# Bandwidth test endpoints - Using well-known, stable endpoints that are unlikely to change
-$BandwidthTestEndpoints = @{
-    "Microsoft.com Homepage" = "https://www.microsoft.com"
-    "Office.com Portal" = "https://www.office.com"
-    "Azure Portal" = "https://portal.azure.com"
+function Resolve-OutputFilePath {
+    <#
+    .SYNOPSIS
+        Resolves an output path (relative to the current location) and creates its parent folder.
+    #>
+    param(
+        [string]$Path,
+        [Parameter(Mandatory)]
+        [string]$DefaultFileName
+    )
+
+    $basePath = (Get-Location).ProviderPath
+    if ([string]::IsNullOrWhiteSpace($Path)) {
+        $fullPath = Join-Path $basePath $DefaultFileName
+    }
+    else {
+        $candidate = $Path
+        if (-not [System.IO.Path]::IsPathRooted($candidate)) {
+            $candidate = Join-Path $basePath $candidate
+        }
+        $fullPath = [System.IO.Path]::GetFullPath($candidate)
+        if ((Test-Path -LiteralPath $fullPath -PathType Container) -or $Path.EndsWith('/') -or $Path.EndsWith('\')) {
+            $fullPath = Join-Path $fullPath $DefaultFileName
+        }
+    }
+
+    $directory = Split-Path -Path $fullPath -Parent
+    if (-not [string]::IsNullOrEmpty($directory) -and -not (Test-Path -LiteralPath $directory -PathType Container)) {
+        New-Item -Path $directory -ItemType Directory -Force | Out-Null
+    }
+    return $fullPath
 }
 
-# Results collection
-$TestResults = @()
-$BandwidthResults = @()
-$Summary = @{
-    TestStart = Get-Date
-    TestEnd = $null
-    TotalEndpoints = 0
-    SuccessfulConnections = 0
-    FailedConnections = 0
-    AverageLatency = 0
-    MaxLatency = 0
-    MinLatency = [int]::MaxValue
+function ConvertTo-HtmlSafeText {
+    <#
+    .SYNOPSIS
+        HTML-encodes a value for safe inclusion in the HTML report.
+    #>
+    param(
+        [AllowNull()]
+        [object]$Value
+    )
+    if ($null -eq $Value) { return '' }
+    return [System.Net.WebUtility]::HtmlEncode([string]$Value)
 }
-
-# Helper Functions
 
 function Write-TestProgress {
     param(
@@ -228,9 +239,9 @@ function Write-TestProgress {
         [string]$Status,
         [int]$PercentComplete = 0
     )
-    
+
     Write-Progress -Activity $Activity -Status $Status -PercentComplete $PercentComplete
-    if ($DetailedLogging) {
+    if ($script:DetailedLoggingEnabled) {
         Write-Verbose "[$((Get-Date).ToString('HH:mm:ss'))] $Activity - $Status"
     }
 }
@@ -238,110 +249,183 @@ function Write-TestProgress {
 function Format-LocalDateTime {
     <#
     .SYNOPSIS
-        Formats DateTime objects using local system format
+        Formats DateTime objects using the local system format.
     #>
     param(
         [DateTime]$DateTime,
-        [switch]$IncludeTime = $true
+        [switch]$DateOnly
     )
-    
-    if ($IncludeTime) {
-        return $DateTime.ToString()  # Uses system's short date and time pattern
+
+    if ($DateOnly) {
+        return $DateTime.ToString('d')
     }
-    else {
-        return $DateTime.ToString("d")  # Uses system's short date pattern
+    return $DateTime.ToString()
+}
+
+function Get-ConnectionQuality {
+    <#
+    .SYNOPSIS
+        Maps an average latency (ms) to a quality rating, colour and description.
+    #>
+    param(
+        [double]$AverageLatency,
+        [int]$SuccessfulConnections = 1
+    )
+
+    if ($SuccessfulConnections -le 0) {
+        return [PSCustomObject]@{
+            Rating      = 'N/A'
+            Color       = 'Gray'
+            HtmlColor   = '#6c757d'
+            Description = 'No endpoints responded successfully, so connection quality could not be assessed.'
+        }
+    }
+
+    if ($AverageLatency -lt 100) {
+        return [PSCustomObject]@{ Rating = 'Excellent'; Color = 'Green'; HtmlColor = '#28a745'; Description = 'Outstanding performance with minimal delays. Ideal for real-time collaboration and video conferencing.' }
+    }
+    if ($AverageLatency -lt 200) {
+        return [PSCustomObject]@{ Rating = 'Good'; Color = 'Green'; HtmlColor = '#28a745'; Description = 'Very responsive with slight delays. Suitable for most M365 activities including Teams calls.' }
+    }
+    if ($AverageLatency -lt 300) {
+        return [PSCustomObject]@{ Rating = 'Fair'; Color = 'Yellow'; HtmlColor = '#ffc107'; Description = 'Noticeable delays but still functional. May experience minor delays in real-time applications.' }
+    }
+    if ($AverageLatency -lt 500) {
+        return [PSCustomObject]@{ Rating = 'Poor'; Color = 'Red'; HtmlColor = '#dc3545'; Description = 'Significant delays affecting user experience. Video calls may be choppy, file uploads/downloads slower.' }
+    }
+    return [PSCustomObject]@{ Rating = 'Very Poor'; Color = 'Red'; HtmlColor = '#dc3545'; Description = 'Severe delays impacting productivity. Consider network optimization or contact IT support.' }
+}
+
+function Get-LatencyClass {
+    param(
+        [AllowNull()]
+        [object]$Latency
+    )
+    if ($null -eq $Latency) { return 'latency-very-poor' }
+    $value = [double]$Latency
+    if ($value -lt 100) { return 'latency-excellent' }
+    if ($value -lt 200) { return 'latency-good' }
+    if ($value -lt 300) { return 'latency-fair' }
+    if ($value -lt 500) { return 'latency-poor' }
+    return 'latency-very-poor'
+}
+
+function Enable-ModernTlsProtocol {
+    <#
+    .SYNOPSIS
+        On .NET Framework (Windows PowerShell 5.1) ensures TLS 1.2 is enabled without disabling other protocols.
+    #>
+    if ($PSVersionTable.PSVersion.Major -lt 6) {
+        try {
+            $tls12 = [System.Net.SecurityProtocolType]::Tls12
+            if (([System.Net.ServicePointManager]::SecurityProtocol -band $tls12) -ne $tls12) {
+                [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor $tls12
+            }
+        }
+        catch {
+            Write-Verbose "Unable to adjust TLS settings: $($_.Exception.Message)"
+        }
     }
 }
 
 function Get-PublicIPAddress {
     <#
     .SYNOPSIS
-        Gets the public IP address of the workstation running the test
+        Gets the public IP address of the workstation running the test.
     #>
     param(
         [int]$TimeoutSeconds = 10
     )
-    
-    # List of reliable public IP services with fallbacks
+
     $ipServices = @(
-        "https://api.ipify.org",
-        "https://ipinfo.io/ip",
-        "https://checkip.amazonaws.com",
-        "https://icanhazip.com"
+        'https://api.ipify.org',
+        'https://ipinfo.io/ip',
+        'https://checkip.amazonaws.com',
+        'https://icanhazip.com'
     )
-    
+
     foreach ($service in $ipServices) {
+        $response = $null
+        $reader = $null
         try {
             Write-Verbose "Trying to get public IP from: $service"
-            $webClient = New-Object System.Net.WebClient
-            $webClient.Headers.Add("User-Agent", "M365-Connection-Tester/1.0")
-            
-            # Set timeout
             $webRequest = [System.Net.WebRequest]::Create($service)
             $webRequest.Timeout = $TimeoutSeconds * 1000
-            
+            $webRequest.Method = 'GET'
+            if ($webRequest -is [System.Net.HttpWebRequest]) {
+                $webRequest.UserAgent = "M365-Connection-Tester/$($script:ScriptVersion)"
+                $webRequest.ReadWriteTimeout = $TimeoutSeconds * 1000
+            }
+
             $response = $webRequest.GetResponse()
             $reader = New-Object System.IO.StreamReader($response.GetResponseStream())
             $publicIP = $reader.ReadToEnd().Trim()
-            $reader.Close()
-            $response.Close()
-            $webClient.Dispose()
-            
-            # Validate IP address format
-            if ($publicIP -match '^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$') {
+
+            $parsed = $null
+            if ([System.Net.IPAddress]::TryParse($publicIP, [ref]$parsed)) {
                 Write-Verbose "Successfully retrieved public IP: $publicIP from $service"
                 return @{
-                    Success = $true
-                    IPAddress = $publicIP
-                    Source = $service
-                    Error = $null
+                    Success   = $true
+                    IPAddress = $parsed.ToString()
+                    Source    = $service
+                    Error     = $null
                 }
             }
-            else {
-                Write-Verbose "Invalid IP format received from $service`: $publicIP"
-                continue
-            }
+            Write-Verbose "Invalid IP format received from ${service}: $publicIP"
         }
         catch {
-            Write-Verbose "Failed to get public IP from $service`: $($_.Exception.Message)"
-            if ($webClient) { $webClient.Dispose() }
-            continue
+            Write-Verbose "Failed to get public IP from ${service}: $($_.Exception.Message)"
+        }
+        finally {
+            if ($reader) { $reader.Dispose() }
+            if ($response) { $response.Close() }
         }
     }
-    
-    # If all services failed, return error
+
     return @{
-        Success = $false
-        IPAddress = "Unknown"
-        Source = $null
-        Error = "Unable to determine public IP address from any service"
+        Success   = $false
+        IPAddress = 'Unknown'
+        Source    = $null
+        Error     = 'Unable to determine public IP address from any service'
     }
 }
 
 function Test-DNSResolution {
     param(
         [string]$Hostname,
-        [int]$Timeout = 5000
+        [int]$TimeoutMilliseconds = 5000
     )
-    
+
+    $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
     try {
-        $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
-        $dnsResult = [System.Net.Dns]::GetHostAddresses($Hostname)
+        $task = [System.Net.Dns]::GetHostAddressesAsync($Hostname)
+        if (-not $task.Wait($TimeoutMilliseconds)) {
+            $stopwatch.Stop()
+            return @{
+                Success        = $false
+                ResolutionTime = $stopwatch.ElapsedMilliseconds
+                IPAddresses    = @()
+                Error          = "DNS resolution timed out after $TimeoutMilliseconds ms"
+            }
+        }
         $stopwatch.Stop()
-        
+        $addresses = @($task.Result | ForEach-Object { $_.ToString() })
         return @{
-            Success = $true
+            Success        = ($addresses.Count -gt 0)
             ResolutionTime = $stopwatch.ElapsedMilliseconds
-            IPAddresses = $dnsResult | ForEach-Object { $_.ToString() }
-            Error = $null
+            IPAddresses    = $addresses
+            Error          = $(if ($addresses.Count -gt 0) { $null } else { 'No addresses returned' })
         }
     }
     catch {
+        $stopwatch.Stop()
+        $message = $_.Exception.Message
+        if ($_.Exception.InnerException) { $message = $_.Exception.InnerException.Message }
         return @{
-            Success = $false
-            ResolutionTime = $null
-            IPAddresses = @()
-            Error = $_.Exception.Message
+            Success        = $false
+            ResolutionTime = $stopwatch.ElapsedMilliseconds
+            IPAddresses    = @()
+            Error          = $message
         }
     }
 }
@@ -351,109 +435,109 @@ function Test-HTTPSConnection {
         [string]$Url,
         [int]$TimeoutSeconds = 30
     )
-    
+
     # Try HEAD request first
-    $headResult = Test-HTTPSRequest -Url $Url -Method "HEAD" -TimeoutSeconds $TimeoutSeconds
-    
-    # If HEAD returns certain status codes that indicate method not allowed, try GET
+    $headResult = Test-HTTPSRequest -Url $Url -Method 'HEAD' -TimeoutSeconds $TimeoutSeconds
+
+    # If HEAD is not allowed, try GET on the root
     if ($headResult.StatusCode -in @(405, 501)) {
         Write-Verbose "HEAD request returned $($headResult.StatusCode), trying GET request to root"
         $rootUrl = ([System.Uri]$Url).GetLeftPart([System.UriPartial]::Authority)
-        $getResult = Test-HTTPSRequest -Url $rootUrl -Method "GET" -TimeoutSeconds $TimeoutSeconds -MaxBytes 1024
-        
-        # Return the better result (prefer successful GET over successful HEAD with method restrictions)
-        if ($getResult.Success -and $getResult.StatusCode -lt 400) {
+        $getResult = Test-HTTPSRequest -Url $rootUrl -Method 'GET' -TimeoutSeconds $TimeoutSeconds -MaxBytes 1024
+
+        if ($getResult.Success -and $null -ne $getResult.StatusCode -and $getResult.StatusCode -lt 400) {
+            return $getResult
+        }
+        if (-not $headResult.Success -and $getResult.Success) {
             return $getResult
         }
     }
-    
+
     # If HEAD failed with 417 (Expectation Failed), try GET with the same URL
     if (-not $headResult.Success -and $headResult.StatusCode -eq 417) {
-        Write-Verbose "HEAD request failed with 417 Expectation Failed, trying GET request"
-        $getResult = Test-HTTPSRequest -Url $Url -Method "GET" -TimeoutSeconds $TimeoutSeconds -MaxBytes 1024
-        
+        Write-Verbose 'HEAD request failed with 417 Expectation Failed, trying GET request'
+        $getResult = Test-HTTPSRequest -Url $Url -Method 'GET' -TimeoutSeconds $TimeoutSeconds -MaxBytes 1024
         if ($getResult.Success) {
             return $getResult
         }
     }
-    
+
     return $headResult
 }
 
 function Test-HTTPSRequest {
     param(
         [string]$Url,
-        [string]$Method = "HEAD",
+        [string]$Method = 'HEAD',
         [int]$TimeoutSeconds = 30,
         [int]$MaxBytes = 0
     )
-    
+
+    $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+    $response = $null
     try {
-        $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
-        
-        # Create web request with proper configuration
         $webRequest = [System.Net.WebRequest]::Create($Url)
         $webRequest.Timeout = $TimeoutSeconds * 1000
         $webRequest.Method = $Method
-        $webRequest.UserAgent = "M365-Connection-Tester/1.0"
-        
-        # Configure HTTP settings to avoid common issues
+
         if ($webRequest -is [System.Net.HttpWebRequest]) {
-            $webRequest.ServicePoint.Expect100Continue = $false  # Avoid 417 Expectation Failed
-            $webRequest.KeepAlive = $false  # Simplify connection handling
-            $webRequest.AllowAutoRedirect = $true  # Follow redirects
-            
-            # For GET requests, limit the amount of data we read
-            if ($Method -eq "GET" -and $MaxBytes -gt 0) {
-                $webRequest.Headers.Add("Range", "bytes=0-$($MaxBytes-1)")
+            $webRequest.UserAgent = "M365-Connection-Tester/$($script:ScriptVersion)"
+            $webRequest.ServicePoint.Expect100Continue = $false
+            $webRequest.KeepAlive = $false
+            $webRequest.AllowAutoRedirect = $true
+            $webRequest.ReadWriteTimeout = $TimeoutSeconds * 1000
+
+            if ($Method -eq 'GET' -and $MaxBytes -gt 0) {
+                $webRequest.AddRange(0, $MaxBytes - 1)
             }
         }
-        
-        # Configure TLS settings
-        [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
-        
+
         $response = $webRequest.GetResponse()
         $stopwatch.Stop()
-        
-        $result = @{
-            Success = $true
-            ResponseTime = $stopwatch.ElapsedMilliseconds
-            StatusCode = [int]$response.StatusCode
+
+        return @{
+            Success           = $true
+            ResponseTime      = $stopwatch.ElapsedMilliseconds
+            StatusCode        = [int]$response.StatusCode
             StatusDescription = $response.StatusDescription
-            ContentLength = $response.ContentLength
-            Error = $null
+            ContentLength     = $response.ContentLength
+            Error             = $null
         }
-        
-        $response.Close()
-        return $result
     }
     catch [System.Net.WebException] {
         $stopwatch.Stop()
-        $statusCode = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { $null }
-        
-        # Treat certain HTTP errors as successful connectivity (server is responding)
-        # These codes indicate the endpoint is reachable and the service is running
-        $isConnectivitySuccess = $statusCode -in @(401, 403, 404, 405, 417, 429)  # Unauthorized, Forbidden, Not Found, Method Not Allowed, Expectation Failed, Too Many Requests
-        
+        $webException = $_.Exception
+        $statusCode = $null
+        if ($webException.Response) {
+            $response = $webException.Response
+            try { $statusCode = [int]$webException.Response.StatusCode } catch { $statusCode = $null }
+        }
+
+        # These codes indicate the endpoint is reachable and the service is responding
+        $isConnectivitySuccess = $statusCode -in @(401, 403, 404, 405, 417, 429)
+
         return @{
-            Success = $isConnectivitySuccess
-            ResponseTime = $stopwatch.ElapsedMilliseconds
-            StatusCode = $statusCode
-            StatusDescription = if ($isConnectivitySuccess) { "Server responding (HTTP $statusCode)" } else { $_.Exception.Message }
-            ContentLength = $null
-            Error = if (-not $isConnectivitySuccess) { $_.Exception.Message } else { $null }
+            Success           = $isConnectivitySuccess
+            ResponseTime      = $stopwatch.ElapsedMilliseconds
+            StatusCode        = $statusCode
+            StatusDescription = $(if ($isConnectivitySuccess) { "Server responding (HTTP $statusCode)" } else { $webException.Message })
+            ContentLength     = $null
+            Error             = $(if (-not $isConnectivitySuccess) { $webException.Message } else { $null })
         }
     }
     catch {
         $stopwatch.Stop()
         return @{
-            Success = $false
-            ResponseTime = $stopwatch.ElapsedMilliseconds
-            StatusCode = $null
+            Success           = $false
+            ResponseTime      = $stopwatch.ElapsedMilliseconds
+            StatusCode        = $null
             StatusDescription = $null
-            ContentLength = $null
-            Error = $_.Exception.Message
+            ContentLength     = $null
+            Error             = $_.Exception.Message
         }
+    }
+    finally {
+        if ($response) { $response.Close() }
     }
 }
 
@@ -463,248 +547,327 @@ function Test-PortConnectivity {
         [int]$Port,
         [int]$TimeoutSeconds = 10
     )
-    
+
+    $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+    $tcpClient = $null
+    $waitHandle = $null
     try {
-        $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
         $tcpClient = New-Object System.Net.Sockets.TcpClient
         $asyncResult = $tcpClient.BeginConnect($Hostname, $Port, $null, $null)
         $waitHandle = $asyncResult.AsyncWaitHandle
-        
+
         if ($waitHandle.WaitOne($TimeoutSeconds * 1000)) {
             $tcpClient.EndConnect($asyncResult)
             $stopwatch.Stop()
-            $tcpClient.Close()
-            
             return @{
-                Success = $true
+                Success        = $true
                 ConnectionTime = $stopwatch.ElapsedMilliseconds
-                Error = $null
+                Error          = $null
             }
         }
-        else {
-            $stopwatch.Stop()
-            $tcpClient.Close()
-            
-            return @{
-                Success = $false
-                ConnectionTime = $stopwatch.ElapsedMilliseconds
-                Error = "Connection timeout after $TimeoutSeconds seconds"
-            }
-        }
-    }
-    catch {
+
         $stopwatch.Stop()
-        if ($tcpClient) { $tcpClient.Close() }
-        
         return @{
-            Success = $false
+            Success        = $false
             ConnectionTime = $stopwatch.ElapsedMilliseconds
-            Error = $_.Exception.Message
-        }
-    }
-}
-
-# Azure Blob Upload Functions
-
-function Upload-ToAzureBlob {
-    <#
-    .SYNOPSIS
-        Uploads file to Azure Blob Storage (unlimited uploads)
-    #>
-    param(
-        [Parameter(Mandatory)]
-        [string]$FilePath,
-        
-        [Parameter(Mandatory)]
-        [string]$SasUrl
-    )
-    
-    try {
-        if (-not (Test-Path $FilePath)) {
-            return @{
-                Success = $false
-                Error = "File not found: $FilePath"
-            }
-        }
-        
-        Write-Host "🔄 Uploading test results to CIAOPS Azure Storage..." -ForegroundColor Yellow
-        
-        # Generate unique blob name
-        $timestamp = Get-Date -Format "yyyy-MM-dd_HH-mm-ss"
-        $randomId = [Guid]::NewGuid().ToString().Substring(0,8)
-        $fileName = [System.IO.Path]::GetFileNameWithoutExtension($FilePath)
-        $extension = [System.IO.Path]::GetExtension($FilePath)
-        $uniqueBlobName = "$fileName-$timestamp-$randomId$extension"
-        
-        # Construct upload URL for the specific blob
-        $containerUrl = $SasUrl.Split('?')[0]
-        $sasParams = $SasUrl.Split('?')[1]
-        $uploadUrl = "$containerUrl/$uniqueBlobName" + "?" + $sasParams
-        
-        # Read file content
-        $fileContent = Get-Content -Path $FilePath -Raw
-        $bytes = [System.Text.Encoding]::UTF8.GetBytes($fileContent)
-        $fileSize = $bytes.Length
-        
-        # Create web request
-        $webRequest = [System.Net.WebRequest]::Create($uploadUrl)
-        $webRequest.Method = "PUT"
-        $webRequest.ContentType = "text/html"
-        $webRequest.ContentLength = $fileSize
-        $webRequest.Headers.Add("x-ms-blob-type", "BlockBlob")
-        $webRequest.Headers.Add("x-ms-meta-uploaded", (Get-Date).ToString("o"))
-        $webRequest.Headers.Add("x-ms-meta-source", "m365-connection-test")
-        
-        # Set timeouts
-        $webRequest.Timeout = 60000  # 60 seconds
-        $webRequest.ReadWriteTimeout = 300000  # 5 minutes
-        
-        # Upload file
-        $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
-        
-        $requestStream = $webRequest.GetRequestStream()
-        $requestStream.Write($bytes, 0, $bytes.Length)
-        $requestStream.Close()
-        
-        # Get response
-        $response = $webRequest.GetResponse()
-        $statusCode = [int]$response.StatusCode
-        $response.Close()
-        
-        $stopwatch.Stop()
-        
-        if ($statusCode -eq 201) {
-            Write-Host "✅ Upload successful!" -ForegroundColor Green
-            Write-Host "Upload Time: $($stopwatch.ElapsedMilliseconds)ms" -ForegroundColor Gray
-            Write-Host "File Size: $([math]::Round($fileSize / 1KB, 2)) KB" -ForegroundColor Gray
-            
-            return @{
-                Success = $true
-                BlobName = $uniqueBlobName
-                UploadTime = $stopwatch.ElapsedMilliseconds
-                FileSize = $fileSize
-                HttpStatus = $statusCode
-            }
-        } else {
-            return @{
-                Success = $false
-                Error = "HTTP Status: $statusCode"
-                HttpStatus = $statusCode
-            }
-        }
-    }
-    catch [System.Net.WebException] {
-        $statusCode = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { "Unknown" }
-        return @{
-            Success = $false
-            Error = "HTTP Error ${statusCode}: $($_.Exception.Message)"
-            HttpStatus = $statusCode
+            Error          = "Connection timeout after $TimeoutSeconds seconds"
         }
     }
     catch {
+        $stopwatch.Stop()
+        $message = $_.Exception.Message
+        if ($_.Exception.InnerException) { $message = $_.Exception.InnerException.Message }
         return @{
-            Success = $false
-            Error = $_.Exception.Message
-            HttpStatus = $null
+            Success        = $false
+            ConnectionTime = $stopwatch.ElapsedMilliseconds
+            Error          = $message
         }
+    }
+    finally {
+        if ($waitHandle) { $waitHandle.Close() }
+        if ($tcpClient) { $tcpClient.Close() }
     }
 }
 
 function Test-BandwidthSpeed {
     param(
         [string]$TestUrl,
-        [int]$DurationSeconds = 10
+        [int]$DurationSeconds = 10,
+        [int]$TimeoutSeconds = 30
     )
-    
+
+    $overall = [System.Diagnostics.Stopwatch]::StartNew()
+    $transferMs = [double]0
+    $totalBytesRead = [long]0
+    $testCount = 0
+    $failedCount = 0
+    $maxTests = 15
+    $lastError = $null
+
     try {
-        Write-TestProgress -Activity "Bandwidth Testing" -Status "Testing download speed from $TestUrl"
-        
-        $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
-        $totalBytesRead = 0
-        $testCount = 0
-        $maxTests = 15  # Limit number of requests to avoid overwhelming servers
-        
-        # For homepage-style endpoints, we'll do multiple requests to measure throughput
-        while ($stopwatch.ElapsedMilliseconds -lt ($DurationSeconds * 1000) -and $testCount -lt $maxTests) {
+        Write-TestProgress -Activity 'Bandwidth Testing' -Status "Testing download speed from $TestUrl"
+
+        while ($overall.ElapsedMilliseconds -lt ($DurationSeconds * 1000) -and $testCount -lt $maxTests) {
+            $response = $null
+            $stream = $null
             try {
-                $webClient = New-Object System.Net.WebClient
-                $webClient.Headers.Add("User-Agent", "M365-Connection-Tester/1.0")
-                
-                # Use the URL directly without cache-busting parameters for homepages
-                $requestStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
-                $data = $webClient.DownloadData($TestUrl)
-                $requestStopwatch.Stop()
-                
-                $totalBytesRead += $data.Length
-                $testCount++
-                
-                # Update progress
-                if ($testCount % 2 -eq 0) {
-                    $currentSpeedMbps = [math]::Round((($totalBytesRead * 8) / ($stopwatch.ElapsedMilliseconds / 1000)) / 1000000, 2)
-                    Write-TestProgress -Activity "Bandwidth Testing" -Status "Completed $testCount requests - Downloaded $([math]::Round($totalBytesRead / 1KB, 2)) KB - Current speed: $currentSpeedMbps Mbps"
+                $separator = $(if ($TestUrl.Contains('?')) { '&' } else { '?' })
+                $requestUrl = "$TestUrl$separator" + 'nocache=' + [Guid]::NewGuid().ToString('N')
+                $webRequest = [System.Net.WebRequest]::Create($requestUrl)
+                $webRequest.Timeout = $TimeoutSeconds * 1000
+                $webRequest.Method = 'GET'
+                if ($webRequest -is [System.Net.HttpWebRequest]) {
+                    $webRequest.UserAgent = "M365-Connection-Tester/$($script:ScriptVersion)"
+                    $webRequest.ReadWriteTimeout = $TimeoutSeconds * 1000
+                    $webRequest.AutomaticDecompression = [System.Net.DecompressionMethods]::None
                 }
-                
-                $webClient.Dispose()
-                
-                # Longer delay between requests to be respectful to servers
+
+                $requestStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+                $response = $webRequest.GetResponse()
+                $stream = $response.GetResponseStream()
+                $buffer = New-Object byte[] 65536
+                $bytesThisRequest = [long]0
+                while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                    $bytesThisRequest += $read
+                }
+                $requestStopwatch.Stop()
+
+                if ($bytesThisRequest -gt 0) {
+                    $transferMs += $requestStopwatch.Elapsed.TotalMilliseconds
+                    $totalBytesRead += $bytesThisRequest
+                    $testCount++
+                }
+
+                if ($testCount -gt 0 -and $testCount % 2 -eq 0 -and $transferMs -gt 0) {
+                    $currentSpeedMbps = [math]::Round((($totalBytesRead * 8) / ($transferMs / 1000)) / 1000000, 2)
+                    Write-TestProgress -Activity 'Bandwidth Testing' -Status "Completed $testCount requests - Downloaded $([math]::Round($totalBytesRead / 1KB, 2)) KB - Current speed: $currentSpeedMbps Mbps"
+                }
+
                 Start-Sleep -Milliseconds 200
             }
             catch {
-                Write-Verbose "Request failed: $($_.Exception.Message)"
-                # Continue with other requests even if one fails
-                if ($webClient) { $webClient.Dispose() }
-                
-                # If we're getting failures, add a longer delay before retrying
+                $failedCount++
+                $lastError = $_.Exception.Message
+                Write-Verbose "Request failed: $lastError"
+                if ($failedCount -ge 3 -and $testCount -eq 0) { break }
                 Start-Sleep -Milliseconds 500
             }
+            finally {
+                if ($stream) { $stream.Dispose() }
+                if ($response) { $response.Close() }
+            }
         }
-        
-        $stopwatch.Stop()
-        
-        if ($totalBytesRead -gt 0 -and $testCount -gt 0) {
-            $speedBps = $totalBytesRead / ($stopwatch.ElapsedMilliseconds / 1000)
-            $speedMbps = ($speedBps * 8) / 1000000  # Convert to Mbps
-            
+
+        $overall.Stop()
+
+        if ($totalBytesRead -gt 0 -and $testCount -gt 0 -and $transferMs -gt 0) {
+            $speedBps = $totalBytesRead / ($transferMs / 1000)
+            $speedMbps = ($speedBps * 8) / 1000000
+
             return @{
-                Success = $true
+                Success         = $true
                 DownloadedBytes = $totalBytesRead
-                DurationMs = $stopwatch.ElapsedMilliseconds
-                SpeedBps = $speedBps
-                SpeedMbps = [math]::Round($speedMbps, 2)
-                RequestCount = $testCount
-                Error = $null
+                DurationMs      = [math]::Round($transferMs, 0)
+                SpeedBps        = $speedBps
+                SpeedMbps       = [math]::Round($speedMbps, 2)
+                RequestCount    = $testCount
+                Error           = $null
             }
         }
-        else {
-            return @{
-                Success = $false
-                DownloadedBytes = 0
-                DurationMs = $stopwatch.ElapsedMilliseconds
-                SpeedBps = 0
-                SpeedMbps = 0
-                RequestCount = $testCount
-                Error = "No successful requests completed within $DurationSeconds seconds"
-            }
+
+        $reason = "No successful requests completed within $DurationSeconds seconds"
+        if ($lastError) { $reason = "$reason ($lastError)" }
+        return @{
+            Success         = $false
+            DownloadedBytes = 0
+            DurationMs      = $overall.ElapsedMilliseconds
+            SpeedBps        = 0
+            SpeedMbps       = 0
+            RequestCount    = $testCount
+            Error           = $reason
         }
     }
     catch {
         return @{
-            Success = $false
+            Success         = $false
             DownloadedBytes = 0
-            DurationMs = 0
-            SpeedBps = 0
-            SpeedMbps = 0
-            RequestCount = 0
-            Error = $_.Exception.Message
+            DurationMs      = 0
+            SpeedBps        = 0
+            SpeedMbps       = 0
+            RequestCount    = 0
+            Error           = $_.Exception.Message
         }
     }
 }
 
-function New-HTMLReport {
+function Open-ReportInBrowser {
     <#
     .SYNOPSIS
-        Generates an HTML report of the M365 connection test results
+        Opens a file with the default application on Windows, macOS or Linux.
     #>
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path
+    )
+
+    try {
+        $onWindows = $true
+        if ($PSVersionTable.PSVersion.Major -ge 6) {
+            $onWindows = [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::Windows)
+        }
+        if ($onWindows) {
+            Start-Process -FilePath $Path -ErrorAction Stop
+        }
+        elseif ([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::OSX)) {
+            Start-Process -FilePath 'open' -ArgumentList @($Path) -ErrorAction Stop
+        }
+        else {
+            $opener = Get-Command -Name 'xdg-open' -ErrorAction SilentlyContinue
+            if (-not $opener) {
+                Write-Host "HTML report saved. You can open it manually: $Path" -ForegroundColor Yellow
+                return $false
+            }
+            Start-Process -FilePath $opener.Source -ArgumentList @($Path) -ErrorAction Stop
+        }
+        Write-Host 'Opening HTML report in your default browser...' -ForegroundColor Green
+        return $true
+    }
+    catch {
+        Write-Host "HTML report saved. You can open it manually: $Path" -ForegroundColor Yellow
+        return $false
+    }
+}
+
+#endregion
+
+#region Upload functions
+
+function Send-AzureBlobFile {
+    [OutputType([hashtable])]
+    <#
+    .SYNOPSIS
+        Uploads a file to Azure Blob Storage using a container SAS URL.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$FilePath,
+
+        [Parameter(Mandatory)]
+        [string]$SasUrl
+    )
+
+    $requestStream = $null
+    $response = $null
+    try {
+        if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
+            return @{
+                Success = $false
+                Error   = "File not found: $FilePath"
+            }
+        }
+
+        Write-Host 'Uploading test results to CIAOPS Azure Storage...' -ForegroundColor Yellow
+
+        $timestamp = Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'
+        $randomId = [Guid]::NewGuid().ToString().Substring(0, 8)
+        $fileName = [System.IO.Path]::GetFileNameWithoutExtension($FilePath)
+        $extension = [System.IO.Path]::GetExtension($FilePath)
+        $uniqueBlobName = "$fileName-$timestamp-$randomId$extension"
+
+        $parts = $SasUrl.Split('?')
+        $containerUrl = $parts[0].TrimEnd('/')
+        $sasParams = $(if ($parts.Count -gt 1) { $parts[1] } else { '' })
+        $uploadUrl = "$containerUrl/$([System.Uri]::EscapeDataString($uniqueBlobName))?$sasParams"
+
+        $contentType = switch ($extension.ToLowerInvariant()) {
+            '.html' { 'text/html; charset=utf-8' }
+            '.htm'  { 'text/html; charset=utf-8' }
+            '.csv'  { 'text/csv; charset=utf-8' }
+            '.json' { 'application/json; charset=utf-8' }
+            default { 'application/octet-stream' }
+        }
+
+        # Read raw bytes so the uploaded file is identical to the local file
+        $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $FilePath).ProviderPath)
+        $fileSize = $bytes.Length
+
+        $webRequest = [System.Net.WebRequest]::Create($uploadUrl)
+        $webRequest.Method = 'PUT'
+        $webRequest.ContentType = $contentType
+        $webRequest.ContentLength = $fileSize
+        $webRequest.Headers.Add('x-ms-blob-type', 'BlockBlob')
+        $webRequest.Headers.Add('x-ms-meta-uploaded', (Get-Date).ToString('o'))
+        $webRequest.Headers.Add('x-ms-meta-source', 'm365-connection-test')
+        $webRequest.Timeout = 60000
+        if ($webRequest -is [System.Net.HttpWebRequest]) {
+            $webRequest.ReadWriteTimeout = 300000
+        }
+
+        $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+        $requestStream = $webRequest.GetRequestStream()
+        $requestStream.Write($bytes, 0, $bytes.Length)
+        $requestStream.Close()
+        $requestStream = $null
+
+        $response = $webRequest.GetResponse()
+        $statusCode = [int]$response.StatusCode
+        $stopwatch.Stop()
+
+        if ($statusCode -eq 201) {
+            Write-Host 'Upload successful!' -ForegroundColor Green
+            Write-Host "Upload Time: $($stopwatch.ElapsedMilliseconds)ms" -ForegroundColor Gray
+            Write-Host "File Size: $([math]::Round($fileSize / 1KB, 2)) KB" -ForegroundColor Gray
+
+            return @{
+                Success    = $true
+                BlobName   = $uniqueBlobName
+                UploadTime = $stopwatch.ElapsedMilliseconds
+                FileSize   = $fileSize
+                HttpStatus = $statusCode
+            }
+        }
+        return @{
+            Success    = $false
+            Error      = "HTTP Status: $statusCode"
+            HttpStatus = $statusCode
+        }
+    }
+    catch [System.Net.WebException] {
+        $statusCode = 'Unknown'
+        if ($_.Exception.Response) {
+            try { $statusCode = [int]$_.Exception.Response.StatusCode } catch { $statusCode = 'Unknown' }
+            $_.Exception.Response.Close()
+        }
+        return @{
+            Success    = $false
+            Error      = "HTTP Error ${statusCode}: $($_.Exception.Message)"
+            HttpStatus = $statusCode
+        }
+    }
+    catch {
+        return @{
+            Success    = $false
+            Error      = $_.Exception.Message
+            HttpStatus = $null
+        }
+    }
+    finally {
+        if ($requestStream) { $requestStream.Dispose() }
+        if ($response) { $response.Close() }
+    }
+}
+
+#endregion
+
+#region HTML report
+
+function Export-M365HtmlReport {
+    <#
+    .SYNOPSIS
+        Generates an HTML report of the M365 connection test results.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
     param(
         [array]$TestResults,
         [array]$BandwidthResults,
@@ -714,38 +877,23 @@ function New-HTMLReport {
         [bool]$IncludeBandwidthTest,
         [bool]$IncludeAuthentication
     )
-    
-    # Calculate connection quality
-    $connectionQuality = "N/A"
-    $qualityColor = "gray"
-    $qualityDescription = ""
-    
-    if ($Summary.SuccessfulConnections -gt 0) {
-        $connectionQuality = switch ($Summary.AverageLatency) {
-            { $_ -lt 100 } { "Excellent"; break }
-            { $_ -lt 200 } { "Good"; break }
-            { $_ -lt 300 } { "Fair"; break }
-            { $_ -lt 500 } { "Poor"; break }
-            default { "Very Poor" }
-        }
-        
-        $qualityColor = switch ($connectionQuality) {
-            "Excellent" { "#28a745"; break }
-            "Good" { "#28a745"; break }
-            "Fair" { "#ffc107"; break }
-            "Poor" { "#dc3545"; break }
-            default { "#dc3545" }
-        }
-        
-        $qualityDescription = switch ($connectionQuality) {
-            "Excellent" { "Outstanding performance with minimal delays. Ideal for real-time collaboration and video conferencing." }
-            "Good" { "Very responsive with slight delays. Suitable for most M365 activities including Teams calls." }
-            "Fair" { "Noticeable delays but still functional. May experience minor delays in real-time applications." }
-            "Poor" { "Significant delays affecting user experience. Video calls may be choppy, file uploads/downloads slower." }
-            "Very Poor" { "Severe delays impacting productivity. Consider network optimization or contact IT support." }
-        }
+
+    if (-not $PSCmdlet.ShouldProcess($OutputPath, 'Write HTML report')) {
+        return
     }
-    
+
+    $TestResults = @($TestResults | Where-Object { $null -ne $_ })
+    $BandwidthResults = @($BandwidthResults | Where-Object { $null -ne $_ })
+
+    $quality = Get-ConnectionQuality -AverageLatency ([double]$Summary.AverageLatency) -SuccessfulConnections ([int]$Summary.SuccessfulConnections)
+    $qualityColor = $quality.HtmlColor
+    $connectionQuality = ConvertTo-HtmlSafeText $quality.Rating
+
+    $testStartText = ConvertTo-HtmlSafeText (Format-LocalDateTime -DateTime $Summary.TestStart)
+    $durationText = if ($Summary.TestEnd) { [math]::Round((New-TimeSpan -Start $Summary.TestStart -End $Summary.TestEnd).TotalSeconds, 1) } else { 0 }
+    $publicIpText = ConvertTo-HtmlSafeText $Summary.WorkstationPublicIP
+    $generatedText = ConvertTo-HtmlSafeText (Format-LocalDateTime -DateTime (Get-Date))
+
     # Generate HTML content
     $htmlContent = @"
 <!DOCTYPE html>
@@ -861,42 +1009,42 @@ function New-HTMLReport {
             font-weight: bold;
         }
         /* Latency cell styling with strong background colors and readable text */
-        .latency-excellent { 
-            background-color: #28a745; 
-            color: white; 
-            font-weight: bold; 
+        .latency-excellent {
+            background-color: #28a745;
+            color: white;
+            font-weight: bold;
             text-align: center;
             border-radius: 4px;
             padding: 8px 12px;
         }
-        .latency-good { 
-            background-color: #17a2b8; 
-            color: white; 
-            font-weight: bold; 
+        .latency-good {
+            background-color: #17a2b8;
+            color: white;
+            font-weight: bold;
             text-align: center;
             border-radius: 4px;
             padding: 8px 12px;
         }
-        .latency-fair { 
-            background-color: #ffc107; 
-            color: #212529; 
-            font-weight: bold; 
+        .latency-fair {
+            background-color: #ffc107;
+            color: #212529;
+            font-weight: bold;
             text-align: center;
             border-radius: 4px;
             padding: 8px 12px;
         }
-        .latency-poor { 
-            background-color: #fd7e14; 
-            color: white; 
-            font-weight: bold; 
+        .latency-poor {
+            background-color: #fd7e14;
+            color: white;
+            font-weight: bold;
             text-align: center;
             border-radius: 4px;
             padding: 8px 12px;
         }
-        .latency-very-poor { 
-            background-color: #dc3545; 
-            color: white; 
-            font-weight: bold; 
+        .latency-very-poor {
+            background-color: #dc3545;
+            color: white;
+            font-weight: bold;
             text-align: center;
             border-radius: 4px;
             padding: 8px 12px;
@@ -970,42 +1118,43 @@ function New-HTMLReport {
             }
         }
     </style>
+
 </head>
 <body>
     <div class="container">
         <div class="header">
-            <h1>🔗 Microsoft 365 Connection Test Report</h1>
-            <div class="subtitle">Generated on $(Format-LocalDateTime -DateTime $Summary.TestStart)</div>
-            <div class="subtitle">Test Duration: $([math]::Round((New-TimeSpan -Start $Summary.TestStart -End $Summary.TestEnd).TotalSeconds, 1)) seconds</div>
+            <h1>&#128279; Microsoft 365 Connection Test Report</h1>
+            <div class="subtitle">Generated on $testStartText</div>
+            <div class="subtitle">Test Duration: $durationText seconds</div>
         </div>
 
         <div class="summary-grid">
             <div class="summary-card">
-                <h3>📊 Total Endpoints</h3>
+                <h3>Total Endpoints</h3>
                 <div class="value">$($Summary.TotalEndpoints)</div>
             </div>
             <div class="summary-card">
-                <h3>✅ Successful</h3>
+                <h3>Successful</h3>
                 <div class="value">$($Summary.SuccessfulConnections)</div>
             </div>
             <div class="summary-card">
-                <h3>❌ Failed</h3>
+                <h3>Failed</h3>
                 <div class="value">$($Summary.FailedConnections)</div>
             </div>
             <div class="summary-card">
-                <h3>🌐 Workstation IP</h3>
-                <div class="value" style="font-size: 1.2em;">$($Summary.WorkstationPublicIP)</div>
+                <h3>Workstation IP</h3>
+                <div class="value" style="font-size: 1.2em;">$publicIpText</div>
                 <div style="font-size: 0.8em; margin-top: 5px; opacity: 0.9;">Public IP Address</div>
             </div>
             <div class="summary-card quality-card">
-                <h3>🎯 Connection Quality</h3>
+                <h3>Connection Quality</h3>
                 <div class="value">$connectionQuality</div>
                 <div style="font-size: 0.9em; margin-top: 5px;">$($Summary.AverageLatency)ms avg</div>
             </div>
         </div>
 
         <div class="section">
-            <h2>📋 Connection Test Results</h2>
+            <h2>Connection Test Results</h2>
             <div class="table-container">
                 <table>
                     <thead>
@@ -1032,40 +1181,41 @@ function New-HTMLReport {
 "@
 
     foreach ($result in $TestResults) {
-        $statusClass = if ($result.OverallSuccess) { "status-success" } else { "status-error" }
-        $statusIcon = if ($result.OverallSuccess) { "✅" } else { "❌" }
-        $statusText = if ($result.OverallSuccess) { "Success" } else { "Failed" }
-        
-        $latencyClass = switch ($result.TotalLatency) {
-            { $_ -lt 100 } { "latency-excellent"; break }
-            { $_ -lt 200 } { "latency-good"; break }
-            { $_ -lt 300 } { "latency-fair"; break }
-            { $_ -lt 500 } { "latency-poor"; break }
-            default { "latency-very-poor" }
-        }
-        
-        $dnsStatus = if ($result.DNSResolution.Success) { "✅ $($result.DNSResolution.ResolutionTime)ms" } else { "❌ Failed" }
-        $portStatus = if ($result.PortConnectivity.Success) { "✅ $($result.PortConnectivity.ConnectionTime)ms" } else { "❌ Failed" }
-        $httpsStatus = if ($result.HTTPSResponse -and $result.HTTPSResponse.Success) { "✅ $($result.HTTPSResponse.ResponseTime)ms" } else { "❌ Failed" }
-        
+        $statusClass = if ($result.OverallSuccess) { 'status-success' } else { 'status-error' }
+        $statusIcon = if ($result.OverallSuccess) { '&#9989;' } else { '&#10060;' }
+        $statusText = if ($result.OverallSuccess) { 'Success' } else { 'Failed' }
+        $latencyClass = if ($result.OverallSuccess) { Get-LatencyClass -Latency $result.TotalLatency } else { 'latency-very-poor' }
+
+        $dnsStatus = if ($result.DNSResolution -and $result.DNSResolution.Success) { "&#9989; $($result.DNSResolution.ResolutionTime)ms" } else { '&#10060; Failed' }
+        $portStatus = if ($result.PortConnectivity -and $result.PortConnectivity.Success) { "&#9989; $($result.PortConnectivity.ConnectionTime)ms" } else { '&#10060; Failed' }
+        $httpsStatus = if ($result.HTTPSResponse -and $result.HTTPSResponse.Success) { "&#9989; $($result.HTTPSResponse.ResponseTime)ms" } else { '&#10060; Failed' }
+        $latencyText = if ($result.OverallSuccess) { "$($result.TotalLatency)ms" } else { 'N/A' }
+
+        $serviceText = ConvertTo-HtmlSafeText $result.Service
+        $descriptionText = ConvertTo-HtmlSafeText $result.Description
+        $endpointText = ConvertTo-HtmlSafeText $result.Endpoint
+
         $htmlContent += @"
                         <tr>
-                            <td><strong>$($result.Service)</strong><br><small style="color: #666;">$($result.Description)</small></td>
-                            <td><code>$($result.Endpoint)</code></td>
+                            <td><strong>$serviceText</strong><br><small style="color: #666;">$descriptionText</small></td>
+                            <td><code>$endpointText</code></td>
                             <td class="$statusClass">$statusIcon $statusText</td>
-                            <td class="$latencyClass">$($result.TotalLatency)ms</td>
+                            <td class="$latencyClass">$latencyText</td>
                             <td>$dnsStatus</td>
                             <td>$portStatus</td>
                             <td>$httpsStatus</td>
 "@
 
         if ($IncludeAuthentication) {
-            $authStatus = if ($result.AuthenticationTest -and $result.AuthenticationTest.AuthenticationTest) { 
-                "✅ $($result.AuthenticationTest.AuthenticationTime)ms" 
-            } elseif ($result.AuthenticationTest -and $result.AuthenticationTest.AuthenticationError) { 
-                "❌ Error" 
-            } else { 
-                "➖ N/A" 
+            $auth = $result.AuthenticationTest
+            $authStatus = if ($auth -and $auth.AuthenticationTest) {
+                "&#9989; $($auth.AuthenticationTime)ms"
+            }
+            elseif ($auth -and $auth.AuthenticationError) {
+                '&#10060; Error'
+            }
+            else {
+                '&#10134; N/A'
             }
             $htmlContent += @"
                             <td>$authStatus</td>
@@ -1081,7 +1231,7 @@ function New-HTMLReport {
                     </tbody>
                 </table>
             </div>
-            
+
             <!-- Connection Quality Legend -->
             <div style="margin-top: 20px; padding: 15px; background-color: #f8f9fa; border-radius: 8px; border-left: 4px solid #0078d4;">
                 <h4 style="margin: 0 0 15px 0; color: #0078d4;">🎯 Connection Quality Guide</h4>
@@ -1111,7 +1261,7 @@ function New-HTMLReport {
                     💡 Latency values in the table above are color-coded according to these performance ranges
                 </p>
             </div>
-            
+
             <!-- Test Components Explanation -->
             <div style="margin-top: 20px; padding: 15px; background-color: #f8f9fa; border-radius: 8px; border-left: 4px solid #0078d4;">
                 <h4 style="margin: 0 0 15px 0; color: #0078d4;">🔍 Test Components Explained</h4>
@@ -1142,7 +1292,7 @@ function New-HTMLReport {
     if ($IncludeBandwidthTest -and $BandwidthResults.Count -gt 0) {
         $htmlContent += @"
         <div class="section">
-            <h2>🚀 Bandwidth Test Results</h2>
+            <h2>Bandwidth Test Results</h2>
             <div class="table-container">
                 <table>
                     <thead>
@@ -1159,47 +1309,47 @@ function New-HTMLReport {
 "@
 
         foreach ($bandwidth in $BandwidthResults) {
-            $statusClass = if ($bandwidth.Success) { "status-success" } else { "status-error" }
-            $statusIcon = if ($bandwidth.Success) { "✅" } else { "❌" }
-            $statusText = if ($bandwidth.Success) { "Success" } else { "Failed" }
-            $downloadedKB = [math]::Round($bandwidth.DownloadedBytes / 1KB, 2)
-            
-            # Format duration more appropriately
-            $durationSec = $bandwidth.DurationMs / 1000
+            $statusClass = if ($bandwidth.Success) { 'status-success' } else { 'status-error' }
+            $statusIcon = if ($bandwidth.Success) { '&#9989;' } else { '&#10060;' }
+            $statusText = if ($bandwidth.Success) { 'Success' } else { 'Failed' }
+            $downloadedKB = [math]::Round([double]$bandwidth.DownloadedBytes / 1KB, 2)
+
+            $durationSec = [double]$bandwidth.DurationMs / 1000
             $durationDisplay = if ($durationSec -lt 1) {
-                "$([math]::Round($bandwidth.DurationMs, 0))ms"
-            } elseif ($durationSec -lt 10) {
+                "$([math]::Round([double]$bandwidth.DurationMs, 0))ms"
+            }
+            elseif ($durationSec -lt 10) {
                 "$([math]::Round($durationSec, 1))s"
-            } else {
+            }
+            else {
                 "$([math]::Round($durationSec, 0))s"
             }
-            
-            # Calculate speed bar width and color based on speed ranges
-            $speedPercentage = [math]::Min(($bandwidth.SpeedMbps / 20) * 100, 100)
-            
-            # Ensure minimum visible width for very slow speeds (at least 5% to show color)
-            if ($speedPercentage -lt 5 -and $bandwidth.SpeedMbps -gt 0) {
+
+            $speed = [double]$bandwidth.SpeedMbps
+            $speedPercentage = [math]::Round([math]::Min(($speed / 20) * 100, 100), 1)
+            if ($speedPercentage -lt 5 -and $speed -gt 0) {
                 $speedPercentage = 5
             }
-            
-            # Determine color based on speed ranges
-            $speedColor = switch ($bandwidth.SpeedMbps) {
-                { $_ -ge 10 } { "#28a745"; break }  # Green for excellent (10+ Mbps)
-                { $_ -ge 5 } { "#17a2b8"; break }   # Blue for very good (5-10 Mbps)
-                { $_ -ge 2 } { "#ffc107"; break }   # Yellow for good (2-5 Mbps)
-                { $_ -ge 1 } { "#fd7e14"; break }   # Orange for fair (1-2 Mbps)
-                default { "#dc3545" }               # Red for poor (< 1 Mbps)
-            }
-            
+            $speedPercentageText = $speedPercentage.ToString([System.Globalization.CultureInfo]::InvariantCulture)
+
+            $speedColor = if ($speed -ge 10) { '#28a745' }
+            elseif ($speed -ge 5) { '#17a2b8' }
+            elseif ($speed -ge 2) { '#ffc107' }
+            elseif ($speed -ge 1) { '#fd7e14' }
+            else { '#dc3545' }
+
+            $testNameText = ConvertTo-HtmlSafeText $bandwidth.TestName
+            $testUrlText = ConvertTo-HtmlSafeText $bandwidth.TestUrl
+
             $htmlContent += @"
                         <tr>
-                            <td><strong>$($bandwidth.TestName)</strong><br><small style="color: #666;"><code>$($bandwidth.TestUrl)</code></small></td>
+                            <td><strong>$testNameText</strong><br><small style="color: #666;"><code>$testUrlText</code></small></td>
                             <td class="$statusClass">$statusIcon $statusText</td>
                             <td>
                                 <div style="display: flex; align-items: center;">
-                                    <strong style="margin-right: 10px;">$($bandwidth.SpeedMbps) Mbps</strong>
+                                    <strong style="margin-right: 10px;">$speed Mbps</strong>
                                     <div style="width: 100px; height: 20px; background-color: #e9ecef; border-radius: 10px; overflow: hidden;">
-                                        <div style="width: $speedPercentage%; height: 100%; background-color: $speedColor; border-radius: 10px; transition: width 0.3s ease;"></div>
+                                        <div style="width: $speedPercentageText%; height: 100%; background-color: $speedColor; border-radius: 10px; transition: width 0.3s ease;"></div>
                                     </div>
                                 </div>
                             </td>
@@ -1214,45 +1364,42 @@ function New-HTMLReport {
                     </tbody>
                 </table>
             </div>
-            
+
             <!-- Bandwidth Speed Legend -->
             <div style="margin-top: 20px; padding: 15px; background-color: #f8f9fa; border-radius: 8px; border-left: 4px solid #0078d4;">
-                <h4 style="margin: 0 0 15px 0; color: #0078d4;">📊 Bandwidth Speed Legend</h4>
+                <h4 style="margin: 0 0 15px 0; color: #0078d4;">Bandwidth Speed Legend</h4>
                 <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px;">
                     <div style="display: flex; align-items: center;">
                         <div style="width: 20px; height: 12px; background-color: #28a745; border-radius: 6px; margin-right: 8px;"></div>
-                        <span style="font-size: 0.9em;"><strong>Excellent (10+ Mbps):</strong> Outstanding performance</span>
-                    </div>
-                    <div style="display: flex; align-items: center;">
-                        <div style="width: 20px; height: 12px; background-color: #004085; border-radius: 6px; margin-right: 8px;"></div>
-                        <span style="font-size: 0.9em;"><strong>Very Good (5-10 Mbps):</strong> Very responsive</span>
+                        <span style="font-size: 0.9em;"><strong>Excellent (10+ Mbps)</strong></span>
                     </div>
                     <div style="display: flex; align-items: center;">
                         <div style="width: 20px; height: 12px; background-color: #17a2b8; border-radius: 6px; margin-right: 8px;"></div>
-                        <span style="font-size: 0.9em;"><strong>Good (2-5 Mbps):</strong> Very responsive</span>
+                        <span style="font-size: 0.9em;"><strong>Very Good (5-10 Mbps)</strong></span>
                     </div>
                     <div style="display: flex; align-items: center;">
                         <div style="width: 20px; height: 12px; background-color: #ffc107; border-radius: 6px; margin-right: 8px;"></div>
-                        <span style="font-size: 0.9em;"><strong>Fair (1-2 Mbps):</strong> Noticeable delays</span>
+                        <span style="font-size: 0.9em;"><strong>Good (2-5 Mbps)</strong></span>
+                    </div>
+                    <div style="display: flex; align-items: center;">
+                        <div style="width: 20px; height: 12px; background-color: #fd7e14; border-radius: 6px; margin-right: 8px;"></div>
+                        <span style="font-size: 0.9em;"><strong>Fair (1-2 Mbps)</strong></span>
                     </div>
                     <div style="display: flex; align-items: center;">
                         <div style="width: 20px; height: 12px; background-color: #dc3545; border-radius: 6px; margin-right: 8px;"></div>
-                        <span style="font-size: 0.9em;"><strong>Poor (&lt; 1 Mbps):</strong> Significant delays</span>
+                        <span style="font-size: 0.9em;"><strong>Poor (&lt; 1 Mbps)</strong></span>
                     </div>
                 </div>
-                <p style="margin: 10px 0 0 0; font-size: 0.85em; color: #666; font-style: italic;">
-                    💡 Bandwidth indicators show download speed performance for M365 connectivity testing
-                </p>
             </div>
         </div>
 "@
     }
 
     # Add authentication status if available
-    if ($IncludeAuthentication -and $AuthenticationStatus) {
+    if ($IncludeAuthentication -and $AuthenticationStatus -and $AuthenticationStatus.Count -gt 0) {
         $htmlContent += @"
         <div class="section">
-            <h2>🔐 Authentication Status</h2>
+            <h2>Authentication Status</h2>
             <div class="table-container">
                 <table>
                     <thead>
@@ -1264,14 +1411,15 @@ function New-HTMLReport {
                     <tbody>
 "@
 
-        foreach ($auth in $AuthenticationStatus.GetEnumerator()) {
-            $statusClass = if ($auth.Value) { "status-success" } else { "status-warning" }
-            $statusIcon = if ($auth.Value) { "✅" } else { "⚠️" }
-            $statusText = if ($auth.Value) { "Connected" } else { "Not Connected" }
-            
+        foreach ($auth in ($AuthenticationStatus.GetEnumerator() | Sort-Object -Property Key)) {
+            $statusClass = if ($auth.Value) { 'status-success' } else { 'status-warning' }
+            $statusIcon = if ($auth.Value) { '&#9989;' } else { '&#9888;' }
+            $statusText = if ($auth.Value) { 'Connected' } else { 'Not Connected' }
+            $authKeyText = ConvertTo-HtmlSafeText $auth.Key
+
             $htmlContent += @"
                         <tr>
-                            <td>$($auth.Key)</td>
+                            <td>$authKeyText</td>
                             <td class="$statusClass">$statusIcon $statusText</td>
                         </tr>
 "@
@@ -1289,7 +1437,8 @@ function New-HTMLReport {
     $htmlContent += @"
         <div class="section">
             <div class="recommendations">
-                <h3>💡 Recommendations</h3>
+                <h3>Recommendations</h3>
+                <p>$(ConvertTo-HtmlSafeText $quality.Description)</p>
 "@
 
     if ($Summary.FailedConnections -gt 0) {
@@ -1302,7 +1451,7 @@ function New-HTMLReport {
 "@
     }
 
-    if ($Summary.AverageLatency -gt 200) {
+    if ($Summary.SuccessfulConnections -gt 0 -and $Summary.AverageLatency -gt 200) {
         $htmlContent += @"
                 <p><strong>High Latency Detected:</strong></p>
                 <ul>
@@ -1315,8 +1464,8 @@ function New-HTMLReport {
     $htmlContent += @"
                 <p><strong>General Recommendations:</strong></p>
                 <ul>
-                    <li>For detailed M365 network guidance, visit: <a href="https://aka.ms/m365networkconnectivity" target="_blank">Microsoft 365 Network Connectivity</a></li>
-                    <li>Consider using Microsoft 365 connectivity test tool: <a href="https://connectivity.office.com" target="_blank">connectivity.office.com</a></li>
+                    <li>For detailed M365 network guidance, visit: <a href="https://aka.ms/m365networkconnectivity" target="_blank" rel="noopener noreferrer">Microsoft 365 Network Connectivity</a></li>
+                    <li>Consider using Microsoft 365 connectivity test tool: <a href="https://connectivity.office.com" target="_blank" rel="noopener noreferrer">connectivity.office.com</a></li>
 "@
 
     if (-not $IncludeAuthentication) {
@@ -1331,7 +1480,7 @@ function New-HTMLReport {
         </div>
 
         <div class="footer">
-            <p>📊 Generated by CIAOPS M365 Connection Test Tool | $(Format-LocalDateTime -DateTime (Get-Date))</p>
+            <p>Generated by CIAOPS M365 Connection Test Tool v$($script:ScriptVersion) | $generatedText</p>
             <p>This report provides comprehensive network connectivity metrics for Microsoft 365 services.</p>
         </div>
     </div>
@@ -1339,29 +1488,21 @@ function New-HTMLReport {
     <script>
         // Add some interactivity
         document.addEventListener('DOMContentLoaded', function() {
-            // Animate speed bars
-            const speedBars = document.querySelectorAll('.speed-indicator');
-            speedBars.forEach(bar => {
-                const width = bar.style.width;
-                bar.style.width = '0%';
-                setTimeout(() => {
-                    bar.style.width = width;
-                }, 100);
-            });
-            
             // Add click-to-copy functionality for endpoints
             const endpoints = document.querySelectorAll('code');
             endpoints.forEach(code => {
                 code.style.cursor = 'pointer';
                 code.title = 'Click to copy';
                 code.addEventListener('click', function() {
-                    navigator.clipboard.writeText(this.textContent).then(() => {
+                    if (navigator.clipboard) {
                         const originalText = this.textContent;
-                        this.textContent = 'Copied!';
-                        setTimeout(() => {
-                            this.textContent = originalText;
-                        }, 1000);
-                    });
+                        navigator.clipboard.writeText(originalText).then(() => {
+                            this.textContent = 'Copied!';
+                            setTimeout(() => {
+                                this.textContent = originalText;
+                            }, 1000);
+                        }).catch(() => {});
+                    }
                 });
             });
         });
@@ -1370,916 +1511,774 @@ function New-HTMLReport {
 </html>
 "@
 
-    # Write the HTML content to file
-    $htmlContent | Out-File -FilePath $OutputPath -Encoding UTF8
+    # UTF-8 without BOM works in all browsers and on all platforms
+    [System.IO.File]::WriteAllText($OutputPath, $htmlContent, (New-Object System.Text.UTF8Encoding($false)))
 }
 
-# Authentication Functions
+#endregion
+
+#region Authentication functions
+
+function Test-ModuleAvailable {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Name
+    )
+    return [bool](Get-Module -Name $Name -ListAvailable -ErrorAction SilentlyContinue | Select-Object -First 1)
+}
 
 function Test-M365Authentication {
     <#
     .SYNOPSIS
-        Tests authentication status for various M365 services
+        Tests authentication status for various M365 services using already loaded modules.
     #>
     param(
         [switch]$ShowDetails
     )
-    
+
     $authStatus = @{
-        AzureAD = $false
-        ExchangeOnline = $false
-        SharePointOnline = $false
-        MicrosoftGraph = $false
-        Teams = $false
-        SecurityCompliance = $false
+        EntraID             = $false
+        ExchangeOnline      = $false
+        SharePointOnline    = $false
+        MicrosoftGraph      = $false
+        Teams               = $false
+        SecurityCompliance  = $false
     }
-    
+
     try {
-        # Check Azure AD / Microsoft Graph PowerShell
-        if (Get-Module -Name "Microsoft.Graph.Authentication" -ListAvailable -ErrorAction SilentlyContinue) {
+        # Microsoft Graph PowerShell (also indicates Microsoft Entra ID sign-in)
+        if (Get-Command -Name 'Get-MgContext' -ErrorAction SilentlyContinue) {
             try {
                 $context = Get-MgContext -ErrorAction SilentlyContinue
                 if ($context -and $context.Account) {
                     $authStatus.MicrosoftGraph = $true
-                    $authStatus.AzureAD = $true
+                    $authStatus.EntraID = $true
                     if ($ShowDetails) {
-                        Write-Host "  ✓ Microsoft Graph: Connected as $($context.Account)" -ForegroundColor Green
+                        Write-Host "  [OK] Microsoft Graph: Connected as $($context.Account)" -ForegroundColor Green
                     }
+                }
+                elseif ($ShowDetails) {
+                    Write-Host '  [--] Microsoft Graph: Not connected' -ForegroundColor Yellow
                 }
             }
             catch {
                 if ($ShowDetails) {
-                    Write-Host "  ✗ Microsoft Graph: Not connected" -ForegroundColor Yellow
+                    Write-Host '  [--] Microsoft Graph: Not connected' -ForegroundColor Yellow
                 }
             }
         }
-        
-        # Check Exchange Online PowerShell
-        if (Get-Module -Name "ExchangeOnlineManagement" -ListAvailable -ErrorAction SilentlyContinue) {
+        elseif ($ShowDetails -and (Test-ModuleAvailable -Name 'Microsoft.Graph.Authentication')) {
+            Write-Host '  [--] Microsoft Graph: Module installed but not connected in this session' -ForegroundColor Yellow
+        }
+
+        # Exchange Online and Security & Compliance sessions
+        if (Get-Command -Name 'Get-ConnectionInformation' -ErrorAction SilentlyContinue) {
             try {
-                $exoSession = Get-PSSession | Where-Object { $_.ComputerName -like "*outlook.office365.com*" -and $_.State -eq "Opened" }
-                if ($exoSession) {
+                $connections = @(Get-ConnectionInformation -ErrorAction SilentlyContinue)
+                if (@($connections | Where-Object { $_.State -eq 'Connected' -and -not $_.IsEopSession }).Count -gt 0) {
                     $authStatus.ExchangeOnline = $true
-                    if ($ShowDetails) {
-                        Write-Host "  ✓ Exchange Online: Connected" -ForegroundColor Green
-                    }
                 }
-                else {
-                    if ($ShowDetails) {
-                        Write-Host "  ✗ Exchange Online: Not connected" -ForegroundColor Yellow
-                    }
-                }
-            }
-            catch {
-                if ($ShowDetails) {
-                    Write-Host "  ✗ Exchange Online: Not connected" -ForegroundColor Yellow
-                }
-            }
-        }
-        
-        # Check SharePoint Online PowerShell
-        if (Get-Module -Name "Microsoft.Online.SharePoint.PowerShell" -ListAvailable -ErrorAction SilentlyContinue) {
-            try {
-                $spoConnection = Get-SPOSite -Limit 1 -ErrorAction SilentlyContinue
-                if ($spoConnection) {
-                    $authStatus.SharePointOnline = $true
-                    if ($ShowDetails) {
-                        Write-Host "  ✓ SharePoint Online: Connected" -ForegroundColor Green
-                    }
-                }
-            }
-            catch {
-                if ($ShowDetails) {
-                    Write-Host "  ✗ SharePoint Online: Not connected" -ForegroundColor Yellow
-                }
-            }
-        }
-        
-        # Check Teams PowerShell
-        if (Get-Module -Name "MicrosoftTeams" -ListAvailable -ErrorAction SilentlyContinue) {
-            try {
-                $teamsContext = Get-CsOnlineSession -ErrorAction SilentlyContinue
-                if ($teamsContext) {
-                    $authStatus.Teams = $true
-                    if ($ShowDetails) {
-                        Write-Host "  ✓ Microsoft Teams: Connected" -ForegroundColor Green
-                    }
-                }
-            }
-            catch {
-                if ($ShowDetails) {
-                    Write-Host "  ✗ Microsoft Teams: Not connected" -ForegroundColor Yellow
-                }
-            }
-        }
-        
-        # Check Security & Compliance PowerShell
-        if (Get-Module -Name "ExchangeOnlineManagement" -ListAvailable -ErrorAction SilentlyContinue) {
-            try {
-                $sccSession = Get-PSSession | Where-Object { $_.ComputerName -like "*ps.compliance.protection.outlook.com*" -and $_.State -eq "Opened" }
-                if ($sccSession) {
+                if (@($connections | Where-Object { $_.State -eq 'Connected' -and $_.IsEopSession }).Count -gt 0) {
                     $authStatus.SecurityCompliance = $true
-                    if ($ShowDetails) {
-                        Write-Host "  ✓ Security & Compliance: Connected" -ForegroundColor Green
-                    }
                 }
             }
             catch {
-                if ($ShowDetails) {
-                    Write-Host "  ✗ Security & Compliance: Not connected" -ForegroundColor Yellow
-                }
+                Write-Verbose "Unable to query Exchange Online connections: $($_.Exception.Message)"
             }
         }
-        
+
+        $sessions = @(Get-PSSession -ErrorAction SilentlyContinue)
+        if (-not $authStatus.ExchangeOnline -and @($sessions | Where-Object { $_.ComputerName -like '*outlook.office365.com*' -and $_.State -eq 'Opened' }).Count -gt 0) {
+            $authStatus.ExchangeOnline = $true
+        }
+        if (-not $authStatus.SecurityCompliance -and @($sessions | Where-Object { $_.ComputerName -like '*ps.compliance.protection.outlook.com*' -and $_.State -eq 'Opened' }).Count -gt 0) {
+            $authStatus.SecurityCompliance = $true
+        }
+
+        if ($ShowDetails) {
+            if ($authStatus.ExchangeOnline) { Write-Host '  [OK] Exchange Online: Connected' -ForegroundColor Green }
+            else { Write-Host '  [--] Exchange Online: Not connected' -ForegroundColor Yellow }
+            if ($authStatus.SecurityCompliance) { Write-Host '  [OK] Security & Compliance: Connected' -ForegroundColor Green }
+        }
+
+        # SharePoint Online (Microsoft.Online.SharePoint.PowerShell is Windows PowerShell only)
+        if (Get-Command -Name 'Get-SPOTenant' -ErrorAction SilentlyContinue) {
+            try {
+                $spoTenant = Get-SPOTenant -ErrorAction SilentlyContinue
+                if ($spoTenant) {
+                    $authStatus.SharePointOnline = $true
+                }
+            }
+            catch {
+                Write-Verbose "SharePoint Online not connected: $($_.Exception.Message)"
+            }
+        }
+        elseif (Get-Command -Name 'Get-PnPConnection' -ErrorAction SilentlyContinue) {
+            try {
+                $pnpConnection = Get-PnPConnection -ErrorAction SilentlyContinue
+                if ($pnpConnection) {
+                    $authStatus.SharePointOnline = $true
+                }
+            }
+            catch {
+                Write-Verbose "PnP not connected: $($_.Exception.Message)"
+            }
+        }
+        if ($ShowDetails) {
+            if ($authStatus.SharePointOnline) { Write-Host '  [OK] SharePoint Online: Connected' -ForegroundColor Green }
+            else { Write-Host '  [--] SharePoint Online: Not connected' -ForegroundColor Yellow }
+        }
+
+        # Microsoft Teams
+        if (Get-Command -Name 'Get-CsTenant' -ErrorAction SilentlyContinue) {
+            try {
+                $teamsTenant = Get-CsTenant -ErrorAction Stop
+                if ($teamsTenant) {
+                    $authStatus.Teams = $true
+                }
+            }
+            catch {
+                Write-Verbose "Microsoft Teams not connected: $($_.Exception.Message)"
+            }
+        }
+        if ($ShowDetails) {
+            if ($authStatus.Teams) { Write-Host '  [OK] Microsoft Teams: Connected' -ForegroundColor Green }
+            else { Write-Host '  [--] Microsoft Teams: Not connected' -ForegroundColor Yellow }
+        }
     }
     catch {
         Write-Warning "Error checking authentication status: $($_.Exception.Message)"
     }
-    
+
     return $authStatus
 }
 
-function Connect-M365Services {
+function Connect-M365Service {
+    [OutputType([hashtable])]
     <#
     .SYNOPSIS
-        Connects to Microsoft 365 services interactively
+        Connects to Microsoft 365 services interactively.
     #>
+    [CmdletBinding()]
     param(
-        [string[]]$Services = @("MicrosoftGraph", "ExchangeOnline", "SharePointOnline", "Teams"),
-        [switch]$Force
+        [string[]]$Services = @('MicrosoftGraph', 'ExchangeOnline', 'SharePointOnline', 'Teams')
     )
-    
+
     Write-Host "`n=== Microsoft 365 Authentication ===" -ForegroundColor Cyan
-    Write-Host "Connecting to M365 services for enhanced testing..." -ForegroundColor Yellow
-    
+    Write-Host 'Connecting to M365 services for enhanced testing...' -ForegroundColor Yellow
+
     $connectionResults = @{}
-    
+
     foreach ($service in $Services) {
         Write-Host "`nConnecting to $service..." -ForegroundColor White
-        
+
         try {
             switch ($service) {
-                "MicrosoftGraph" {
-                    # Check if Microsoft Graph module is available
-                    if (-not (Get-Module -Name "Microsoft.Graph.Authentication" -ListAvailable)) {
-                        Write-Host "  ⚠ Microsoft Graph PowerShell module not found" -ForegroundColor Yellow
-                        Write-Host "  Install with: Install-Module Microsoft.Graph -Scope CurrentUser" -ForegroundColor Gray
+                'MicrosoftGraph' {
+                    if (-not (Test-ModuleAvailable -Name 'Microsoft.Graph.Authentication')) {
+                        Write-Host '  [!] Microsoft Graph PowerShell module not found' -ForegroundColor Yellow
+                        Write-Host '  Install with: Install-Module Microsoft.Graph.Authentication -Scope CurrentUser' -ForegroundColor Gray
                         $connectionResults[$service] = $false
                         continue
                     }
-                    
-                    # Connect to Microsoft Graph
-                    Connect-MgGraph -Scopes "User.Read", "Directory.Read.All", "Reports.Read.All" -NoWelcome -ErrorAction Stop
+
+                    Import-Module Microsoft.Graph.Authentication -ErrorAction Stop
+                    Connect-MgGraph -Scopes 'User.Read' -NoWelcome -ErrorAction Stop | Out-Null
                     $context = Get-MgContext
-                    Write-Host "  ✓ Connected to Microsoft Graph as $($context.Account)" -ForegroundColor Green
+                    Write-Host "  [OK] Connected to Microsoft Graph as $($context.Account)" -ForegroundColor Green
                     $connectionResults[$service] = $true
                 }
-                
-                "ExchangeOnline" {
-                    if (-not (Get-Module -Name "ExchangeOnlineManagement" -ListAvailable)) {
-                        Write-Host "  ⚠ Exchange Online PowerShell module not found" -ForegroundColor Yellow
-                        Write-Host "  Install with: Install-Module ExchangeOnlineManagement -Scope CurrentUser" -ForegroundColor Gray
+
+                'ExchangeOnline' {
+                    if (-not (Test-ModuleAvailable -Name 'ExchangeOnlineManagement')) {
+                        Write-Host '  [!] Exchange Online PowerShell module not found' -ForegroundColor Yellow
+                        Write-Host '  Install with: Install-Module ExchangeOnlineManagement -Scope CurrentUser' -ForegroundColor Gray
                         $connectionResults[$service] = $false
                         continue
                     }
-                    
-                    Connect-ExchangeOnline -ShowProgress $false -ErrorAction Stop
-                    Write-Host "  ✓ Connected to Exchange Online" -ForegroundColor Green
+
+                    Import-Module ExchangeOnlineManagement -ErrorAction Stop
+                    Connect-ExchangeOnline -ShowBanner:$false -ErrorAction Stop
+                    Write-Host '  [OK] Connected to Exchange Online' -ForegroundColor Green
                     $connectionResults[$service] = $true
                 }
-                
-                "SharePointOnline" {
-                    if (-not (Get-Module -Name "Microsoft.Online.SharePoint.PowerShell" -ListAvailable)) {
-                        Write-Host "  ⚠ SharePoint Online PowerShell module not found" -ForegroundColor Yellow
-                        Write-Host "  Install with: Install-Module Microsoft.Online.SharePoint.PowerShell -Scope CurrentUser" -ForegroundColor Gray
-                        $connectionResults[$service] = $false
-                        continue
+
+                'SharePointOnline' {
+                    if (Test-ModuleAvailable -Name 'Microsoft.Online.SharePoint.PowerShell') {
+                        Import-Module Microsoft.Online.SharePoint.PowerShell -ErrorAction Stop
+                        $tenantName = Read-Host 'Enter your SharePoint tenant name (e.g., contoso for contoso.sharepoint.com)'
+                        if ($tenantName) {
+                            Connect-SPOService -Url "https://$tenantName-admin.sharepoint.com" -ErrorAction Stop
+                            Write-Host '  [OK] Connected to SharePoint Online' -ForegroundColor Green
+                            $connectionResults[$service] = $true
+                        }
+                        else {
+                            Write-Host '  [X] Tenant name required for SharePoint Online' -ForegroundColor Red
+                            $connectionResults[$service] = $false
+                        }
                     }
-                    
-                    # Prompt for tenant name
-                    $tenantName = Read-Host "Enter your SharePoint tenant name (e.g., contoso for contoso.sharepoint.com)"
-                    if ($tenantName) {
-                        Connect-SPOService -Url "https://$tenantName-admin.sharepoint.com" -ErrorAction Stop
-                        Write-Host "  ✓ Connected to SharePoint Online" -ForegroundColor Green
-                        $connectionResults[$service] = $true
+                    elseif (Test-ModuleAvailable -Name 'PnP.PowerShell') {
+                        Write-Host '  [!] PnP.PowerShell is installed. Connect first (for example Connect-PnPOnline -Interactive) and re-run.' -ForegroundColor Yellow
+                        $connectionResults[$service] = $false
                     }
                     else {
-                        Write-Host "  ✗ Tenant name required for SharePoint Online" -ForegroundColor Red
+                        Write-Host '  [!] SharePoint Online PowerShell module not found' -ForegroundColor Yellow
+                        Write-Host '  Install with: Install-Module Microsoft.Online.SharePoint.PowerShell -Scope CurrentUser (Windows PowerShell) or Install-Module PnP.PowerShell -Scope CurrentUser' -ForegroundColor Gray
                         $connectionResults[$service] = $false
                     }
                 }
-                
-                "Teams" {
-                    if (-not (Get-Module -Name "MicrosoftTeams" -ListAvailable)) {
-                        Write-Host "  ⚠ Microsoft Teams PowerShell module not found" -ForegroundColor Yellow
-                        Write-Host "  Install with: Install-Module MicrosoftTeams -Scope CurrentUser" -ForegroundColor Gray
+
+                'Teams' {
+                    if (-not (Test-ModuleAvailable -Name 'MicrosoftTeams')) {
+                        Write-Host '  [!] Microsoft Teams PowerShell module not found' -ForegroundColor Yellow
+                        Write-Host '  Install with: Install-Module MicrosoftTeams -Scope CurrentUser' -ForegroundColor Gray
                         $connectionResults[$service] = $false
                         continue
                     }
-                    
-                    Connect-MicrosoftTeams -ErrorAction Stop
-                    Write-Host "  ✓ Connected to Microsoft Teams" -ForegroundColor Green
+
+                    Import-Module MicrosoftTeams -ErrorAction Stop
+                    Connect-MicrosoftTeams -ErrorAction Stop | Out-Null
+                    Write-Host '  [OK] Connected to Microsoft Teams' -ForegroundColor Green
                     $connectionResults[$service] = $true
                 }
-                
+
                 default {
-                    Write-Host "  ✗ Unknown service: $service" -ForegroundColor Red
+                    Write-Host "  [X] Unknown service: $service" -ForegroundColor Red
                     $connectionResults[$service] = $false
                 }
             }
         }
         catch {
-            Write-Host "  ✗ Failed to connect to $service`: $($_.Exception.Message)" -ForegroundColor Red
+            Write-Host "  [X] Failed to connect to ${service}: $($_.Exception.Message)" -ForegroundColor Red
             $connectionResults[$service] = $false
         }
-        
-        Start-Sleep -Milliseconds 500
     }
-    
-    # Summary
-    $successfulConnections = ($connectionResults.Values | Where-Object { $_ -eq $true }).Count
+
+    $successfulConnections = @($connectionResults.Values | Where-Object { $_ -eq $true }).Count
     $totalAttempted = $connectionResults.Count
-    
+
     Write-Host "`nAuthentication Summary:" -ForegroundColor Cyan
     Write-Host "Successfully connected to $successfulConnections of $totalAttempted services" -ForegroundColor White
-    
+
     return $connectionResults
 }
 
 function Test-AuthenticatedEndpoint {
     <#
     .SYNOPSIS
-        Tests authenticated endpoints using existing sessions
+        Tests authenticated endpoints using existing sessions.
     #>
     param(
         [string]$Service,
         [hashtable]$AuthStatus
     )
-    
+
     $result = @{
-        Service = $Service
-        AuthenticationTest = $false
-        AuthenticationTime = 0
+        Service             = $Service
+        AuthenticationTest  = $false
+        AuthenticationTime  = 0
         AuthenticationError = $null
-        UserInfo = $null
+        UserInfo            = $null
     }
-    
+
+    $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
     try {
-        $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
-        
         switch ($Service) {
-            "Microsoft Graph" {
-                if ($AuthStatus.MicrosoftGraph) {
-                    $user = Get-MgUser -Top 1 -ErrorAction Stop
+            'Microsoft Graph' {
+                if ($AuthStatus.MicrosoftGraph -and (Get-Command -Name 'Get-MgUser' -ErrorAction SilentlyContinue)) {
+                    $null = Get-MgUser -Top 1 -ErrorAction Stop
                     $result.AuthenticationTest = $true
-                    $result.UserInfo = "Graph API accessible"
+                    $result.UserInfo = 'Graph API accessible'
                 }
             }
-            
-            "Exchange Online" {
-                if ($AuthStatus.ExchangeOnline) {
-                    $mailbox = Get-Mailbox -ResultSize 1 -ErrorAction Stop
+
+            'Exchange Online' {
+                if ($AuthStatus.ExchangeOnline -and (Get-Command -Name 'Get-EXOMailbox' -ErrorAction SilentlyContinue)) {
+                    $null = Get-EXOMailbox -ResultSize 1 -ErrorAction Stop
                     $result.AuthenticationTest = $true
-                    $result.UserInfo = "Exchange Online accessible"
+                    $result.UserInfo = 'Exchange Online accessible'
+                }
+                elseif ($AuthStatus.ExchangeOnline -and (Get-Command -Name 'Get-Mailbox' -ErrorAction SilentlyContinue)) {
+                    $null = Get-Mailbox -ResultSize 1 -ErrorAction Stop
+                    $result.AuthenticationTest = $true
+                    $result.UserInfo = 'Exchange Online accessible'
                 }
             }
-            
-            "SharePoint Online" {
-                if ($AuthStatus.SharePointOnline) {
-                    $site = Get-SPOSite -Limit 1 -ErrorAction Stop
+
+            'SharePoint Online' {
+                if ($AuthStatus.SharePointOnline -and (Get-Command -Name 'Get-SPOSite' -ErrorAction SilentlyContinue)) {
+                    $null = Get-SPOSite -Limit 1 -ErrorAction Stop
                     $result.AuthenticationTest = $true
-                    $result.UserInfo = "SharePoint Online accessible"
+                    $result.UserInfo = 'SharePoint Online accessible'
+                }
+                elseif ($AuthStatus.SharePointOnline -and (Get-Command -Name 'Get-PnPTenantSite' -ErrorAction SilentlyContinue)) {
+                    $null = Get-PnPTenantSite -ErrorAction Stop | Select-Object -First 1
+                    $result.AuthenticationTest = $true
+                    $result.UserInfo = 'SharePoint Online accessible'
                 }
             }
-            
-            "Microsoft Teams" {
-                if ($AuthStatus.Teams) {
-                    $tenant = Get-CsTenant -ErrorAction Stop
+
+            'Microsoft Teams' {
+                if ($AuthStatus.Teams -and (Get-Command -Name 'Get-CsTenant' -ErrorAction SilentlyContinue)) {
+                    $null = Get-CsTenant -ErrorAction Stop
                     $result.AuthenticationTest = $true
-                    $result.UserInfo = "Teams accessible"
+                    $result.UserInfo = 'Teams accessible'
                 }
             }
         }
-        
-        $stopwatch.Stop()
-        $result.AuthenticationTime = $stopwatch.ElapsedMilliseconds
     }
     catch {
-        $stopwatch.Stop()
-        $result.AuthenticationTime = $stopwatch.ElapsedMilliseconds
         $result.AuthenticationError = $_.Exception.Message
     }
-    
+    finally {
+        $stopwatch.Stop()
+        $result.AuthenticationTime = $stopwatch.ElapsedMilliseconds
+    }
+
     return $result
 }
 
-# Main Testing Logic
+#endregion
 
-# Handle ShowUploadStats parameter independently
-if ($ShowUploadStats -and -not $UploadResults) {
-    Write-Host "`n=== Upload Statistics ===" -ForegroundColor Cyan
-    Write-Host "✅ Unlimited uploads enabled - no restrictions!" -ForegroundColor Green
-    
-    Write-Host "`nTo upload results, use: .\test-m365-connection-speed.ps1 -UploadResults" -ForegroundColor Cyan
-    Write-Host "Next run command: .\test-m365-connection-speed.ps1 -UploadResults" -ForegroundColor Gray
-    return
-}
+#region Main testing logic
 
-Write-Host "`n=== Microsoft 365 Connection Speed Test ===" -ForegroundColor Cyan
-Write-Host "Test started: $(Format-LocalDateTime -DateTime $Summary.TestStart)" -ForegroundColor Green
+# Dot-source guard: allows the functions to be loaded for testing without running the tests
+if ($MyInvocation.InvocationName -ne '.') {
+    Enable-ModernTlsProtocol
 
-# Display upload option information
-if ($UploadResults) {
-    Write-Host "`n🔒 SECURE UPLOAD ENABLED" -ForegroundColor Green
-    Write-Host "Your test results will be securely uploaded to CIAOPS Azure Blob Storage" -ForegroundColor White
-    Write-Host "for analysis and to help improve M365 connectivity recommendations." -ForegroundColor White
-    Write-Host "✅ Unlimited uploads enabled" -ForegroundColor Yellow
-} elseif (-not $ShowUploadStats) {
-    Write-Host "`n💡 TIP: Use -UploadResults to securely share your results with CIAOPS" -ForegroundColor Cyan
-    Write-Host "   This helps improve M365 connectivity guidance and provides you with enhanced support." -ForegroundColor Gray
-    Write-Host "   Your data is anonymized and stored securely. Unlimited uploads available." -ForegroundColor Gray
-}
+    $Summary = @{
+        ScriptVersion        = $script:ScriptVersion
+        TestStart            = Get-Date
+        TestEnd              = $null
+        TotalEndpoints       = 0
+        SuccessfulConnections = 0
+        FailedConnections    = 0
+        AverageLatency       = 0
+        MaxLatency           = 0
+        MinLatency           = 0
+        WorkstationPublicIP  = 'Unknown'
+        WorkstationIPSource  = 'N/A'
+        ConnectionQuality    = 'N/A'
+    }
+    $TestResults = [System.Collections.Generic.List[object]]::new()
+    $BandwidthResults = [System.Collections.Generic.List[object]]::new()
+    $OutputFiles = [System.Collections.Generic.List[string]]::new()
+    $AuthenticationStatus = @{}
 
-# Get workstation public IP address
-Write-Host "`n=== Workstation Information ===" -ForegroundColor Cyan
-Write-Host "Detecting public IP address..." -ForegroundColor Yellow
-
-$PublicIPResult = Get-PublicIPAddress -TimeoutSeconds 10
-if ($PublicIPResult.Success) {
-    Write-Host "✅ Public IP Address: $($PublicIPResult.IPAddress) (Source: $($PublicIPResult.Source))" -ForegroundColor Green
-    $Summary.Add("WorkstationPublicIP", $PublicIPResult.IPAddress)
-    $Summary.Add("WorkstationIPSource", $PublicIPResult.Source)
-} else {
-    Write-Host "⚠️  Unable to determine public IP: $($PublicIPResult.Error)" -ForegroundColor Yellow
-    $Summary.Add("WorkstationPublicIP", "Unknown")
-    $Summary.Add("WorkstationIPSource", "N/A")
-}
-
-# Authentication section
-$AuthenticationStatus = @{}
-$AuthenticationResults = @{}
-
-if ($IncludeAuthentication -and -not $SkipAuthenticationCheck) {
-    Write-Host "`n=== Authentication Check ===" -ForegroundColor Cyan
-    Write-Host "Checking existing authentication status..." -ForegroundColor Yellow
-    
-    $AuthenticationStatus = Test-M365Authentication -ShowDetails
-    
-    # Check if any services are not authenticated
-    $unauthenticatedServices = @()
-    if (-not $AuthenticationStatus.MicrosoftGraph) { $unauthenticatedServices += "MicrosoftGraph" }
-    if (-not $AuthenticationStatus.ExchangeOnline) { $unauthenticatedServices += "ExchangeOnline" }
-    if (-not $AuthenticationStatus.SharePointOnline) { $unauthenticatedServices += "SharePointOnline" }
-    if (-not $AuthenticationStatus.Teams) { $unauthenticatedServices += "Teams" }
-    
-    if ($unauthenticatedServices.Count -gt 0) {
-        Write-Host "`nSome services require authentication for enhanced testing." -ForegroundColor Yellow
-        $response = Read-Host "Would you like to authenticate to M365 services? (Y/N)"
-        
-        if ($response -match "^[Yy]") {
-            $connectionResults = Connect-M365Services -Services $unauthenticatedServices
-            
-            # Update authentication status
-            foreach ($service in $connectionResults.Keys) {
-                switch ($service) {
-                    "MicrosoftGraph" { 
-                        $AuthenticationStatus.MicrosoftGraph = $connectionResults[$service]
-                        $AuthenticationStatus.AzureAD = $connectionResults[$service]
-                    }
-                    "ExchangeOnline" { $AuthenticationStatus.ExchangeOnline = $connectionResults[$service] }
-                    "SharePointOnline" { $AuthenticationStatus.SharePointOnline = $connectionResults[$service] }
-                    "Teams" { $AuthenticationStatus.Teams = $connectionResults[$service] }
-                }
-            }
-        }
-        else {
-            Write-Host "Proceeding with network connectivity tests only..." -ForegroundColor Gray
-        }
-    }
-    else {
-        Write-Host "All available services are already authenticated!" -ForegroundColor Green
-    }
-}
-
-Write-Host "`n=== Network Connectivity Testing ===" -ForegroundColor Cyan
-Write-Host "Testing $($M365Endpoints.Count) M365 service endpoints..." -ForegroundColor Yellow
-
-$currentEndpoint = 0
-$Summary.TotalEndpoints = $M365Endpoints.Count
-
-foreach ($service in $M365Endpoints.Keys) {
-    $currentEndpoint++
-    $endpoint = $M365Endpoints[$service]
-    $percentComplete = [math]::Round(($currentEndpoint / $Summary.TotalEndpoints) * 100, 0)
-    
-    Write-TestProgress -Activity "Testing M365 Services" -Status "Testing $service ($currentEndpoint of $($Summary.TotalEndpoints))" -PercentComplete $percentComplete
-    
-    Write-Host "`nTesting: $service" -ForegroundColor White
-    Write-Host "Endpoint: $($endpoint.Primary)" -ForegroundColor Gray
-    
-    # Initialize result object
-    $result = @{
-        Service = $service
-        Endpoint = $endpoint.Primary
-        Description = $endpoint.Description
-        Timestamp = Get-Date
-        DNSResolution = $null
-        PortConnectivity = $null
-        HTTPSResponse = $null
-        AuthenticationTest = $null
-        OverallSuccess = $false
-        TotalLatency = 0
-    }
-    
-    # Test DNS Resolution
-    Write-Host "  → DNS Resolution..." -NoNewline
-    $dnsTest = Test-DNSResolution -Hostname $endpoint.Primary
-    $result.DNSResolution = $dnsTest
-    
-    if ($dnsTest.Success) {
-        Write-Host " ✓ $($dnsTest.ResolutionTime)ms" -ForegroundColor Green
-        $result.TotalLatency += $dnsTest.ResolutionTime
-    }
-    else {
-        Write-Host " ✗ Failed: $($dnsTest.Error)" -ForegroundColor Red
-    }
-    
-    # Test Port Connectivity
-    Write-Host "  → Port $($endpoint.Port) connectivity..." -NoNewline
-    $portTest = Test-PortConnectivity -Hostname $endpoint.Primary -Port $endpoint.Port
-    $result.PortConnectivity = $portTest
-    
-    if ($portTest.Success) {
-        Write-Host " ✓ $($portTest.ConnectionTime)ms" -ForegroundColor Green
-        $result.TotalLatency += $portTest.ConnectionTime
-    }
-    else {
-        Write-Host " ✗ Failed: $($portTest.Error)" -ForegroundColor Red
-    }
-    
-    # Test HTTPS Response
-    if ($endpoint.Protocol -eq "HTTPS" -and $dnsTest.Success -and $portTest.Success) {
-        Write-Host "  → HTTPS response..." -NoNewline
-        $httpsTest = Test-HTTPSConnection -Url "https://$($endpoint.Primary)"
-        $result.HTTPSResponse = $httpsTest
-        
-        if ($httpsTest.Success) {
-            Write-Host " ✓ $($httpsTest.ResponseTime)ms (Status: $($httpsTest.StatusCode))" -ForegroundColor Green
-            $result.TotalLatency += $httpsTest.ResponseTime
-            $result.OverallSuccess = $true
-            $Summary.SuccessfulConnections++
-        }
-        else {
-            Write-Host " ✗ Failed: $($httpsTest.Error)" -ForegroundColor Red
-            $Summary.FailedConnections++
-        }
-    }
-    else {
-        $Summary.FailedConnections++
-    }
-    
-    # Test Authentication (if enabled and authenticated)
-    if ($IncludeAuthentication -and $result.OverallSuccess) {
-        Write-Host "  → Authentication test..." -NoNewline
-        $authTest = Test-AuthenticatedEndpoint -Service $service -AuthStatus $AuthenticationStatus
-        $result.AuthenticationTest = $authTest
-        
-        if ($authTest.AuthenticationTest) {
-            Write-Host " ✓ $($authTest.AuthenticationTime)ms ($($authTest.UserInfo))" -ForegroundColor Green
-        }
-        else {
-            if ($authTest.AuthenticationError) {
-                Write-Host " ✗ Auth failed: $($authTest.AuthenticationError)" -ForegroundColor Yellow
-            }
-            else {
-                Write-Host " - Not authenticated" -ForegroundColor Gray
-            }
-        }
-    }
-    
-    # Update latency statistics
-    if ($result.OverallSuccess) {
-        if ($result.TotalLatency -gt $Summary.MaxLatency) {
-            $Summary.MaxLatency = $result.TotalLatency
-        }
-        if ($result.TotalLatency -lt $Summary.MinLatency) {
-            $Summary.MinLatency = $result.TotalLatency
-        }
-    }
-    
-    $TestResults += $result
-    
-    # Brief pause between tests to avoid overwhelming endpoints
-    Start-Sleep -Milliseconds 500
-}
-
-# Bandwidth Testing (if enabled)
-if ($IncludeBandwidthTest) {
-    Write-Host "`n=== Bandwidth Testing ===" -ForegroundColor Cyan
-    
-    foreach ($testName in $BandwidthTestEndpoints.Keys) {
-        $testUrl = $BandwidthTestEndpoints[$testName]
-        Write-Host "`nTesting bandwidth via: $testName" -ForegroundColor White
-        
-        $bandwidthResult = Test-BandwidthSpeed -TestUrl $testUrl -DurationSeconds $TestDuration
-        
-        # Store bandwidth result for output files
-        $bandwidthTestResult = @{
-            TestName = $testName
-            TestUrl = $testUrl
-            Success = $bandwidthResult.Success
-            SpeedMbps = $bandwidthResult.SpeedMbps
-            DownloadedBytes = $bandwidthResult.DownloadedBytes
-            DurationMs = $bandwidthResult.DurationMs
-            RequestCount = $bandwidthResult.RequestCount
-            Error = $bandwidthResult.Error
-            Timestamp = Get-Date
-        }
-        $BandwidthResults += $bandwidthTestResult
-        
-        if ($bandwidthResult.Success) {
-            Write-Host "  → Download Speed: $($bandwidthResult.SpeedMbps) Mbps" -ForegroundColor Green
-            Write-Host "  → Downloaded: $([math]::Round($bandwidthResult.DownloadedBytes / 1KB, 2)) KB in $([math]::Round($bandwidthResult.DurationMs / 1000, 1)) seconds ($($bandwidthResult.RequestCount) requests)" -ForegroundColor Green
-        }
-        else {
-            Write-Host "  → Bandwidth test failed: $($bandwidthResult.Error)" -ForegroundColor Red
-        }
-    }
-}
-
-# Calculate summary statistics
-$Summary.TestEnd = Get-Date
-if ($Summary.SuccessfulConnections -gt 0) {
-    $successfulLatencies = $TestResults | Where-Object { $_.OverallSuccess } | ForEach-Object { $_.TotalLatency }
-    $Summary.AverageLatency = [math]::Round(($successfulLatencies | Measure-Object -Average).Average, 0)
-}
-
-# Display Summary
-Write-Host "`n=== Test Summary ===" -ForegroundColor Cyan
-Write-Host "Test Duration: $([math]::Round((New-TimeSpan -Start $Summary.TestStart -End $Summary.TestEnd).TotalSeconds, 1)) seconds" -ForegroundColor White
-Write-Host "Test completed: $(Format-LocalDateTime -DateTime $Summary.TestEnd)" -ForegroundColor White
-Write-Host "Total Endpoints Tested: $($Summary.TotalEndpoints)" -ForegroundColor White
-Write-Host "Successful Connections: $($Summary.SuccessfulConnections)" -ForegroundColor Green
-Write-Host "Failed Connections: $($Summary.FailedConnections)" -ForegroundColor Red
-
-if ($Summary.SuccessfulConnections -gt 0) {
-    Write-Host "Average Latency: $($Summary.AverageLatency)ms" -ForegroundColor White
-    Write-Host "Min Latency: $($Summary.MinLatency)ms" -ForegroundColor White
-    Write-Host "Max Latency: $($Summary.MaxLatency)ms" -ForegroundColor White
-    
-    # Connection quality assessment
-    $connectionQuality = switch ($Summary.AverageLatency) {
-        { $_ -lt 100 } { "Excellent"; break }
-        { $_ -lt 200 } { "Good"; break }
-        { $_ -lt 300 } { "Fair"; break }
-        { $_ -lt 500 } { "Poor"; break }
-        default { "Very Poor" }
-    }
-    
-    $qualityColor = switch ($connectionQuality) {
-        "Excellent" { "Green"; break }
-        "Good" { "Green"; break }
-        "Fair" { "Yellow"; break }
-        "Poor" { "Red"; break }
-        default { "Red" }
-    }
-    
-    Write-Host "Connection Quality: $connectionQuality" -ForegroundColor $qualityColor
-    
-    # Explain the connection quality rating
-    Write-Host "`nConnection Quality Ratings:" -ForegroundColor Cyan
-    switch ($connectionQuality) {
-        "Excellent" { 
-            Write-Host "• Excellent (< 100ms): Outstanding performance with minimal delays" -ForegroundColor Green
-            Write-Host "  - Ideal for real-time collaboration and video conferencing" -ForegroundColor Gray
-        }
-        "Good" { 
-            Write-Host "• Good (100-199ms): Very responsive with slight delays" -ForegroundColor Green
-            Write-Host "  - Suitable for most M365 activities including Teams calls" -ForegroundColor Gray
-        }
-        "Fair" { 
-            Write-Host "• Fair (200-299ms): Noticeable delays but still functional" -ForegroundColor Yellow
-            Write-Host "  - May experience minor delays in real-time applications" -ForegroundColor Gray
-        }
-        "Poor" { 
-            Write-Host "• Poor (300-499ms): Significant delays affecting user experience" -ForegroundColor Red
-            Write-Host "  - Video calls may be choppy, file uploads/downloads slower" -ForegroundColor Gray
-        }
-        "Very Poor" { 
-            Write-Host "• Very Poor (≥ 500ms): Severe delays impacting productivity" -ForegroundColor Red
-            Write-Host "  - Consider network optimization or contact IT support" -ForegroundColor Gray
-        }
-    }
-}
-
-# Output Results
-switch ($OutputFormat) {
-    "CSV" {
-        if (-not $OutputPath) {
-            # Use parent directory as default output location
-            $parentPath = Split-Path (Get-Location) -Parent
-            if (Test-Path $parentPath) {
-                $OutputPath = Join-Path $parentPath "M365-Connection-Test.csv"
-            }
-            else {
-                $OutputPath = Join-Path (Get-Location) "M365-Connection-Test.csv"
-            }
-        }
-        
-        # Ensure the output directory exists
-        $outputDirectory = Split-Path $OutputPath -Parent
-        if ([string]::IsNullOrEmpty($outputDirectory)) {
-            # If no directory specified, use current directory
-            $outputDirectory = Get-Location
-        }
-        if (-not (Test-Path $outputDirectory)) {
-            New-Item -Path $outputDirectory -ItemType Directory -Force | Out-Null
-        }
-        
-        $csvData = $TestResults | ForEach-Object {
-            [PSCustomObject]@{
-                Service = $_.Service
-                Endpoint = $_.Endpoint
-                Description = $_.Description
-                OverallSuccess = $_.OverallSuccess
-                TotalLatency = $_.TotalLatency
-                DNSSuccess = $_.DNSResolution.Success
-                DNSTime = $_.DNSResolution.ResolutionTime
-                PortSuccess = $_.PortConnectivity.Success
-                PortTime = $_.PortConnectivity.ConnectionTime
-                HTTPSSuccess = if ($_.HTTPSResponse) { $_.HTTPSResponse.Success } else { $null }
-                HTTPSTime = if ($_.HTTPSResponse) { $_.HTTPSResponse.ResponseTime } else { $null }
-                HTTPSStatus = if ($_.HTTPSResponse) { $_.HTTPSResponse.StatusCode } else { $null }
-                AuthSuccess = if ($_.AuthenticationTest) { $_.AuthenticationTest.AuthenticationTest } else { $null }
-                AuthTime = if ($_.AuthenticationTest) { $_.AuthenticationTest.AuthenticationTime } else { $null }
-                AuthInfo = if ($_.AuthenticationTest) { $_.AuthenticationTest.UserInfo } else { $null }
-                WorkstationPublicIP = $Summary.WorkstationPublicIP
-            }
-        }
-        
-        $csvData | Export-Csv -Path $OutputPath -NoTypeInformation
-        Write-Host "`nResults exported to: $OutputPath" -ForegroundColor Green
-        
-        # Export bandwidth results to separate CSV file if bandwidth testing was performed
-        if ($IncludeBandwidthTest -and $BandwidthResults.Count -gt 0) {
-            $bandwidthOutputPath = $OutputPath -replace '\.csv$', '-Bandwidth.csv'
-            
-            $bandwidthCsvData = $BandwidthResults | ForEach-Object {
-                [PSCustomObject]@{
-                    TestName = $_.TestName
-                    TestUrl = $_.TestUrl
-                    Success = $_.Success
-                    SpeedMbps = $_.SpeedMbps
-                    DownloadedBytes = $_.DownloadedBytes
-                    DurationMs = $_.DurationMs
-                    RequestCount = $_.RequestCount
-                    Error = $_.Error
-                }
-            }
-            
-            $bandwidthCsvData | Export-Csv -Path $bandwidthOutputPath -NoTypeInformation
-            Write-Host "Bandwidth results exported to: $bandwidthOutputPath" -ForegroundColor Green
-        }
-    }
-    
-    "JSON" {
-        if (-not $OutputPath) {
-            # Use parent directory as default output location
-            $parentPath = Split-Path (Get-Location) -Parent
-            if (Test-Path $parentPath) {
-                $OutputPath = Join-Path $parentPath "M365-Connection-Test.json"
-            }
-            else {
-                $OutputPath = Join-Path (Get-Location) "M365-Connection-Test.json"
-            }
-        }
-        
-        # Ensure the output directory exists
-        $outputDirectory = Split-Path $OutputPath -Parent
-        if ([string]::IsNullOrEmpty($outputDirectory)) {
-            # If no directory specified, use current directory
-            $outputDirectory = Get-Location
-        }
-        if (-not (Test-Path $outputDirectory)) {
-            New-Item -Path $outputDirectory -ItemType Directory -Force | Out-Null
-        }
-        
-        $jsonData = @{
-            Summary = @{
-                TestStart = Format-LocalDateTime -DateTime $Summary.TestStart
-                TestEnd = if ($Summary.TestEnd) { Format-LocalDateTime -DateTime $Summary.TestEnd } else { $null }
-                TotalEndpoints = $Summary.TotalEndpoints
-                SuccessfulConnections = $Summary.SuccessfulConnections
-                FailedConnections = $Summary.FailedConnections
-                AverageLatency = $Summary.AverageLatency
-                MaxLatency = $Summary.MaxLatency
-                MinLatency = $Summary.MinLatency
-            }
-            TestResults = $TestResults | ForEach-Object {
-                $result = $_ | ConvertTo-Json -Depth 5 | ConvertFrom-Json
-                # Remove timestamp from result
-                $result.PSObject.Properties.Remove('Timestamp')
-                $result
-            }
-            BandwidthResults = if ($IncludeBandwidthTest -and $BandwidthResults.Count -gt 0) { 
-                $BandwidthResults | ForEach-Object {
-                    $result = $_ | ConvertTo-Json -Depth 3 | ConvertFrom-Json
-                    # Remove timestamp from result
-                    $result.PSObject.Properties.Remove('Timestamp')
-                    $result
-                }
-            } else { $null }
-            AuthenticationStatus = if ($IncludeAuthentication) { $AuthenticationStatus } else { $null }
-        }
-        
-        $jsonData | ConvertTo-Json -Depth 10 | Out-File -FilePath $OutputPath -Encoding UTF8
-        Write-Host "`nResults exported to: $OutputPath" -ForegroundColor Green
-    }
-    
-    "HTML" {
-        if (-not $OutputPath) {
-            # Use parent directory as default output location
-            $parentPath = Split-Path (Get-Location) -Parent
-            if (Test-Path $parentPath) {
-                $OutputPath = Join-Path $parentPath "M365-Connection-Test.html"
-            }
-            else {
-                $OutputPath = Join-Path (Get-Location) "M365-Connection-Test.html"
-            }
-        }
-        
-        # Ensure the output directory exists
-        $outputDirectory = Split-Path $OutputPath -Parent
-        if ([string]::IsNullOrEmpty($outputDirectory)) {
-            # If no directory specified, use current directory
-            $outputDirectory = Get-Location
-        }
-        if (-not (Test-Path $outputDirectory)) {
-            New-Item -Path $outputDirectory -ItemType Directory -Force | Out-Null
-        }
-        
-        # Generate HTML report
-        New-HTMLReport -TestResults $TestResults -BandwidthResults $BandwidthResults -Summary $Summary -AuthenticationStatus $AuthenticationStatus -OutputPath $OutputPath -IncludeBandwidthTest $IncludeBandwidthTest -IncludeAuthentication $IncludeAuthentication
-        
-        Write-Host "`nHTML report exported to: $OutputPath" -ForegroundColor Green
-        
-        # Auto-open the HTML report in the default browser
+    if ($DetailedLogging) {
+        $script:LogPath = Join-Path (Get-TempDirectoryPath) "m365-connection-test-$(Get-Date -Format 'yyyy-MM-dd_HH-mm-ss').log"
         try {
-            Start-Process $OutputPath
-            Write-Host "Opening HTML report in your default browser..." -ForegroundColor Green
+            Start-Transcript -Path $script:LogPath -Append -ErrorAction Stop | Out-Null
+            $script:TranscriptStarted = $true
+            Write-Host "Detailed logging enabled. Log file: $($script:LogPath)" -ForegroundColor Green
         }
         catch {
-            Write-Host "HTML report saved. You can open it manually: $OutputPath" -ForegroundColor Yellow
+            Write-Warning "Unable to start transcript logging: $($_.Exception.Message)"
         }
     }
-    
-    default {
-        # Console output is already displayed above
-    }
-}
 
-# Recommendations
-Write-Host "`n=== Recommendations ===" -ForegroundColor Cyan
-
-if ($Summary.FailedConnections -gt 0) {
-    Write-Host "• Some connections failed. Check firewall settings and proxy configuration." -ForegroundColor Yellow
-    Write-Host "• Verify DNS settings and ensure M365 URLs are not blocked." -ForegroundColor Yellow
-}
-
-if ($Summary.AverageLatency -gt 200) {
-    Write-Host "• High latency detected. Consider optimizing network routing." -ForegroundColor Yellow
-    Write-Host "• Check for network congestion or bandwidth limitations." -ForegroundColor Yellow
-}
-
-if ($IncludeAuthentication) {
-    $authenticatedServices = ($AuthenticationStatus.GetEnumerator() | Where-Object { $_.Value -eq $true }).Count
-    $totalServices = $AuthenticationStatus.Count
-    
-    if ($authenticatedServices -lt $totalServices) {
-        Write-Host "• Consider installing missing PowerShell modules for complete testing:" -ForegroundColor Yellow
-        Write-Host "  - Microsoft.Graph: Install-Module Microsoft.Graph -Scope CurrentUser" -ForegroundColor Gray
-        Write-Host "  - ExchangeOnlineManagement: Install-Module ExchangeOnlineManagement -Scope CurrentUser" -ForegroundColor Gray
-        Write-Host "  - Microsoft.Online.SharePoint.PowerShell: Install-Module Microsoft.Online.SharePoint.PowerShell -Scope CurrentUser" -ForegroundColor Gray
-        Write-Host "  - MicrosoftTeams: Install-Module MicrosoftTeams -Scope CurrentUser" -ForegroundColor Gray
-    }
-    
-    Write-Host "• Use -IncludeAuthentication for enhanced service testing with real API calls." -ForegroundColor Cyan
-}
-else {
-    Write-Host "• Run with -IncludeAuthentication for enhanced testing including authenticated API calls." -ForegroundColor Cyan
-}
-
-Write-Host "• For detailed M365 network guidance, visit: https://aka.ms/m365networkconnectivity" -ForegroundColor Cyan
-Write-Host "• Consider using Microsoft 365 connectivity test tool: https://connectivity.office.com" -ForegroundColor Cyan
-
-# Cleanup
-if ($DetailedLogging) {
-    Stop-Transcript
-    Write-Host "`nDetailed log saved to: $LogPath" -ForegroundColor Green
-}
-
-# Upload results if requested
-if ($UploadResults) {
-    Write-Host "`n=== Uploading Results to CIAOPS ===" -ForegroundColor Cyan
-    Write-Host "Preparing to upload test results to CIAOPS secure Azure Blob Storage..." -ForegroundColor Yellow
-    
-    # Show upload statistics if requested
-    if ($ShowUploadStats) {
-        Write-Host "`n=== Upload Statistics ===" -ForegroundColor Cyan
-        Write-Host "✅ Unlimited uploads enabled - no restrictions!" -ForegroundColor Green
-        Write-Host ""
-    }
-    
-    # Check if we have a file to upload
-    if (-not $OutputPath -or -not (Test-Path $OutputPath)) {
-        # Generate HTML report for upload if we don't have one
-        if (-not $OutputPath) {
-            $OutputPath = Join-Path $env:TEMP "m365-connection-test-$(Get-Date -Format 'yyyy-MM-dd_HH-mm-ss').html"
+    try {
+        # Handle ShowUploadStats independently when no upload/test is requested
+        if ($ShowUploadStats -and -not $UploadResults) {
+            Write-Host "`n=== Upload Information ===" -ForegroundColor Cyan
+            Write-Host 'Uploads are unlimited. Results are only uploaded when -UploadResults is specified.' -ForegroundColor Green
+            Write-Host "`nTo upload results, use: .\test-m365-connect-speed.ps1 -UploadResults" -ForegroundColor Cyan
+            return $null
         }
-        
-        Write-Host "Generating HTML report for upload..." -ForegroundColor Yellow
-        
-        # Ensure the output directory exists
-        $outputDirectory = Split-Path $OutputPath -Parent
-        if (-not (Test-Path $outputDirectory)) {
-            New-Item -Path $outputDirectory -ItemType Directory -Force | Out-Null
+
+        Write-Host "`n=== Microsoft 365 Connection Speed Test (v$($script:ScriptVersion)) ===" -ForegroundColor Cyan
+        Write-Host "Test started: $(Format-LocalDateTime -DateTime $Summary.TestStart)" -ForegroundColor Green
+
+        if ($UploadResults) {
+            Write-Host "`nSECURE UPLOAD ENABLED" -ForegroundColor Green
+            Write-Host 'Your test results will be securely uploaded to CIAOPS Azure Blob Storage' -ForegroundColor White
+            Write-Host 'for analysis and to help improve M365 connectivity recommendations.' -ForegroundColor White
         }
-        
-        # Generate HTML report
-        New-HTMLReport -TestResults $TestResults -BandwidthResults $BandwidthResults -Summary $Summary -AuthenticationStatus $AuthenticationStatus -OutputPath $OutputPath -IncludeBandwidthTest $IncludeBandwidthTest -IncludeAuthentication $IncludeAuthentication
-    }
-    
-    # Attempt upload
-    $uploadResult = Upload-ToAzureBlob -FilePath $OutputPath -SasUrl $AzureUploadConfig.SasUrl
-    
-    if ($uploadResult.Success) {
-        Write-Host "`n🎉 Results uploaded successfully to CIAOPS!" -ForegroundColor Green
-        
-        Write-Host "`n📧 Your test results have been securely uploaded to CIAOPS for analysis." -ForegroundColor Green
-        Write-Host "   This helps improve M365 connectivity recommendations and support." -ForegroundColor White
-        
-    } else {
-        Write-Host "`n❌ Upload failed: $($uploadResult.Error)" -ForegroundColor Red
-        Write-Host "Please check your network connectivity and try again." -ForegroundColor Yellow
-        Write-Host "If the problem persists, contact: support@ciaops.com" -ForegroundColor Yellow
-    }
-} else {
-    # Offer upload option if user didn't specify -UploadResults
-    Write-Host "`n=== Share Your Results ===" -ForegroundColor Cyan
-    Write-Host "Help improve M365 connectivity insights by sharing your test results with CIAOPS." -ForegroundColor White
-    Write-Host "Your data is uploaded securely and anonymously to our Azure Blob Storage." -ForegroundColor Gray
-    Write-Host ""
-    
-    $uploadChoice = Read-Host "Would you like to upload your test results to CIAOPS? (Y/N) [Default: Y]"
-    
-    # Default to "Y" if user just presses Enter (empty string)
-    if ([string]::IsNullOrWhiteSpace($uploadChoice) -or $uploadChoice -match '^[Yy]') {
-        Write-Host "`n=== Uploading Results to CIAOPS ===" -ForegroundColor Cyan
-        Write-Host "Preparing to upload test results to CIAOPS secure Azure Blob Storage..." -ForegroundColor Yellow
-        
-        # Check if we have a file to upload
-        if (-not $OutputPath -or -not (Test-Path $OutputPath)) {
-            # Generate HTML report for upload if we don't have one
-            if (-not $OutputPath) {
-                $OutputPath = Join-Path $env:TEMP "m365-connection-test-$(Get-Date -Format 'yyyy-MM-dd_HH-mm-ss').html"
+        else {
+            Write-Host "`nTIP: Use -UploadResults to securely share your results with CIAOPS. Nothing is uploaded without it." -ForegroundColor Cyan
+        }
+
+        # Public IP
+        Write-Host "`n=== Workstation Information ===" -ForegroundColor Cyan
+        Write-Host 'Detecting public IP address...' -ForegroundColor Yellow
+        $publicIPResult = Get-PublicIPAddress -TimeoutSeconds $TimeoutSeconds
+        if ($publicIPResult.Success) {
+            Write-Host "Public IP Address: $($publicIPResult.IPAddress) (Source: $($publicIPResult.Source))" -ForegroundColor Green
+            $Summary.WorkstationPublicIP = $publicIPResult.IPAddress
+            $Summary.WorkstationIPSource = $publicIPResult.Source
+        }
+        else {
+            Write-Host "Unable to determine public IP: $($publicIPResult.Error)" -ForegroundColor Yellow
+        }
+
+        # Authentication
+        if ($IncludeAuthentication -and -not $SkipAuthenticationCheck) {
+            Write-Host "`n=== Authentication Check ===" -ForegroundColor Cyan
+            Write-Host 'Checking existing authentication status...' -ForegroundColor Yellow
+
+            $AuthenticationStatus = Test-M365Authentication -ShowDetails
+
+            $unauthenticatedServices = @()
+            if (-not $AuthenticationStatus.MicrosoftGraph) { $unauthenticatedServices += 'MicrosoftGraph' }
+            if (-not $AuthenticationStatus.ExchangeOnline) { $unauthenticatedServices += 'ExchangeOnline' }
+            if (-not $AuthenticationStatus.SharePointOnline) { $unauthenticatedServices += 'SharePointOnline' }
+            if (-not $AuthenticationStatus.Teams) { $unauthenticatedServices += 'Teams' }
+
+            if ($unauthenticatedServices.Count -gt 0) {
+                if ($NoPrompt) {
+                    Write-Host 'Not all services are authenticated. -NoPrompt specified, so no sign-in will be attempted.' -ForegroundColor Gray
+                }
+                else {
+                    Write-Host "`nSome services require authentication for enhanced testing." -ForegroundColor Yellow
+                    $response = Read-Host 'Would you like to authenticate to M365 services? (Y/N)'
+
+                    if ($response -match '^[Yy]') {
+                        $connectionResults = Connect-M365Service -Services $unauthenticatedServices
+                        foreach ($service in @($connectionResults.Keys)) {
+                            switch ($service) {
+                                'MicrosoftGraph' {
+                                    $AuthenticationStatus.MicrosoftGraph = [bool]$connectionResults[$service]
+                                    $AuthenticationStatus.EntraID = [bool]$connectionResults[$service]
+                                }
+                                'ExchangeOnline' { $AuthenticationStatus.ExchangeOnline = [bool]$connectionResults[$service] }
+                                'SharePointOnline' { $AuthenticationStatus.SharePointOnline = [bool]$connectionResults[$service] }
+                                'Teams' { $AuthenticationStatus.Teams = [bool]$connectionResults[$service] }
+                            }
+                        }
+                    }
+                    else {
+                        Write-Host 'Proceeding with network connectivity tests only...' -ForegroundColor Gray
+                    }
+                }
             }
-            
-            Write-Host "Generating HTML report for upload..." -ForegroundColor Yellow
-            
-            # Ensure the output directory exists
-            $outputDirectory = Split-Path $OutputPath -Parent
-            if (-not (Test-Path $outputDirectory)) {
-                New-Item -Path $outputDirectory -ItemType Directory -Force | Out-Null
+            else {
+                Write-Host 'All services are already authenticated.' -ForegroundColor Green
             }
-            
-            # Generate HTML report
-            New-HTMLReport -TestResults $TestResults -BandwidthResults $BandwidthResults -Summary $Summary -AuthenticationStatus $AuthenticationStatus -OutputPath $OutputPath -IncludeBandwidthTest $IncludeBandwidthTest -IncludeAuthentication $IncludeAuthentication
         }
-        
-        # Attempt upload
-        $uploadResult = Upload-ToAzureBlob -FilePath $OutputPath -SasUrl $AzureUploadConfig.SasUrl
-        
-        if ($uploadResult.Success) {
-            Write-Host "`n🎉 Results uploaded successfully to CIAOPS!" -ForegroundColor Green
-            
-            Write-Host "`n Your test results have been securely uploaded to CIAOPS for analysis." -ForegroundColor Green
-            Write-Host "   This helps improve M365 connectivity recommendations and support." -ForegroundColor White
-            
-        } else {
-            Write-Host "`n❌ Upload failed: $($uploadResult.Error)" -ForegroundColor Red
-            Write-Host "Please check your network connectivity and try again." -ForegroundColor Yellow
-            Write-Host "If the problem persists, contact: support@ciaops.com" -ForegroundColor Yellow
+        elseif ($IncludeAuthentication) {
+            $AuthenticationStatus = @{}
         }
-    } else {
-        Write-Host "`nNo problem! Your test results remain on your local machine." -ForegroundColor Green
-        Write-Host "Tip: Use -UploadResults parameter to upload automatically in future runs." -ForegroundColor Cyan
+
+        # Endpoint tests
+        Write-Host "`n=== Network Connectivity Testing ===" -ForegroundColor Cyan
+        Write-Host "Testing $($M365Endpoints.Count) M365 service endpoints..." -ForegroundColor Yellow
+
+        $currentEndpoint = 0
+        $Summary.TotalEndpoints = $M365Endpoints.Count
+
+        foreach ($endpoint in $M365Endpoints) {
+            $currentEndpoint++
+            $service = $endpoint.Service
+            $percentComplete = [math]::Round(($currentEndpoint / $Summary.TotalEndpoints) * 100, 0)
+
+            Write-TestProgress -Activity 'Testing M365 Services' -Status "Testing $service ($currentEndpoint of $($Summary.TotalEndpoints))" -PercentComplete $percentComplete
+
+            Write-Host "`nTesting: $service" -ForegroundColor White
+            Write-Host "Endpoint: $($endpoint.Primary)" -ForegroundColor Gray
+
+            $result = [ordered]@{
+                Service            = $service
+                Endpoint           = $endpoint.Primary
+                Description        = $endpoint.Description
+                DNSResolution      = $null
+                PortConnectivity   = $null
+                HTTPSResponse      = $null
+                AuthenticationTest = $null
+                OverallSuccess     = $false
+                TotalLatency       = 0
+            }
+
+            # DNS
+            Write-Host '  -> DNS Resolution...' -NoNewline
+            $dnsTest = Test-DNSResolution -Hostname $endpoint.Primary -TimeoutMilliseconds ($TimeoutSeconds * 1000)
+            $result.DNSResolution = $dnsTest
+            if ($dnsTest.Success) {
+                Write-Host " OK $($dnsTest.ResolutionTime)ms" -ForegroundColor Green
+                $result.TotalLatency += $dnsTest.ResolutionTime
+            }
+            else {
+                Write-Host " FAILED: $($dnsTest.Error)" -ForegroundColor Red
+            }
+
+            # Port
+            Write-Host "  -> Port $($endpoint.Port) connectivity..." -NoNewline
+            $portTest = Test-PortConnectivity -Hostname $endpoint.Primary -Port $endpoint.Port -TimeoutSeconds $TimeoutSeconds
+            $result.PortConnectivity = $portTest
+            if ($portTest.Success) {
+                Write-Host " OK $($portTest.ConnectionTime)ms" -ForegroundColor Green
+                $result.TotalLatency += $portTest.ConnectionTime
+            }
+            else {
+                Write-Host " FAILED: $($portTest.Error)" -ForegroundColor Red
+            }
+
+            # HTTPS
+            if ($endpoint.Protocol -eq 'HTTPS' -and $dnsTest.Success -and $portTest.Success) {
+                Write-Host '  -> HTTPS response...' -NoNewline
+                $httpsTest = Test-HTTPSConnection -Url "https://$($endpoint.Primary)" -TimeoutSeconds $TimeoutSeconds
+                $result.HTTPSResponse = $httpsTest
+
+                if ($httpsTest.Success) {
+                    Write-Host " OK $($httpsTest.ResponseTime)ms (Status: $($httpsTest.StatusCode))" -ForegroundColor Green
+                    $result.TotalLatency += $httpsTest.ResponseTime
+                    $result.OverallSuccess = $true
+                    $Summary.SuccessfulConnections++
+                }
+                else {
+                    Write-Host " FAILED: $($httpsTest.Error)" -ForegroundColor Red
+                    $Summary.FailedConnections++
+                }
+            }
+            else {
+                $Summary.FailedConnections++
+            }
+
+            # Authentication test
+            if ($IncludeAuthentication -and $result.OverallSuccess) {
+                Write-Host '  -> Authentication test...' -NoNewline
+                $authTest = Test-AuthenticatedEndpoint -Service $service -AuthStatus $AuthenticationStatus
+                $result.AuthenticationTest = $authTest
+
+                if ($authTest.AuthenticationTest) {
+                    Write-Host " OK $($authTest.AuthenticationTime)ms ($($authTest.UserInfo))" -ForegroundColor Green
+                }
+                elseif ($authTest.AuthenticationError) {
+                    Write-Host " Auth failed: $($authTest.AuthenticationError)" -ForegroundColor Yellow
+                }
+                else {
+                    Write-Host ' - Not authenticated' -ForegroundColor Gray
+                }
+            }
+
+            if ($result.OverallSuccess) {
+                if ($Summary.SuccessfulConnections -eq 1 -or $result.TotalLatency -gt $Summary.MaxLatency) {
+                    $Summary.MaxLatency = $result.TotalLatency
+                }
+                if ($Summary.SuccessfulConnections -eq 1 -or $result.TotalLatency -lt $Summary.MinLatency) {
+                    $Summary.MinLatency = $result.TotalLatency
+                }
+            }
+
+            $TestResults.Add([PSCustomObject]$result)
+        }
+        Write-Progress -Activity 'Testing M365 Services' -Completed
+
+        # Bandwidth
+        if ($IncludeBandwidthTest) {
+            Write-Host "`n=== Bandwidth Testing ===" -ForegroundColor Cyan
+
+            foreach ($testName in $BandwidthTestEndpoints.Keys) {
+                $testUrl = $BandwidthTestEndpoints[$testName]
+                Write-Host "`nTesting bandwidth via: $testName" -ForegroundColor White
+
+                $bandwidthResult = Test-BandwidthSpeed -TestUrl $testUrl -DurationSeconds $TestDuration -TimeoutSeconds ([math]::Max($TimeoutSeconds, 30))
+
+                $BandwidthResults.Add([PSCustomObject][ordered]@{
+                    TestName        = $testName
+                    TestUrl         = $testUrl
+                    Success         = $bandwidthResult.Success
+                    SpeedMbps       = $bandwidthResult.SpeedMbps
+                    DownloadedBytes = $bandwidthResult.DownloadedBytes
+                    DurationMs      = $bandwidthResult.DurationMs
+                    RequestCount    = $bandwidthResult.RequestCount
+                    Error           = $bandwidthResult.Error
+                })
+
+                if ($bandwidthResult.Success) {
+                    Write-Host "  -> Download Speed: $($bandwidthResult.SpeedMbps) Mbps" -ForegroundColor Green
+                    Write-Host "  -> Downloaded: $([math]::Round($bandwidthResult.DownloadedBytes / 1KB, 2)) KB in $([math]::Round($bandwidthResult.DurationMs / 1000, 1)) seconds of transfer time ($($bandwidthResult.RequestCount) requests)" -ForegroundColor Green
+                }
+                else {
+                    Write-Host "  -> Bandwidth test failed: $($bandwidthResult.Error)" -ForegroundColor Red
+                }
+            }
+            Write-Progress -Activity 'Bandwidth Testing' -Completed
+        }
+
+        # Summary statistics
+        $Summary.TestEnd = Get-Date
+        if ($Summary.SuccessfulConnections -gt 0) {
+            $successfulLatencies = @($TestResults | Where-Object { $_.OverallSuccess } | ForEach-Object { $_.TotalLatency })
+            $Summary.AverageLatency = [math]::Round(($successfulLatencies | Measure-Object -Average).Average, 0)
+        }
+        $quality = Get-ConnectionQuality -AverageLatency ([double]$Summary.AverageLatency) -SuccessfulConnections ([int]$Summary.SuccessfulConnections)
+        $Summary.ConnectionQuality = $quality.Rating
+
+        Write-Host "`n=== Test Summary ===" -ForegroundColor Cyan
+        Write-Host "Test Duration: $([math]::Round((New-TimeSpan -Start $Summary.TestStart -End $Summary.TestEnd).TotalSeconds, 1)) seconds" -ForegroundColor White
+        Write-Host "Test completed: $(Format-LocalDateTime -DateTime $Summary.TestEnd)" -ForegroundColor White
+        Write-Host "Total Endpoints Tested: $($Summary.TotalEndpoints)" -ForegroundColor White
+        Write-Host "Successful Connections: $($Summary.SuccessfulConnections)" -ForegroundColor Green
+        Write-Host "Failed Connections: $($Summary.FailedConnections)" -ForegroundColor $(if ($Summary.FailedConnections -gt 0) { 'Red' } else { 'Green' })
+
+        if ($Summary.SuccessfulConnections -gt 0) {
+            Write-Host "Average Latency: $($Summary.AverageLatency)ms" -ForegroundColor White
+            Write-Host "Min Latency: $($Summary.MinLatency)ms" -ForegroundColor White
+            Write-Host "Max Latency: $($Summary.MaxLatency)ms" -ForegroundColor White
+            Write-Host "Connection Quality: $($quality.Rating)" -ForegroundColor $quality.Color
+            Write-Host "  $($quality.Description)" -ForegroundColor Gray
+        }
+
+        $resultsArray = @($TestResults.ToArray())
+        $bandwidthArray = @($BandwidthResults.ToArray())
+
+        # Output
+        switch ($OutputFormat) {
+            'CSV' {
+                $csvPath = Resolve-OutputFilePath -Path $OutputPath -DefaultFileName 'M365-Connection-Test.csv'
+                $csvData = foreach ($item in $resultsArray) {
+                    [PSCustomObject][ordered]@{
+                        Service             = $item.Service
+                        Endpoint            = $item.Endpoint
+                        Description         = $item.Description
+                        OverallSuccess      = $item.OverallSuccess
+                        TotalLatency        = $item.TotalLatency
+                        DNSSuccess          = $(if ($item.DNSResolution) { $item.DNSResolution.Success } else { $null })
+                        DNSTime             = $(if ($item.DNSResolution) { $item.DNSResolution.ResolutionTime } else { $null })
+                        PortSuccess         = $(if ($item.PortConnectivity) { $item.PortConnectivity.Success } else { $null })
+                        PortTime            = $(if ($item.PortConnectivity) { $item.PortConnectivity.ConnectionTime } else { $null })
+                        HTTPSSuccess        = $(if ($item.HTTPSResponse) { $item.HTTPSResponse.Success } else { $null })
+                        HTTPSTime           = $(if ($item.HTTPSResponse) { $item.HTTPSResponse.ResponseTime } else { $null })
+                        HTTPSStatus         = $(if ($item.HTTPSResponse) { $item.HTTPSResponse.StatusCode } else { $null })
+                        AuthSuccess         = $(if ($item.AuthenticationTest) { $item.AuthenticationTest.AuthenticationTest } else { $null })
+                        AuthTime            = $(if ($item.AuthenticationTest) { $item.AuthenticationTest.AuthenticationTime } else { $null })
+                        AuthInfo            = $(if ($item.AuthenticationTest) { $item.AuthenticationTest.UserInfo } else { $null })
+                        WorkstationPublicIP = $Summary.WorkstationPublicIP
+                    }
+                }
+                @($csvData) | Export-Csv -LiteralPath $csvPath -NoTypeInformation -Encoding UTF8
+                $OutputFiles.Add($csvPath)
+                Write-Host "`nResults exported to: $csvPath" -ForegroundColor Green
+
+                if ($IncludeBandwidthTest -and $bandwidthArray.Count -gt 0) {
+                    $directory = Split-Path -Path $csvPath -Parent
+                    $bandwidthPath = Join-Path $directory ([System.IO.Path]::GetFileNameWithoutExtension($csvPath) + '-Bandwidth.csv')
+                    $bandwidthArray | Select-Object TestName, TestUrl, Success, SpeedMbps, DownloadedBytes, DurationMs, RequestCount, Error |
+                        Export-Csv -LiteralPath $bandwidthPath -NoTypeInformation -Encoding UTF8
+                    $OutputFiles.Add($bandwidthPath)
+                    Write-Host "Bandwidth results exported to: $bandwidthPath" -ForegroundColor Green
+                }
+            }
+
+            'JSON' {
+                $jsonPath = Resolve-OutputFilePath -Path $OutputPath -DefaultFileName 'M365-Connection-Test.json'
+                $jsonData = [ordered]@{
+                    Summary = [ordered]@{
+                        ScriptVersion         = $Summary.ScriptVersion
+                        TestStart             = $Summary.TestStart.ToString('o')
+                        TestEnd               = $(if ($Summary.TestEnd) { $Summary.TestEnd.ToString('o') } else { $null })
+                        TotalEndpoints        = $Summary.TotalEndpoints
+                        SuccessfulConnections = $Summary.SuccessfulConnections
+                        FailedConnections     = $Summary.FailedConnections
+                        AverageLatency        = $Summary.AverageLatency
+                        MaxLatency            = $Summary.MaxLatency
+                        MinLatency            = $Summary.MinLatency
+                        ConnectionQuality     = $Summary.ConnectionQuality
+                        WorkstationPublicIP   = $Summary.WorkstationPublicIP
+                    }
+                    TestResults          = $resultsArray
+                    BandwidthResults     = $(if ($IncludeBandwidthTest) { $bandwidthArray } else { @() })
+                    AuthenticationStatus = $(if ($IncludeAuthentication) { $AuthenticationStatus } else { $null })
+                }
+                $json = $jsonData | ConvertTo-Json -Depth 10
+                [System.IO.File]::WriteAllText($jsonPath, $json, (New-Object System.Text.UTF8Encoding($false)))
+                $OutputFiles.Add($jsonPath)
+                Write-Host "`nResults exported to: $jsonPath" -ForegroundColor Green
+            }
+
+            'HTML' {
+                $htmlPath = Resolve-OutputFilePath -Path $OutputPath -DefaultFileName 'M365-Connection-Test.html'
+                Export-M365HtmlReport -TestResults $resultsArray -BandwidthResults $bandwidthArray -Summary $Summary -AuthenticationStatus $AuthenticationStatus -OutputPath $htmlPath -IncludeBandwidthTest ([bool]$IncludeBandwidthTest) -IncludeAuthentication ([bool]$IncludeAuthentication)
+                $OutputFiles.Add($htmlPath)
+                Write-Host "`nHTML report exported to: $htmlPath" -ForegroundColor Green
+
+                if (-not $NoBrowser) {
+                    $null = Open-ReportInBrowser -Path $htmlPath
+                }
+            }
+
+            default {
+                # Console output already displayed
+            }
+        }
+
+        # Recommendations
+        Write-Host "`n=== Recommendations ===" -ForegroundColor Cyan
+        if ($Summary.FailedConnections -gt 0) {
+            Write-Host '- Some connections failed. Check firewall settings and proxy configuration.' -ForegroundColor Yellow
+            Write-Host '- Verify DNS settings and ensure M365 URLs are not blocked.' -ForegroundColor Yellow
+        }
+        if ($Summary.SuccessfulConnections -gt 0 -and $Summary.AverageLatency -gt 200) {
+            Write-Host '- High latency detected. Consider optimizing network routing.' -ForegroundColor Yellow
+            Write-Host '- Check for network congestion or bandwidth limitations.' -ForegroundColor Yellow
+        }
+        if ($IncludeAuthentication) {
+            $authenticatedServices = @($AuthenticationStatus.GetEnumerator() | Where-Object { $_.Value -eq $true }).Count
+            if ($authenticatedServices -lt $AuthenticationStatus.Count) {
+                Write-Host '- Some services were not authenticated. Connect to them first, or install missing modules:' -ForegroundColor Yellow
+                Write-Host '  - Microsoft.Graph.Authentication: Install-Module Microsoft.Graph.Authentication -Scope CurrentUser' -ForegroundColor Gray
+                Write-Host '  - ExchangeOnlineManagement: Install-Module ExchangeOnlineManagement -Scope CurrentUser' -ForegroundColor Gray
+                Write-Host '  - MicrosoftTeams: Install-Module MicrosoftTeams -Scope CurrentUser' -ForegroundColor Gray
+            }
+        }
+        else {
+            Write-Host '- Run with -IncludeAuthentication for enhanced testing including authenticated API calls.' -ForegroundColor Cyan
+        }
+        Write-Host '- For detailed M365 network guidance, visit: https://aka.ms/m365networkconnectivity' -ForegroundColor Cyan
+        Write-Host '- Consider using Microsoft 365 connectivity test tool: https://connectivity.office.com' -ForegroundColor Cyan
+
+        # Upload only when explicitly requested
+        $uploadInfo = $null
+        if ($UploadResults) {
+            Write-Host "`n=== Uploading Results to CIAOPS ===" -ForegroundColor Cyan
+            if ($ShowUploadStats) {
+                Write-Host 'Uploads are unlimited - no restrictions.' -ForegroundColor Green
+            }
+
+            $uploadPath = $null
+            if ($OutputFiles.Count -gt 0 -and (Test-Path -LiteralPath $OutputFiles[0] -PathType Leaf)) {
+                $uploadPath = $OutputFiles[0]
+            }
+            else {
+                $uploadPath = Join-Path (Get-TempDirectoryPath) "m365-connection-test-$(Get-Date -Format 'yyyy-MM-dd_HH-mm-ss').html"
+                Write-Host 'Generating HTML report for upload...' -ForegroundColor Yellow
+                Export-M365HtmlReport -TestResults $resultsArray -BandwidthResults $bandwidthArray -Summary $Summary -AuthenticationStatus $AuthenticationStatus -OutputPath $uploadPath -IncludeBandwidthTest ([bool]$IncludeBandwidthTest) -IncludeAuthentication ([bool]$IncludeAuthentication)
+            }
+
+            $uploadInfo = Send-AzureBlobFile -FilePath $uploadPath -SasUrl $AzureUploadConfig.SasUrl
+            if ($uploadInfo.Success) {
+                Write-Host "`nResults uploaded successfully to CIAOPS!" -ForegroundColor Green
+                Write-Host 'Your test results have been securely uploaded to CIAOPS for analysis.' -ForegroundColor Green
+            }
+            else {
+                Write-Host "`nUpload failed: $($uploadInfo.Error)" -ForegroundColor Red
+                Write-Host 'Please check your network connectivity and try again.' -ForegroundColor Yellow
+                Write-Host 'If the problem persists, contact: support@ciaops.com' -ForegroundColor Yellow
+            }
+        }
+
+        Write-Host "`nTest completed." -ForegroundColor Green
+
+        if ($PassThru) {
+            return [PSCustomObject][ordered]@{
+                Summary              = [PSCustomObject]$Summary
+                Results              = $resultsArray
+                BandwidthResults     = $bandwidthArray
+                AuthenticationStatus = $AuthenticationStatus
+                OutputFiles          = @($OutputFiles.ToArray())
+                Upload               = $uploadInfo
+            }
+        }
+        return $null
     }
-}
+    finally {
+        if ($script:TranscriptStarted) {
+            try { Stop-Transcript | Out-Null } catch { Write-Verbose 'Unable to stop transcript.' }
+            $script:TranscriptStarted = $false
+            Write-Host "`nDetailed log saved to: $($script:LogPath)" -ForegroundColor Green
+        }
+    }
 
-Write-Host "`nTest completed successfully!" -ForegroundColor Green
+#endregion
 
-# Return results for programmatic use
-return @{
-    Summary = $Summary
-    Results = $TestResults
 }
