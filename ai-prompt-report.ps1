@@ -86,7 +86,7 @@
     will change and need you to type YES (or -WhatIf to preview).
 
     Setup, parameters, output files, and troubleshooting:
-    https://github.com/directorcia/Office365/blob/master/docs/ai-prompt-report.md
+    https://github.com/directorcia/Office365/wiki/AI-Prompt-Report
 
     Permissions:
       - AiEnterpriseInteraction.Read.All (Application / app-only only; delegated
@@ -300,8 +300,6 @@
     .\ai-prompt-report.ps1 -AddCertificateToApp -AppId 11111111-2222-3333-4444-555555555555 -TenantId contoso.onmicrosoft.com
     Adds a new certificate to an existing app (existing certificates are kept)
     and prints the report command that uses it.
-.LINK
-    https://github.com/directorcia/Office365/blob/master/docs/ai-prompt-report.md
 .LINK
     https://github.com/directorcia/Office365/wiki/AI-Prompt-Report
 .LINK
