@@ -600,6 +600,8 @@ $Script:ModuleResults = [System.Collections.Generic.List[object]]::new()
 $Script:ModulePresenceCache = @{}
 $Script:AvailableModuleCache = @{}
 $Script:InstalledModuleCache = $null
+$Script:InstalledModuleCacheIsFull = $false
+$Script:OnlineModuleCache = $null
 $Script:StaleInstalledModuleNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
 $Script:JobsSupported = $ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage'
@@ -637,6 +639,46 @@ function ConvertTo-ModuleVersion {
     if ($text -match '^\d+$') { return [version]::new([int]$text, 0) }
 
     throw "Cannot interpret '$Version' as a module version."
+}
+
+function Compare-ModuleVersion {
+    <#
+    .SYNOPSIS
+        Compares two module versions, accounting for SemVer prerelease labels.
+    .DESCRIPTION
+        Returns -1 if VersionA < VersionB, 0 if equal, or 1 if VersionA > VersionB.
+        For identical numeric base versions, a stable release (no prerelease label)
+        sorts higher than a prerelease (e.g. '2.4.0' > '2.4.0-nightly').
+    #>
+    [CmdletBinding()]
+    [OutputType([int])]
+    param(
+        [Parameter(Mandatory)]
+        [AllowNull()]
+        [object]$VersionA,
+
+        [Parameter(Mandatory)]
+        [AllowNull()]
+        [object]$VersionB
+    )
+
+    $baseA = ConvertTo-ModuleVersion $VersionA
+    $baseB = ConvertTo-ModuleVersion $VersionB
+    $baseCmp = $baseA.CompareTo($baseB)
+    if ($baseCmp -ne 0) {
+        return [Math]::Sign($baseCmp)
+    }
+
+    $rawA = if ($null -ne $VersionA) { ([string]$VersionA).Trim() } else { '' }
+    $rawB = if ($null -ne $VersionB) { ([string]$VersionB).Trim() } else { '' }
+    $preA = if ($rawA -match '^[^-+]+-([^+]+)') { $Matches[1] } else { '' }
+    $preB = if ($rawB -match '^[^-+]+-([^+]+)') { $Matches[1] } else { '' }
+
+    if ($preA -eq $preB) { return 0 }
+    if ([string]::IsNullOrEmpty($preA)) { return 1 }
+    if ([string]::IsNullOrEmpty($preB)) { return -1 }
+
+    return [Math]::Sign([string]::Compare($preA, $preB, [System.StringComparison]::OrdinalIgnoreCase))
 }
 
 function Enable-Tls12 {
@@ -724,27 +766,47 @@ function Test-PathUnderDirectory {
 function Initialize-InstalledModuleCache {
     <#
     .SYNOPSIS
-        Snapshots all PowerShellGet-registered module versions in a single query.
+        Snapshots PowerShellGet-registered module versions in a single query.
     .DESCRIPTION
         Calling Get-InstalledModule -Name <m> -AllVersions repeatedly rescans every
         registered package on each call (~6-8 s per module on large installations).
         Querying PackageManagement\Get-Package once builds a case-insensitive lookup
         table reused across version checks, deprecated cleanup, and old-version cleanup.
+        When -ModuleNames is supplied, only those modules are queried.
     #>
     [CmdletBinding()]
     param(
         [Parameter()]
-        [switch]$Force
+        [switch]$Force,
+
+        [Parameter()]
+        [AllowNull()]
+        [string[]]$ModuleNames
     )
 
+    $scopedNames = @($ModuleNames | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)
+    $requestsFullSnapshot = ($scopedNames.Count -eq 0)
+
     if (-not $Force -and $null -ne $Script:InstalledModuleCache) {
-        return
+        if (-not $requestsFullSnapshot -or $Script:InstalledModuleCacheIsFull) {
+            return
+        }
     }
 
     try {
         Write-Verbose 'Building cached PowerShellGet installed-module snapshot...'
         $cache = [System.Collections.Hashtable]::new([System.StringComparer]::OrdinalIgnoreCase)
-        $packages = @(PackageManagement\Get-Package -ProviderName 'PowerShellGet' -AllVersions -ErrorAction Stop)
+        $getPackageParams = @{
+            ProviderName = 'PowerShellGet'
+            AllVersions  = $true
+            ErrorAction  = 'Stop'
+        }
+        if ($scopedNames.Count -gt 0) {
+            $getPackageParams.Name = $scopedNames
+            # SilentlyContinue when filtering by specific names, since absent modules should not abort the snapshot
+            $getPackageParams.ErrorAction = 'SilentlyContinue'
+        }
+        $packages = @(PackageManagement\Get-Package @getPackageParams)
 
         foreach ($pkg in $packages) {
             # Metadata indexer values are ReEnumerable<string>; unwrap safely under StrictMode
@@ -766,12 +828,51 @@ function Initialize-InstalledModuleCache {
         }
 
         $Script:InstalledModuleCache = $cache
+        $Script:InstalledModuleCacheIsFull = $requestsFullSnapshot
         $Script:StaleInstalledModuleNames.Clear()
         Write-Verbose "Cached $($packages.Count) PowerShellGet package record(s) across $($cache.Count) module(s)."
     }
     catch {
         Write-Verbose "Could not build PowerShellGet package snapshot; falling back to per-module queries: $($_.Exception.Message)"
         $Script:InstalledModuleCache = $null
+        $Script:InstalledModuleCacheIsFull = $false
+    }
+}
+
+function Initialize-OnlineModuleCache {
+    <#
+    .SYNOPSIS
+        Batch-queries online module versions from the target repository in a single Find-Module call.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string[]]$ModuleNames,
+
+        [Parameter(Mandatory)]
+        [string]$RepositoryName
+    )
+
+    $names = @($ModuleNames | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)
+    if ($names.Count -eq 0) {
+        return
+    }
+
+    try {
+        Write-Verbose "Batch-querying $($names.Count) module(s) from '$RepositoryName'..."
+        $cache = [System.Collections.Hashtable]::new([System.StringComparer]::OrdinalIgnoreCase)
+        $found = @(Find-Module -Name $names -Repository $RepositoryName -ErrorAction SilentlyContinue)
+        foreach ($item in $found) {
+            if ($item -and $item.Name) {
+                $cache[$item.Name] = $item
+            }
+        }
+        $Script:OnlineModuleCache = $cache
+        Write-Verbose "Cached $($cache.Count) online module record(s) from '$RepositoryName'."
+    }
+    catch {
+        Write-Verbose "Batch Find-Module failed; falling back to per-module queries: $($_.Exception.Message)"
+        $Script:OnlineModuleCache = $null
     }
 }
 
@@ -1310,7 +1411,15 @@ function Invoke-PowerShellCommandWithTimeout {
         Set-Content -LiteralPath $requestPath -Value $RequestJson -Encoding utf8 -ErrorAction Stop
         $pwshExe = if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' }
         $pwshPath = Join-Path $PSHOME $pwshExe
-        $argumentList = "-NoLogo -NoProfile -NonInteractive -File `"$workerScriptPath`" -RequestPath `"$requestPath`""
+        $argumentList = @(
+            '-NoLogo'
+            '-NoProfile'
+            '-NonInteractive'
+            '-File'
+            $workerScriptPath
+            '-RequestPath'
+            $requestPath
+        )
         $startProcessParams = @{
             FilePath               = $pwshPath
             ArgumentList           = $argumentList
@@ -2211,8 +2320,12 @@ function Get-ModuleVersionInfo {
             }
         }
 
-        # Check online version
-        $onlineModule = Find-Module -Name $ModuleName -Repository $Repository -ErrorAction Stop
+        # Check online version (use batch cache when available, fall back to direct query)
+        $onlineModule = if ($null -ne $Script:OnlineModuleCache -and $Script:OnlineModuleCache.ContainsKey($ModuleName)) {
+            $Script:OnlineModuleCache[$ModuleName]
+        } else {
+            Find-Module -Name $ModuleName -Repository $Repository -ErrorAction Stop
+        }
 
         if ($onlineModule) {
             $versionInfo.OnlineVersion = $onlineModule.Version
@@ -2220,7 +2333,7 @@ function Get-ModuleVersionInfo {
             if ($versionInfo.IsInstalled) {
                 $localVersion = ConvertTo-ModuleVersion $versionInfo.LocalVersion
                 $onlineVersion = ConvertTo-ModuleVersion $versionInfo.OnlineVersion
-                if ($onlineVersion -gt $localVersion) {
+                if ((Compare-ModuleVersion -VersionA $versionInfo.OnlineVersion -VersionB $versionInfo.LocalVersion) -gt 0) {
                     $versionInfo.UpdateAvailable = $true
                     # Update-Module requires a PowerShellGet registration. For modules
                     # discovered only on PSModulePath, install the newer copy instead.
@@ -2321,13 +2434,15 @@ function Get-ModuleVersionCleanupEntry {
         )
 
         $version = ConvertTo-ModuleVersion $ModuleVersion.Version
+        $rawVersion = [string]$ModuleVersion.Version
         $moduleRoot = Get-ModuleInstallRoot -ModuleName $ModuleName -ModuleBase $ModuleBase
         $keyPath = if ($ModuleBase) { $ModuleBase } else { '<unknown>' }
-        $key = '{0}|{1}' -f $version.ToString(), $keyPath
+        $key = '{0}|{1}' -f $rawVersion, $keyPath
 
         if (-not $entriesByKey.ContainsKey($key)) {
             $entriesByKey[$key] = [pscustomobject]@{
-                Version = $version
+                Version    = $version
+                RawVersion = $rawVersion
                 ModuleBase = $ModuleBase
                 ModuleRoot = $moduleRoot
             }
@@ -2388,7 +2503,7 @@ function Remove-ModuleVersionForced {
         [string]$ModuleName,
 
         [Parameter(Mandatory)]
-        [version]$Version,
+        [object]$Version,
 
         [Parameter()]
         [string]$ModuleBase
@@ -2396,8 +2511,10 @@ function Remove-ModuleVersionForced {
 
     $psHomeModulePath = Join-Path $PSHOME 'Modules'
     $outcome = @{ Success = $false; Method = $null; ErrorMessage = $null }
+    $rawVersion = [string]$Version
+    $parsedVersion = ConvertTo-ModuleVersion $Version
 
-    if (-not $PSCmdlet.ShouldProcess("$ModuleName v$Version", 'Remove module version')) {
+    if (-not $PSCmdlet.ShouldProcess("$ModuleName v$rawVersion", 'Remove module version')) {
         $outcome.Method = 'WhatIf'
         return $outcome
     }
@@ -2406,23 +2523,23 @@ function Remove-ModuleVersionForced {
     # and a filesystem delete can fail with "file in use" if it was ever imported.
     try {
         Get-Module -Name $ModuleName -ErrorAction SilentlyContinue |
-            Where-Object { $_.Version -eq $Version } |
+            Where-Object { $_.Version -eq $parsedVersion } |
             Remove-Module -Force -ErrorAction Stop
     }
     catch {
-        Write-Verbose "Could not unload $ModuleName v$Version from session: $($_.Exception.Message)"
+        Write-Verbose "Could not unload $ModuleName v$rawVersion from session: $($_.Exception.Message)"
     }
 
     # First attempt: standard, supported removal path
     try {
-        Uninstall-Module -Name $ModuleName -RequiredVersion $Version -Force -Confirm:$false -ErrorAction Stop
+        Uninstall-Module -Name $ModuleName -RequiredVersion $rawVersion -Force -Confirm:$false -ErrorAction Stop
         $outcome.Success = $true
         $outcome.Method = 'Uninstall-Module'
         return $outcome
     }
     catch {
         $uninstallError = $_.Exception.Message
-        Write-Verbose "Uninstall-Module failed for $ModuleName v$Version`: $uninstallError"
+        Write-Verbose "Uninstall-Module failed for $ModuleName v$rawVersion`: $uninstallError"
     }
 
     # Fallback: locate and delete the version folder directly. This covers modules that
@@ -2431,13 +2548,13 @@ function Remove-ModuleVersionForced {
     try {
         if (-not $ModuleBase) {
             $candidate = Get-Module -Name $ModuleName -ListAvailable -ErrorAction SilentlyContinue |
-                Where-Object { $_.Version -eq $Version } |
+                Where-Object { $_.Version -eq $parsedVersion } |
                 Select-Object -First 1
             $ModuleBase = $candidate.ModuleBase
         }
 
         if (-not $ModuleBase -or -not (Test-Path -LiteralPath $ModuleBase)) {
-            throw "Could not locate an on-disk path for $ModuleName v$Version"
+            throw "Could not locate an on-disk path for $ModuleName v$rawVersion"
         }
 
         if (Test-PathUnderDirectory -Path $ModuleBase -RootDirectory $psHomeModulePath) {
@@ -2558,22 +2675,27 @@ function Remove-OldModuleVersion {
         $removedVersionsList = [System.Collections.Generic.List[string]]::new()
 
         foreach ($versionToRemove in $versionsToRemove) {
+            $targetVersionString = if ($versionToRemove.PSObject.Properties['RawVersion'] -and $versionToRemove.RawVersion) {
+                [string]$versionToRemove.RawVersion
+            } else {
+                $versionToRemove.Version.ToString()
+            }
             try {
-                if (-not $PSCmdlet.ShouldProcess("$ModuleName v$($versionToRemove.Version)", 'Remove old module version')) {
+                if (-not $PSCmdlet.ShouldProcess("$ModuleName v$targetVersionString", 'Remove old module version')) {
                     continue
                 }
-                Write-Verbose "Removing $ModuleName version $($versionToRemove.Version)"
+                Write-Verbose "Removing $ModuleName version $targetVersionString"
 
                 if ($Force) {
-                    $forcedResult = Remove-ModuleVersionForced -ModuleName $ModuleName -Version $versionToRemove.Version -ModuleBase $versionToRemove.ModuleBase -Confirm:$false
+                    $forcedResult = Remove-ModuleVersionForced -ModuleName $ModuleName -Version $targetVersionString -ModuleBase $versionToRemove.ModuleBase -Confirm:$false
                     if (-not $forcedResult.Success) {
                         throw $forcedResult.ErrorMessage
                     }
-                    Write-ColorOutput "      ✅ Removed version $($versionToRemove.Version) (via $($forcedResult.Method))" -Type Process
+                    Write-ColorOutput "      ✅ Removed version $targetVersionString (via $($forcedResult.Method))" -Type Process
                 } else {
                     try {
-                        Uninstall-Module -Name $ModuleName -RequiredVersion $versionToRemove.Version -Confirm:$false -ErrorAction Stop
-                        Write-ColorOutput "      ✅ Removed version $($versionToRemove.Version)" -Type Process
+                        Uninstall-Module -Name $ModuleName -RequiredVersion $targetVersionString -Confirm:$false -ErrorAction Stop
+                        Write-ColorOutput "      ✅ Removed version $targetVersionString" -Type Process
                     }
                     catch {
                         if ($_.Exception.Message -notmatch 'Administrator rights are required') {
@@ -2583,25 +2705,25 @@ function Remove-OldModuleVersion {
                         # elevated session (observed under ConstrainedLanguage mode). The folder ACL
                         # is the real authority, so try deleting that exact version folder instead.
                         $uninstallError = $_.Exception.Message
-                        Write-Verbose "Uninstall-Module reported missing admin rights for $ModuleName v$($versionToRemove.Version); trying direct folder removal"
-                        $fallbackResult = Remove-ModuleVersionForced -ModuleName $ModuleName -Version $versionToRemove.Version -ModuleBase $versionToRemove.ModuleBase -Confirm:$false
+                        Write-Verbose "Uninstall-Module reported missing admin rights for $ModuleName v$targetVersionString; trying direct folder removal"
+                        $fallbackResult = Remove-ModuleVersionForced -ModuleName $ModuleName -Version $targetVersionString -ModuleBase $versionToRemove.ModuleBase -Confirm:$false
                         if (-not $fallbackResult.Success) {
                             throw "$uninstallError Direct folder removal also failed: $($fallbackResult.ErrorMessage)"
                         }
-                        Write-ColorOutput "      ✅ Removed version $($versionToRemove.Version) (via $($fallbackResult.Method))" -Type Process
+                        Write-ColorOutput "      ✅ Removed version $targetVersionString (via $($fallbackResult.Method))" -Type Process
                     }
                 }
 
-                $removedVersionsList.Add($versionToRemove.Version.ToString())
+                $removedVersionsList.Add($targetVersionString)
                 $result.RemovedCount++
             }
             catch {
                 $errorMsg = $_.Exception.Message
                 $result.ErrorMessage = (@($result.ErrorMessage, $errorMsg) | Where-Object { $_ }) -join '; '
-                Write-ColorOutput "      ⚠️ Could not remove version $($versionToRemove.Version): $errorMsg" -Type Warning
+                Write-ColorOutput "      ⚠️ Could not remove version $targetVersionString`: $errorMsg" -Type Warning
 
                 # Don't fail the entire operation if we can't remove one version
-                Write-Verbose "Continuing cleanup despite error removing version $($versionToRemove.Version)"
+                Write-Verbose "Continuing cleanup despite error removing version $targetVersionString"
             }
         }
 
@@ -2611,8 +2733,12 @@ function Remove-OldModuleVersion {
         }
 
         # Record kept versions
-        $result.KeptVersions = @($installedVersions | Where-Object { $_.Version.ToString() -notin $result.RemovedVersions } |
-            ForEach-Object { $_.Version.ToString() })
+        $result.KeptVersions = @($installedVersions | Where-Object {
+                $verStr = if ($_.PSObject.Properties['RawVersion'] -and $_.RawVersion) { [string]$_.RawVersion } else { $_.Version.ToString() }
+                $verStr -notin $result.RemovedVersions
+            } | ForEach-Object {
+                if ($_.PSObject.Properties['RawVersion'] -and $_.RawVersion) { [string]$_.RawVersion } else { $_.Version.ToString() }
+            })
 
         $result.Success = -not $result.ErrorMessage
 
@@ -2736,7 +2862,9 @@ function Remove-AllOldModuleVersion {
                     0
                 }
             } else {
-                $versionCount = @($cleanupEntries.Version | Select-Object -Unique).Count
+                $versionCount = @($cleanupEntries | ForEach-Object {
+                        if ($_.PSObject.Properties['RawVersion'] -and $_.RawVersion) { [string]$_.RawVersion } else { $_.Version.ToString() }
+                    } | Select-Object -Unique).Count
             }
 
             if ($versionCount -gt 1) {
@@ -3139,12 +3267,12 @@ function Start-ModuleProcessing {
                 # Call the existing function
                 $success = Install-ModuleWithProgress -ModuleName $module.Name -InstallParams $installParams -Operation $action
                 if ($success) {
-                    $verified = @(Get-InstalledModule -Name $module.Name -RequiredVersion $versionInfo.OnlineVersion -ErrorAction Stop |
-                        Where-Object { (ConvertTo-ModuleVersion $_.Version) -eq (ConvertTo-ModuleVersion $versionInfo.OnlineVersion) })
+                    Clear-ModuleCacheEntry -Name $module.Name
+                    $verified = @(Get-InstalledModuleCached -Name $module.Name -Refresh |
+                        Where-Object { (Compare-ModuleVersion -VersionA $_.Version -VersionB $versionInfo.OnlineVersion) -eq 0 })
                     if ($verified.Count -eq 0) {
                         throw "Installation did not produce $($module.Name) v$($versionInfo.OnlineVersion)."
                     }
-                    Clear-ModuleCacheEntry -Name $module.Name
                 }
                 $result.Success = $success
                 if (-not $success) { $result.ErrorMessage = $Script:LastInstallationError }
@@ -3519,8 +3647,21 @@ try {
         }
     }
 
-    # Build a single cached snapshot of all PowerShellGet-registered modules before checks/cleanup
-    Initialize-InstalledModuleCache
+    # Build a cached snapshot of PowerShellGet-registered modules before checks/cleanup.
+    # When -ForceVersionCleanup is off and we have a bounded scope, query only the relevant modules
+    # to avoid scanning every module on the machine.
+    $targetModuleNames = @($Script:FilteredModuleList | ForEach-Object { $_.Name })
+    if (-not $CheckOnly -and -not $SkipDeprecatedCleanup) {
+        $targetModuleNames += @($Script:DeprecatedModules | ForEach-Object { $_.Name })
+    }
+    if ($ForceVersionCleanup -or ('All' -in $ModuleScope)) {
+        Initialize-InstalledModuleCache
+    } else {
+        Initialize-InstalledModuleCache -ModuleNames $targetModuleNames
+    }
+
+    # Pre-fetch online module versions in a single batch call to avoid sequential Find-Module round-trips
+    Initialize-OnlineModuleCache -ModuleNames @($Script:FilteredModuleList | ForEach-Object { $_.Name }) -RepositoryName $Repository
 
     # Clean up deprecated modules first
     $Script:ProcessingFailureCount = 0

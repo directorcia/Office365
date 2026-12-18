@@ -91,22 +91,49 @@ function Get-ObjectPropertyValue {
     return $property.Value
 }
 
-function ConvertTo-SortableVersion {
+function ConvertTo-ModuleVersionKey {
+    <#
+    .SYNOPSIS
+        Converts a module version string (including SemVer prerelease and build metadata) into a sortable key.
+    #>
+    [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)]
+        [AllowNull()]
         $Value
     )
 
-    if ($Value -is [version]) {
-        return $Value
+    if ($null -eq $Value) {
+        return [PSCustomObject]@{ Base = [version]'0.0'; IsStable = 1; PreRelease = '' }
     }
 
-    $numeric = ([string]$Value -split '-')[0]
-    try {
-        return [version]$numeric
+    if ($Value -is [version]) {
+        return [PSCustomObject]@{ Base = $Value; IsStable = 1; PreRelease = '' }
     }
-    catch {
-        return [version]'0.0.0'
+
+    $raw = ([string]$Value).Trim()
+    $baseText = ($raw -split '[-+]', 2)[0]
+    $parsed = $null
+    if (-not [version]::TryParse($baseText, [ref]$parsed)) {
+        if ($baseText -match '^\d+$') {
+            $parsed = [version]::new([int]$baseText, 0)
+        }
+        else {
+            $parsed = [version]'0.0'
+        }
+    }
+
+    $preRelease = ''
+    $isStable = 1
+    if ($raw -match '^[^-+]+-([^+]+)') {
+        $preRelease = $Matches[1]
+        $isStable = 0
+    }
+
+    return [PSCustomObject]@{
+        Base       = $parsed
+        IsStable   = $isStable
+        PreRelease = $preRelease
     }
 }
 
@@ -123,7 +150,7 @@ function Get-InstalledModuleInventory {
         $ModuleName |
             Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
             ForEach-Object { $_.Trim() } |
-            Select-Object -Unique
+            Sort-Object -Unique
     )
 
     if ($requestedNames.Count -eq 0) {
@@ -163,7 +190,7 @@ function Get-OldPSModules {
     $results = New-Object System.Collections.Generic.List[object]
 
     try {
-        $installed = Get-InstalledModuleInventory -ModuleName $ModuleName
+        $installed = @(Get-InstalledModuleInventory -ModuleName $ModuleName)
     }
     catch {
         Write-ScriptMessage "Unable to read installed modules: $($_.Exception.Message)" -Type Error
@@ -180,53 +207,62 @@ function Get-OldPSModules {
     Write-ScriptMessage "[INFO] Modules discovered: $($grouped.Count)"
 
     $moduleCounter = 0
-    foreach ($group in $grouped) {
-        $moduleCounter++
-        Write-Progress -Activity "Inspecting PowerShell modules" -Status "Processing $($group.Name)" -PercentComplete (($moduleCounter / $grouped.Count) * 100)
+    try {
+        foreach ($group in $grouped) {
+            $moduleCounter++
+            Write-Progress -Activity "Inspecting PowerShell modules" -Status "Processing $($group.Name)" -PercentComplete ([int](($moduleCounter / $grouped.Count) * 100))
 
-        $sorted = @($group.Group | Sort-Object { ConvertTo-SortableVersion -Value $_.Version } -Descending)
-        $latest = $sorted[0]
-        $oldVersions = @()
-        if ($sorted.Count -gt 1) {
-            $oldVersions = @($sorted[1..($sorted.Count - 1)])
-        }
+            $sorted = @(
+                $group.Group | Sort-Object `
+                    @{ Expression = { (ConvertTo-ModuleVersionKey -Value $_.Version).Base }; Descending = $true }, `
+                    @{ Expression = { (ConvertTo-ModuleVersionKey -Value $_.Version).IsStable }; Descending = $true }, `
+                    @{ Expression = { (ConvertTo-ModuleVersionKey -Value $_.Version).PreRelease }; Descending = $true }
+            )
+            $latest = $sorted[0]
+            $oldVersions = @()
+            if ($sorted.Count -gt 1) {
+                $oldVersions = @($sorted[1..($sorted.Count - 1)])
+            }
 
-        Write-ScriptMessage "`n[INFO] $($group.Name) - $($sorted.Count) version(s), latest $($latest.Version)"
+            Write-ScriptMessage "`n[INFO] $($group.Name) - $($sorted.Count) version(s), latest $($latest.Version)"
 
-        if ($oldVersions.Count -eq 0) {
-            if ($ShowAll) {
+            if ($oldVersions.Count -eq 0) {
+                if ($ShowAll) {
+                    $results.Add([PSCustomObject]@{
+                        ModuleName        = $group.Name
+                        Version           = [string]$latest.Version
+                        LatestVersion     = [string]$latest.Version
+                        Status            = 'Current'
+                        Repository        = Get-ObjectPropertyValue -InputObject $latest -Name 'Repository'
+                        InstalledLocation = Get-ObjectPropertyValue -InputObject $latest -Name 'InstalledLocation'
+                        PublishedDate     = Get-ObjectPropertyValue -InputObject $latest -Name 'PublishedDate'
+                    })
+                }
+                else {
+                    Write-Host "  No older versions"
+                }
+
+                continue
+            }
+
+            foreach ($oldModule in $oldVersions) {
+                Write-Host "  - Old version: $($oldModule.Version)"
                 $results.Add([PSCustomObject]@{
                     ModuleName        = $group.Name
-                    Version           = [string]$latest.Version
+                    Version           = [string]$oldModule.Version
                     LatestVersion     = [string]$latest.Version
-                    Status            = 'Current'
-                    Repository        = Get-ObjectPropertyValue -InputObject $latest -Name 'Repository'
-                    InstalledLocation = Get-ObjectPropertyValue -InputObject $latest -Name 'InstalledLocation'
-                    PublishedDate     = Get-ObjectPropertyValue -InputObject $latest -Name 'PublishedDate'
+                    Status            = 'Outdated'
+                    Repository        = Get-ObjectPropertyValue -InputObject $oldModule -Name 'Repository'
+                    InstalledLocation = Get-ObjectPropertyValue -InputObject $oldModule -Name 'InstalledLocation'
+                    PublishedDate     = Get-ObjectPropertyValue -InputObject $oldModule -Name 'PublishedDate'
                 })
             }
-            else {
-                Write-Host "  No older versions"
-            }
-
-            continue
-        }
-
-        foreach ($oldModule in $oldVersions) {
-            Write-Host "  - Old version: $($oldModule.Version)"
-            $results.Add([PSCustomObject]@{
-                ModuleName        = $group.Name
-                Version           = [string]$oldModule.Version
-                LatestVersion     = [string]$latest.Version
-                Status            = 'Outdated'
-                Repository        = Get-ObjectPropertyValue -InputObject $oldModule -Name 'Repository'
-                InstalledLocation = Get-ObjectPropertyValue -InputObject $oldModule -Name 'InstalledLocation'
-                PublishedDate     = Get-ObjectPropertyValue -InputObject $oldModule -Name 'PublishedDate'
-            })
         }
     }
+    finally {
+        Write-Progress -Activity "Inspecting PowerShell modules" -Completed
+    }
 
-    Write-Progress -Activity "Inspecting PowerShell modules" -Completed
     return $results.ToArray()
 }
 
@@ -243,12 +279,11 @@ try {
         }
 
         $transcriptFile = Join-Path $LogDirectory ("psmodules-get-{0:yyyyMMdd-HHmmss}.txt" -f (Get-Date))
-        Start-Transcript -Path $transcriptFile | Out-Null
+        Start-Transcript -LiteralPath $transcriptFile | Out-Null
         $transcriptStarted = $true
         Write-ScriptMessage "Script activity logged at $transcriptFile" -Type Warning
     }
 
-    Clear-Host
     Write-ScriptMessage "Script started - Report PowerShell module versions`n" -Type System
     Write-ScriptMessage "[INFO] Checking PowerShell version"
     $ps = $PSVersionTable.PSVersion
@@ -286,7 +321,7 @@ try {
             New-Item -ItemType Directory -Path $exportDir -Force | Out-Null
         }
 
-        $moduleReport | Export-Csv -Path $OutputFile -NoTypeInformation -Encoding UTF8
+        $moduleReport | Export-Csv -LiteralPath $OutputFile -NoTypeInformation -Encoding UTF8
         Write-ScriptMessage "Results exported to $OutputFile"
     }
 
