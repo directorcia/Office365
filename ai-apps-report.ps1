@@ -1,5 +1,4 @@
-#requires -Version 5.1
-<#
+﻿<#
 .SYNOPSIS
     Inventories locally detectable AI applications and extensions on Windows.
 .DESCRIPTION
@@ -28,6 +27,8 @@
     HTTPS URL used by -UpdateCatalog to fetch the latest catalog JSON.
 .PARAMETER PassThru
     Emits a structured summary object containing the report path, counts, and findings.
+.PARAMETER NoBrowser
+    Alias of -NoLaunch. Saves the report without opening the browser.
 .EXAMPLE
     .\ai-apps-report.ps1
 .EXAMPLE
@@ -42,12 +43,17 @@
     CIAOPS - Provided as is, without warranty.
     Source - https://github.com/directorcia/Office365/blob/master/ai-apps-report.ps1
     Documentation - https://github.com/directorcia/Office365/wiki/Windows-AI-Application-Inventory
+    Version - 1.1 (2026-12-19)
     Windows PowerShell 5.1 or PowerShell 7 on Windows. No additional modules required.
     Run elevated for broader coverage of other users and Store packages.
 #>
+
+#Requires -Version 5.1
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingWriteHost', '', Justification = 'Interactive console inventory tool; coloured host output is the intended user interface.')]
 [CmdletBinding()]
 param(
     [string]$OutputPath = (Join-Path (Get-Location) ("AI-apps-{0}.html" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))),
+    [Alias('NoBrowser')]
     [switch]$NoLaunch,
     [switch]$Elevate,
     [string]$CatalogPath = (Join-Path $PSScriptRoot 'ai-apps-catalog.json'),
@@ -55,6 +61,9 @@ param(
     [string]$CatalogUri = 'https://raw.githubusercontent.com/directorcia/Office365/master/ai-apps-catalog.json',
     [switch]$PassThru
 )
+
+Set-StrictMode -Version 3.0
+$script:AiReportVersion = '1.1'
 
 $script:AiScriptPath = $PSCommandPath
 $script:AiCatalogPathExplicit = $PSBoundParameters.ContainsKey('CatalogPath')
@@ -147,6 +156,10 @@ $script:AiCatalogMeta = [pscustomobject]@{
 }
 
 function Reset-AiCatalog {
+    [CmdletBinding(SupportsShouldProcess)]
+    param()
+
+    if (-not $PSCmdlet.ShouldProcess('AI detection catalog', 'Reset to built-in rules')) { return }
     $script:AiProductCatalog = @($script:AiBuiltInProducts)
     $script:AiCliTools = @($script:AiDefaultCliTools)
     $script:AiKeywordPattern = $script:AiDefaultKeywordPattern
@@ -176,14 +189,14 @@ function Merge-AiCatalogData {
         $pattern = [string]$rawEntry['pattern']
         if (-not $pattern) { $pattern = [string]$rawEntry['Pattern'] }
         if (-not $product -or -not $pattern) {
-            if ($State) { Add-AiScanWarning $State "Catalog ($SourceLabel)" 'Skipped catalog entry with missing product or pattern.' }
+            if ($State) { Add-AiScanWarning -State $State -Source "Catalog ($SourceLabel)" -Message 'Skipped catalog entry with missing product or pattern.' }
             continue
         }
         try {
             $null = [regex]::new($pattern)
         }
         catch {
-            if ($State) { Add-AiScanWarning $State "Catalog ($SourceLabel)" "Invalid regex for '$product': $($_.Exception.Message)" }
+            if ($State) { Add-AiScanWarning -State $State -Source "Catalog ($SourceLabel)" -Message "Invalid regex for '$product': $($_.Exception.Message)" }
             continue
         }
         $normKey = $product.ToLowerInvariant()
@@ -216,7 +229,7 @@ function Merge-AiCatalogData {
             $keywordRegex = $candidateRegex
         }
         catch {
-            if ($State) { Add-AiScanWarning $State "Catalog ($SourceLabel)" "Invalid keywordPattern regex; keeping built-in pattern: $($_.Exception.Message)" }
+            if ($State) { Add-AiScanWarning -State $State -Source "Catalog ($SourceLabel)" -Message "Invalid keywordPattern regex; keeping built-in pattern: $($_.Exception.Message)" }
         }
     }
 
@@ -238,15 +251,30 @@ function Invoke-AiCatalogDownload {
     if ($Uri -notmatch '^https://') {
         throw "CatalogUri must use HTTPS: '$Uri'"
     }
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    $requestParams = @{
-        Uri = $Uri
-        UseBasicParsing = $true
-        TimeoutSec = 15
-        ErrorAction = 'Stop'
+    # Enable TLS 1.2 for this download only (Windows PowerShell 5.1 may default to older protocols), then restore.
+    $previousProtocol = $null
+    try {
+        $previousProtocol = [Net.ServicePointManager]::SecurityProtocol
+        [Net.ServicePointManager]::SecurityProtocol = $previousProtocol -bor [Net.SecurityProtocolType]::Tls12
     }
-    $response = Invoke-WebRequest @requestParams
-    return [string]$response.Content
+    catch {
+        $previousProtocol = $null
+    }
+    try {
+        $requestParams = @{
+            Uri = $Uri
+            UseBasicParsing = $true
+            TimeoutSec = 15
+            ErrorAction = 'Stop'
+        }
+        $response = Invoke-WebRequest @requestParams
+        return [string]$response.Content
+    }
+    finally {
+        if ($null -ne $previousProtocol) {
+            try { [Net.ServicePointManager]::SecurityProtocol = $previousProtocol } catch { $null = $_ }
+        }
+    }
 }
 
 function Initialize-AiCatalog {
@@ -262,7 +290,7 @@ function Initialize-AiCatalog {
     if ($RefreshOnline) {
         try {
             $rawRemote = Invoke-AiCatalogDownload -Uri $Uri
-            $parsedRemote = ConvertFrom-AiJson $rawRemote
+            $parsedRemote = ConvertFrom-AiJson -Json $rawRemote
             Merge-AiCatalogData -State $State -Parsed $parsedRemote -SourceLabel "Updated online ($Uri)"
             if ($Path) {
                 try {
@@ -275,14 +303,14 @@ function Initialize-AiCatalog {
                     $script:AiCatalogMeta.Source = "Updated online & cached ($resolvedSave)"
                 }
                 catch {
-                    if ($State) { Add-AiScanWarning $State 'Catalog cache' "Downloaded catalog applied in memory, but could not save to '$Path': $($_.Exception.Message)" }
+                    if ($State) { Add-AiScanWarning -State $State -Source 'Catalog cache' -Message "Downloaded catalog applied in memory, but could not save to '$Path': $($_.Exception.Message)" }
                 }
             }
             if ($State) { $State.Coverage.Add([pscustomobject]@{ Source = "AI catalog: $($script:AiCatalogMeta.Source)"; Status = "Loaded v$($script:AiCatalogMeta.Version) ($($script:AiCatalogMeta.RuleCount) rules)" }) }
             return $script:AiCatalogMeta
         }
         catch {
-            if ($State) { Add-AiScanWarning $State 'Catalog update' "Could not download catalog from '$Uri'; falling back to local/built-in catalog: $($_.Exception.Message)" }
+            if ($State) { Add-AiScanWarning -State $State -Source 'Catalog update' -Message "Could not download catalog from '$Uri'; falling back to local/built-in catalog: $($_.Exception.Message)" }
         }
     }
 
@@ -290,18 +318,18 @@ function Initialize-AiCatalog {
         $resolvedLocal = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
         if (Test-Path -LiteralPath $resolvedLocal -PathType Leaf -ErrorAction SilentlyContinue) {
             try {
-                $rawLocal = Get-Content -LiteralPath $resolvedLocal -Raw -ErrorAction Stop
-                $parsedLocal = ConvertFrom-AiJson $rawLocal
+                $rawLocal = Read-AiTextFile -Path $resolvedLocal
+                $parsedLocal = ConvertFrom-AiJson -Json $rawLocal
                 Merge-AiCatalogData -State $State -Parsed $parsedLocal -SourceLabel "Local JSON ($resolvedLocal)"
                 if ($State) { $State.Coverage.Add([pscustomobject]@{ Source = "AI catalog: $resolvedLocal"; Status = "Loaded v$($script:AiCatalogMeta.Version) ($($script:AiCatalogMeta.RuleCount) rules)" }) }
                 return $script:AiCatalogMeta
             }
             catch {
-                if ($State) { Add-AiScanWarning $State 'Catalog file' "Failed to load '$resolvedLocal'; using built-in catalog: $($_.Exception.Message)" }
+                if ($State) { Add-AiScanWarning -State $State -Source 'Catalog file' -Message "Failed to load '$resolvedLocal'; using built-in catalog: $($_.Exception.Message)" }
             }
         }
         elseif ($PathExplicit -and $State) {
-            Add-AiScanWarning $State 'Catalog file' "Specified CatalogPath '$resolvedLocal' was not found; using built-in catalog."
+            Add-AiScanWarning -State $State -Source 'Catalog file' -Message "Specified CatalogPath '$resolvedLocal' was not found; using built-in catalog."
         }
     }
 
@@ -374,10 +402,10 @@ function Invoke-AiElevation {
         [string]$CustomCatalogUri = ''
     )
 
-    $command = "& $(ConvertTo-AiPowerShellLiteral $ScriptPath) -OutputPath $(ConvertTo-AiPowerShellLiteral $ReportPath)"
-    if ($CustomCatalogPath) { $command += " -CatalogPath $(ConvertTo-AiPowerShellLiteral $CustomCatalogPath)" }
+    $command = "& $(ConvertTo-AiPowerShellLiteral -Value $ScriptPath) -OutputPath $(ConvertTo-AiPowerShellLiteral -Value $ReportPath)"
+    if ($CustomCatalogPath) { $command += " -CatalogPath $(ConvertTo-AiPowerShellLiteral -Value $CustomCatalogPath)" }
     if ($RefreshCatalog) { $command += ' -UpdateCatalog' }
-    if ($CustomCatalogUri) { $command += " -CatalogUri $(ConvertTo-AiPowerShellLiteral $CustomCatalogUri)" }
+    if ($CustomCatalogUri) { $command += " -CatalogUri $(ConvertTo-AiPowerShellLiteral -Value $CustomCatalogUri)" }
     if ($SkipLaunch) { $command += ' -NoLaunch' }
     if ($EmitResult) { $command += ' -PassThru' }
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
@@ -407,12 +435,12 @@ function Get-AiElevationGuidance {
     )
     if ($Elevated) { return }
 
-    $folderExpression = "(Join-Path $(ConvertTo-AiPowerShellLiteral (Split-Path -Parent $ReportPath)) ('AI-apps-admin-{0}.html' -f (Get-Date -Format 'yyyyMMdd-HHmmss')))"
-    $scriptLiteral = ConvertTo-AiPowerShellLiteral $ScriptPath
+    $folderExpression = "(Join-Path $(ConvertTo-AiPowerShellLiteral -Value (Split-Path -Parent $ReportPath)) ('AI-apps-admin-{0}.html' -f (Get-Date -Format 'yyyyMMdd-HHmmss')))"
+    $scriptLiteral = ConvertTo-AiPowerShellLiteral -Value $ScriptPath
     $extraArgs = ''
-    if ($CustomCatalogPath) { $extraArgs += " -CatalogPath $(ConvertTo-AiPowerShellLiteral $CustomCatalogPath)" }
+    if ($CustomCatalogPath) { $extraArgs += " -CatalogPath $(ConvertTo-AiPowerShellLiteral -Value $CustomCatalogPath)" }
     if ($RefreshCatalog) { $extraArgs += ' -UpdateCatalog' }
-    if ($CustomCatalogUri) { $extraArgs += " -CatalogUri $(ConvertTo-AiPowerShellLiteral $CustomCatalogUri)" }
+    if ($CustomCatalogUri) { $extraArgs += " -CatalogUri $(ConvertTo-AiPowerShellLiteral -Value $CustomCatalogUri)" }
     if ($SkipLaunch) { $extraArgs += ' -NoLaunch' }
     $command = "& $scriptLiteral -OutputPath $folderExpression$extraArgs"
     $elevateCommand = "& $scriptLiteral -OutputPath $folderExpression -Elevate$extraArgs"
@@ -438,10 +466,29 @@ function Invoke-AiSource {
         if ($State.Warnings.Count -gt $before) { $status = 'Partial' }
     }
     catch {
-        Add-AiScanWarning $State $Source $_.Exception.Message
+        Add-AiScanWarning -State $State -Source $Source -Message $_.Exception.Message
         $status = 'Partial / failed'
     }
     $State.Coverage.Add([pscustomobject]@{ Source = $Source; Status = $status })
+}
+
+function Read-AiTextFile {
+    param([string]$Path)
+    # Reads as UTF-8 (BOM detected automatically). Windows PowerShell 5.1 Get-Content defaults to the ANSI code page.
+    return [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)
+}
+
+function Get-AiMemberValue {
+    param($InputObject, [string]$Name)
+    # StrictMode-safe member lookup for JSON dictionaries, hashtables, registry and process objects.
+    if ($null -eq $InputObject -or -not $Name) { return $null }
+    if ($InputObject -is [System.Collections.IDictionary]) {
+        if ($InputObject.Contains($Name)) { return $InputObject[$Name] }
+        return $null
+    }
+    $property = $InputObject.PSObject.Properties[$Name]
+    if ($null -eq $property) { return $null }
+    return $property.Value
 }
 
 function ConvertFrom-AiJson {
@@ -458,16 +505,17 @@ function ConvertFrom-AiJson {
 
 function Get-AiManifestText {
     param($Manifest, [string]$Property, [string]$Directory)
-    $text = [string]$Manifest.$Property
+    $text = [string](Get-AiMemberValue -InputObject $Manifest -Name $Property)
     if ($text -match '^__MSG_(.+)__$') {
         $key = $Matches[1]
-        if (-not $Manifest.default_locale) {
+        $defaultLocale = [string](Get-AiMemberValue -InputObject $Manifest -Name "default_locale")
+        if (-not $defaultLocale) {
             throw "Localized $Property has no default_locale in $Directory"
         }
         $localeCandidates = @(
-            $Manifest.default_locale,
-            ([string]$Manifest.default_locale -replace '-', '_'),
-            ([string]$Manifest.default_locale -replace '_', '-'),
+            $defaultLocale,
+            ($defaultLocale -replace '-', '_'),
+            ($defaultLocale -replace '_', '-'),
             'en',
             'en_US',
             'en-US'
@@ -483,21 +531,21 @@ function Get-AiManifestText {
         if (-not $localePath) {
             throw "Localized $Property has no accessible messages.json in $Directory"
         }
-        $messages = ConvertFrom-AiJson (Get-Content -LiteralPath $localePath -Raw -ErrorAction Stop)
-        $text = [string]$messages[$key]['message']
+        $messages = ConvertFrom-AiJson -Json (Read-AiTextFile -Path $localePath)
+        $text = [string](Get-AiMemberValue -InputObject (Get-AiMemberValue -InputObject $messages -Name $key) -Name 'message')
         if (-not $text) { throw "Missing localized $Property key '$key' in $localePath" }
     }
     return $text
 }
 
-function Get-AiChromiumExtensionStates {
+function Get-AiChromiumExtensionState {
     param($State, [string]$ProfilePath)
     $states = @{}
     foreach ($fileName in @('Secure Preferences', 'Preferences')) {
         $prefPath = Join-Path $ProfilePath $fileName
         if (-not (Test-Path -LiteralPath $prefPath -PathType Leaf -ErrorAction Stop)) { continue }
         try {
-            $prefs = ConvertFrom-AiJson (Get-Content -LiteralPath $prefPath -Raw -ErrorAction Stop)
+            $prefs = ConvertFrom-AiJson -Json (Read-AiTextFile -Path $prefPath)
             if ($prefs -and $prefs['extensions'] -and $prefs['extensions']['settings']) {
                 $settings = $prefs['extensions']['settings']
                 foreach ($id in $settings.Keys) {
@@ -517,42 +565,42 @@ function Get-AiChromiumExtensionStates {
             }
         }
         catch {
-            Add-AiScanWarning $State $prefPath $_.Exception.Message
+            Add-AiScanWarning -State $State -Source $prefPath -Message $_.Exception.Message
         }
     }
     return $states
 }
 
 function Read-AiExtensionManifest {
-    param($State, [string]$Path, [string]$Browser, [string]$User, [string]$Profile, [string]$Id,
+    param($State, [string]$Path, [string]$Browser, [string]$User, [string]$ProfileName, [string]$Id,
         [string]$ExtensionStatus = 'Manifest present; enabled state unknown')
     try {
-        $manifest = ConvertFrom-AiJson (Get-Content -LiteralPath $Path -Raw -ErrorAction Stop)
+        $manifest = ConvertFrom-AiJson -Json (Read-AiTextFile -Path $Path)
         $directory = Split-Path -Parent $Path
-        $name = Get-AiManifestText $manifest 'name' $directory
-        $description = Get-AiManifestText $manifest 'description' $directory
-        Add-AiFinding -State $State -Name $name -Description $description -Version $manifest.version `
-            -Kind 'Browser extension' -User $User -Source "$Browser / $Profile" `
+        $name = Get-AiManifestText -Manifest $manifest -Property 'name' -Directory $directory
+        $description = Get-AiManifestText -Manifest $manifest -Property 'description' -Directory $directory
+        Add-AiFinding -State $State -Name $name -Description $description -Version ([string](Get-AiMemberValue -InputObject $manifest -Name 'version')) `
+            -Kind 'Browser extension' -User $User -Source "$Browser / $ProfileName" `
             -Location $Path -Id $Id -Status $ExtensionStatus
     }
     catch {
-        Add-AiScanWarning $State $Path $_.Exception.Message
+        Add-AiScanWarning -State $State -Source $Path -Message $_.Exception.Message
     }
 }
 
-function Read-AiChromiumExtensions {
+function Read-AiChromiumExtension {
     param($State, [string]$Root, [string]$Browser, [string]$User)
-    foreach ($profile in Get-ChildItem -LiteralPath $Root -Directory -ErrorAction Stop) {
-        $extensionRoot = Join-Path $profile.FullName 'Extensions'
+    foreach ($browserProfile in Get-ChildItem -LiteralPath $Root -Directory -ErrorAction Stop) {
+        $extensionRoot = Join-Path $browserProfile.FullName 'Extensions'
         if (-not (Test-Path -LiteralPath $extensionRoot -ErrorAction Stop)) { continue }
-        $extStates = Get-AiChromiumExtensionStates $State $profile.FullName
+        $extStates = Get-AiChromiumExtensionState -State $State -ProfilePath $browserProfile.FullName
         foreach ($extension in Get-ChildItem -LiteralPath $extensionRoot -Directory -ErrorAction Stop) {
             $status = 'Manifest present; enabled state unknown'
             if ($extStates.ContainsKey($extension.Name)) { $status = $extStates[$extension.Name] }
             foreach ($version in Get-ChildItem -LiteralPath $extension.FullName -Directory -ErrorAction Stop) {
                 $path = Join-Path $version.FullName 'manifest.json'
                 if (Test-Path -LiteralPath $path -ErrorAction Stop) {
-                    Read-AiExtensionManifest $State $path $Browser $User $profile.Name $extension.Name $status
+                    Read-AiExtensionManifest -State $State -Path $path -Browser $Browser -User $User -ProfileName $browserProfile.Name -Id $extension.Name -ExtensionStatus $status
                 }
             }
         }
@@ -560,27 +608,27 @@ function Read-AiChromiumExtensions {
     # Opera stores its default profile directly under the supplied root.
     $direct = Join-Path $Root 'Extensions'
     if (Test-Path -LiteralPath $direct -ErrorAction Stop) {
-        $extStates = Get-AiChromiumExtensionStates $State $Root
+        $extStates = Get-AiChromiumExtensionState -State $State -ProfilePath $Root
         foreach ($extension in Get-ChildItem -LiteralPath $direct -Directory -ErrorAction Stop) {
             $status = 'Manifest present; enabled state unknown'
             if ($extStates.ContainsKey($extension.Name)) { $status = $extStates[$extension.Name] }
             foreach ($version in Get-ChildItem -LiteralPath $extension.FullName -Directory -ErrorAction Stop) {
                 $path = Join-Path $version.FullName 'manifest.json'
                 if (Test-Path -LiteralPath $path -ErrorAction Stop) {
-                    Read-AiExtensionManifest $State $path $Browser $User 'Default' $extension.Name $status
+                    Read-AiExtensionManifest -State $State -Path $path -Browser $Browser -User $User -ProfileName 'Default' -Id $extension.Name -ExtensionStatus $status
                 }
             }
         }
     }
 }
 
-function Get-AiFirefoxExtensionStates {
+function Get-AiFirefoxExtensionState {
     param($State, [string]$ProfilePath)
     $states = @{}
     $extensionsJson = Join-Path $ProfilePath 'extensions.json'
     if (-not (Test-Path -LiteralPath $extensionsJson -PathType Leaf -ErrorAction Stop)) { return $states }
     try {
-        $parsed = ConvertFrom-AiJson (Get-Content -LiteralPath $extensionsJson -Raw -ErrorAction Stop)
+        $parsed = ConvertFrom-AiJson -Json (Read-AiTextFile -Path $extensionsJson)
         if ($parsed -and $parsed['addons']) {
             foreach ($addon in $parsed['addons']) {
                 $id = [string]$addon['id']
@@ -595,26 +643,26 @@ function Get-AiFirefoxExtensionStates {
         }
     }
     catch {
-        Add-AiScanWarning $State $extensionsJson $_.Exception.Message
+        Add-AiScanWarning -State $State -Source $extensionsJson -Message $_.Exception.Message
     }
     return $states
 }
 
-function Read-AiFirefoxExtensions {
+function Read-AiFirefoxExtension {
     param($State, [string]$Root, [string]$User, [string]$BrowserName = 'Firefox')
     Add-Type -AssemblyName System.IO.Compression -ErrorAction Stop
     Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
-    foreach ($profile in Get-ChildItem -LiteralPath $Root -Directory -ErrorAction Stop) {
-        $extensions = Join-Path $profile.FullName 'extensions'
+    foreach ($browserProfile in Get-ChildItem -LiteralPath $Root -Directory -ErrorAction Stop) {
+        $extensions = Join-Path $browserProfile.FullName 'extensions'
         if (-not (Test-Path -LiteralPath $extensions -ErrorAction Stop)) { continue }
-        $extStates = Get-AiFirefoxExtensionStates $State $profile.FullName
+        $extStates = Get-AiFirefoxExtensionState -State $State -ProfilePath $browserProfile.FullName
         foreach ($item in Get-ChildItem -LiteralPath $extensions -ErrorAction Stop) {
             if ($item.PSIsContainer) {
                 $manifestPath = Join-Path $item.FullName 'manifest.json'
                 if (Test-Path -LiteralPath $manifestPath -ErrorAction Stop) {
                     $status = 'Manifest present; enabled state unknown'
                     if ($extStates.ContainsKey($item.Name)) { $status = $extStates[$item.Name] }
-                    Read-AiExtensionManifest $State $manifestPath $BrowserName $User $profile.Name $item.Name $status
+                    Read-AiExtensionManifest -State $State -Path $manifestPath -Browser $BrowserName -User $User -ProfileName $browserProfile.Name -Id $item.Name -ExtensionStatus $status
                 }
             }
             elseif ($item.Extension -eq '.xpi') {
@@ -625,18 +673,19 @@ function Read-AiFirefoxExtensions {
                     $entry = $archive.GetEntry('manifest.json')
                     if ($null -eq $entry) { throw 'XPI has no manifest.json' }
                     $reader = New-Object System.IO.StreamReader($entry.Open())
-                    $manifest = ConvertFrom-AiJson $reader.ReadToEnd()
+                    $manifest = ConvertFrom-AiJson -Json $reader.ReadToEnd()
                     $reader.Dispose()
                     $reader = $null
                     $texts = @{}
                     foreach ($property in @('name', 'description')) {
-                        $text = [string]$manifest.$property
+                        $text = [string](Get-AiMemberValue -InputObject $manifest -Name $property)
                         if ($text -match '^__MSG_(.+)__$') {
                             $key = $Matches[1]
+                            $defaultLocale = [string](Get-AiMemberValue -InputObject $manifest -Name 'default_locale')
                             $localeCandidates = @(
-                                $manifest.default_locale,
-                                ([string]$manifest.default_locale -replace '-', '_'),
-                                ([string]$manifest.default_locale -replace '_', '-'),
+                                $defaultLocale,
+                                ($defaultLocale -replace '-', '_'),
+                                ($defaultLocale -replace '_', '-'),
                                 'en',
                                 'en_US',
                                 'en-US'
@@ -651,10 +700,10 @@ function Read-AiFirefoxExtensions {
                             }
                             if ($null -eq $localeEntry) { throw "Missing XPI localization for $property" }
                             $reader = New-Object System.IO.StreamReader($localeEntry.Open())
-                            $messages = ConvertFrom-AiJson $reader.ReadToEnd()
+                            $messages = ConvertFrom-AiJson -Json $reader.ReadToEnd()
                             $reader.Dispose()
                             $reader = $null
-                            $text = [string]$messages[$key]['message']
+                            $text = [string](Get-AiMemberValue -InputObject (Get-AiMemberValue -InputObject $messages -Name $key) -Name 'message')
                             if (-not $text) { throw "Missing XPI localization key '$key'" }
                         }
                         $texts[$property] = $text
@@ -662,11 +711,11 @@ function Read-AiFirefoxExtensions {
                     $status = 'Manifest present; enabled state unknown'
                     if ($extStates.ContainsKey($item.BaseName)) { $status = $extStates[$item.BaseName] }
                     Add-AiFinding -State $State -Name $texts.name -Description $texts.description `
-                        -Version $manifest.version -Kind 'Browser extension' -User $User `
-                        -Source "$BrowserName / $($profile.Name)" -Location $item.FullName -Id $item.BaseName `
+                        -Version ([string](Get-AiMemberValue -InputObject $manifest -Name 'version')) -Kind 'Browser extension' -User $User `
+                        -Source "$BrowserName / $($browserProfile.Name)" -Location $item.FullName -Id $item.BaseName `
                         -Status $status
                 }
-                catch { Add-AiScanWarning $State $item.FullName $_.Exception.Message }
+                catch { Add-AiScanWarning -State $State -Source $item.FullName -Message $_.Exception.Message }
                 finally {
                     if ($null -ne $reader) { $reader.Dispose() }
                     if ($null -ne $archive) { $archive.Dispose() }
@@ -676,7 +725,7 @@ function Read-AiFirefoxExtensions {
     }
 }
 
-function Read-AiShortcuts {
+function Read-AiShortcut {
     param($State, [string]$Root, [string]$User, [string]$SourceLabel)
     if (-not (Test-Path -LiteralPath $Root -PathType Container -ErrorAction Stop)) { return }
     $shell = New-Object -ComObject WScript.Shell -ErrorAction Stop
@@ -702,7 +751,7 @@ function Read-AiShortcuts {
                 Add-AiFinding -State $State -Name $lnk.BaseName -Description "$desc $arguments" -Version '' `
                     -Kind $kind -User $User -Source $SourceLabel -Location $location -Status $status
             }
-            catch { Add-AiScanWarning $State $lnk.FullName $_.Exception.Message }
+            catch { Add-AiScanWarning -State $State -Source $lnk.FullName -Message $_.Exception.Message }
             finally {
                 if ($null -ne $shortcut) {
                     [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($shortcut)
@@ -721,16 +770,18 @@ function Read-AiUninstallKey {
     foreach ($key in Get-ChildItem -LiteralPath $Path -ErrorAction Stop) {
         try {
             $app = Get-ItemProperty -LiteralPath $key.PSPath -ErrorAction Stop
-            if ($app.DisplayName) {
-                $description = @($app.Publisher, $app.Comments, $app.Comment) |
+            $displayName = [string](Get-AiMemberValue -InputObject $app -Name 'DisplayName')
+            if ($displayName) {
+                $description = @('Publisher', 'Comments', 'Comment') |
+                    ForEach-Object { [string](Get-AiMemberValue -InputObject $app -Name $_) } |
                     Where-Object { $_ } |
                     Select-Object -Unique
-                Add-AiFinding -State $State -Name $app.DisplayName -Version $app.DisplayVersion `
+                Add-AiFinding -State $State -Name $displayName -Version ([string](Get-AiMemberValue -InputObject $app -Name 'DisplayVersion')) `
                     -Kind 'Installed application' -User $User -Source 'Uninstall registry' `
                     -Location $key.Name -Id $key.PSChildName -Description ($description -join ' ')
             }
         }
-        catch { Add-AiScanWarning $State $key.Name $_.Exception.Message }
+        catch { Add-AiScanWarning -State $State -Source $key.Name -Message $_.Exception.Message }
     }
 }
 
@@ -765,14 +816,16 @@ function Get-AiDeviceInventory {
         -ReportPath $ReportPath -SkipLaunch:$SkipLaunch -CustomCatalogPath $guidanceCustomCatalog `
         -RefreshCatalog:$RefreshCatalog -CustomCatalogUri $guidanceCustomUri
     if ($guidance) {
-        Add-AiScanWarning $state 'Permissions' $guidance
+        Add-AiScanWarning -State $state -Source 'Permissions' -Message $guidance
     }
     $profiles = New-Object 'System.Collections.Generic.List[object]'
-    Invoke-AiSource $state 'Windows user profiles' {
+    Invoke-AiSource -State $state -Source 'Windows user profiles' -Action {
         foreach ($key in Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -ErrorAction Stop) {
             $value = Get-ItemProperty -LiteralPath $key.PSPath -ErrorAction Stop
             if ($key.PSChildName -notmatch '^S-1-(?:5-21|12-1)-') { continue }
-            $path = [Environment]::ExpandEnvironmentVariables($value.ProfileImagePath)
+            $imagePath = [string](Get-AiMemberValue -InputObject $value -Name 'ProfileImagePath')
+            if (-not $imagePath) { continue }
+            $path = [Environment]::ExpandEnvironmentVariables($imagePath)
             $profiles.Add([pscustomobject]@{ Path = $path; Sid = $key.PSChildName; User = (Split-Path $path -Leaf) })
         }
     }
@@ -787,22 +840,22 @@ function Get-AiDeviceInventory {
             'HKCU:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')) {
         $user = 'All users'
         if ($path.StartsWith('HKCU:')) { $user = $env:USERNAME }
-        Invoke-AiSource $state $path { Read-AiUninstallKey $state $path $user }
+        Invoke-AiSource -State $state -Source $path -Action { Read-AiUninstallKey -State $state -Path $path -User $user }
     }
-    foreach ($profile in $profiles) {
-        if ($profile.Sid -eq $identity.User.Value) { continue }
-        Invoke-AiSource $state "User registry: $($profile.User)" {
-            $hive = "Registry::HKEY_USERS\$($profile.Sid)"
+    foreach ($userProfile in $profiles) {
+        if ($userProfile.Sid -eq $identity.User.Value) { continue }
+        Invoke-AiSource -State $state -Source "User registry: $($userProfile.User)" -Action {
+            $hive = "Registry::HKEY_USERS\$($userProfile.Sid)"
             if (Test-Path -LiteralPath $hive -ErrorAction Stop) {
                 foreach ($relative in @('Software\Microsoft\Windows\CurrentVersion\Uninstall',
                         'Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')) {
-                    Read-AiUninstallKey $state "$hive\$relative" $profile.User
+                    Read-AiUninstallKey -State $state -Path "$hive\$relative" -User $userProfile.User
                 }
             }
-            else { Add-AiScanWarning $state $profile.User 'User registry hive is not loaded; per-user uninstall entries were not scanned.' }
+            else { Add-AiScanWarning -State $state -Source $userProfile.User -Message 'User registry hive is not loaded; per-user uninstall entries were not scanned.' }
         }
     }
-    Invoke-AiSource $state 'Microsoft Store packages' {
+    Invoke-AiSource -State $state -Source 'Microsoft Store packages' -Action {
         if ($elevated) { $packages = @(Get-AppxPackage -AllUsers -ErrorAction Stop) }
         else { $packages = @(Get-AppxPackage -ErrorAction Stop) }
         foreach ($package in $packages) {
@@ -810,26 +863,27 @@ function Get-AiDeviceInventory {
             if ($elevated) { $user = 'All users (package inventory)' }
             Add-AiFinding -State $state -Name $package.Name -Version ([string]$package.Version) `
                 -Kind 'Store application' -User $user -Source 'Appx package inventory' `
-                -Location $package.InstallLocation -Id $package.PackageFullName -Description ''
+                -Location ([string](Get-AiMemberValue -InputObject $package -Name 'InstallLocation')) -Id ([string](Get-AiMemberValue -InputObject $package -Name 'PackageFullName')) -Description ''
         }
     }
 
     Write-Host "  [2/6] Running processes" -ForegroundColor Cyan
-    Invoke-AiSource $state 'Running processes' {
+    Invoke-AiSource -State $state -Source 'Running processes' -Action {
         foreach ($process in Get-Process -ErrorAction Stop) {
             # Process names remain usable even when executable metadata is unavailable.
             $path = ''
             $version = ''
             $description = ''
             try {
-                $path = $process.Path
+                $path = [string](Get-AiMemberValue -InputObject $process -Name 'Path')
                 if ($path) {
-                    $description = $process.FileVersionInfo.FileDescription
-                    $version = $process.FileVersionInfo.FileVersion
+                    $versionInfo = Get-AiMemberValue -InputObject $process -Name 'FileVersionInfo'
+                    $description = [string](Get-AiMemberValue -InputObject $versionInfo -Name 'FileDescription')
+                    $version = [string](Get-AiMemberValue -InputObject $versionInfo -Name 'FileVersion')
                 }
             }
             catch {
-                Add-AiScanWarning $state "Process $($process.Id) / $($process.ProcessName)" $_.Exception.Message
+                Add-AiScanWarning -State $state -Source "Process $($process.Id) / $($process.ProcessName)" -Message $_.Exception.Message
             }
             Add-AiFinding -State $state -Name $process.ProcessName -Description $description -Version $version `
                 -Kind 'Running process' -User 'Owner not queried' -Source 'Process snapshot' `
@@ -843,16 +897,16 @@ function Get-AiDeviceInventory {
         @{ Path = ${env:ProgramFiles(x86)}; User = 'All users' },
         @{ Path = $env:ProgramData; User = 'All users' }
     )
-    foreach ($profile in $profiles) {
+    foreach ($userProfile in $profiles) {
         foreach ($sub in @('AppData\Local\Programs', 'AppData\Local', 'Applications', 'Desktop', 'Downloads')) {
-            $portableRoots += @{ Path = (Join-Path $profile.Path $sub); User = $profile.User }
+            $portableRoots += @{ Path = (Join-Path $userProfile.Path $sub); User = $userProfile.User }
         }
     }
     $seenRoots = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($entry in $portableRoots) {
         $root = $entry.Path
         if (-not $root -or -not $seenRoots.Add($root)) { continue }
-        Invoke-AiSource $state "Application location: $root" {
+        Invoke-AiSource -State $state -Source "Application location: $root" -Action {
             if (Test-Path -LiteralPath $root -ErrorAction Stop) {
                 foreach ($item in Get-ChildItem -LiteralPath $root -ErrorAction Stop) {
                     if (-not $item.PSIsContainer -and $item.Extension -ne '.exe') { continue }
@@ -863,7 +917,7 @@ function Get-AiDeviceInventory {
             }
         }
     }
-    Invoke-AiSource $state 'AI command-line tools on PATH' {
+    Invoke-AiSource -State $state -Source 'AI command-line tools on PATH' -Action {
         foreach ($name in $script:AiCliTools) {
             $commands = @(Get-Command -Name $name -CommandType Application -ErrorAction SilentlyContinue)
             foreach ($command in $commands) {
@@ -878,13 +932,13 @@ function Get-AiDeviceInventory {
 
     Write-Host "  [4/6] Start Menu and browser web app shortcuts" -ForegroundColor Cyan
     $commonStartMenu = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs'
-    Invoke-AiSource $state "Start Menu: All users" {
-        Read-AiShortcuts $state $commonStartMenu 'All users' 'Common Start Menu'
+    Invoke-AiSource -State $state -Source "Start Menu: All users" -Action {
+        Read-AiShortcut -State $state -Root $commonStartMenu -User 'All users' -SourceLabel 'Common Start Menu'
     }
-    foreach ($profile in $profiles) {
-        $userStartMenu = Join-Path $profile.Path 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs'
-        Invoke-AiSource $state "Start Menu: $($profile.User)" {
-            Read-AiShortcuts $state $userStartMenu $profile.User 'User Start Menu'
+    foreach ($userProfile in $profiles) {
+        $userStartMenu = Join-Path $userProfile.Path 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs'
+        Invoke-AiSource -State $state -Source "Start Menu: $($userProfile.User)" -Action {
+            Read-AiShortcut -State $state -Root $userStartMenu -User $userProfile.User -SourceLabel 'User Start Menu'
         }
     }
 
@@ -905,12 +959,12 @@ function Get-AiDeviceInventory {
         @{ Name = 'Opera'; Path = 'AppData\Roaming\Opera Software\Opera Stable' },
         @{ Name = 'Opera GX'; Path = 'AppData\Roaming\Opera Software\Opera GX Stable' }
     )
-    foreach ($profile in $profiles) {
+    foreach ($userProfile in $profiles) {
         foreach ($browser in $browsers) {
-            $root = Join-Path $profile.Path $browser.Path
-            Invoke-AiSource $state "$($browser.Name): $($profile.User)" {
+            $root = Join-Path $userProfile.Path $browser.Path
+            Invoke-AiSource -State $state -Source "$($browser.Name): $($userProfile.User)" -Action {
                 if (Test-Path -LiteralPath $root -ErrorAction Stop) {
-                    Read-AiChromiumExtensions $state $root $browser.Name $profile.User
+                    Read-AiChromiumExtension -State $state -Root $root -Browser $browser.Name -User $userProfile.User
                 }
             }
         }
@@ -918,34 +972,35 @@ function Get-AiDeviceInventory {
             @{ Name = 'Firefox'; Path = 'AppData\Roaming\Mozilla\Firefox\Profiles' },
             @{ Name = 'Zen Browser'; Path = 'AppData\Roaming\zen\Profiles' }
         )) {
-            $root = Join-Path $profile.Path $ffVariant.Path
-            Invoke-AiSource $state "$($ffVariant.Name): $($profile.User)" {
+            $root = Join-Path $userProfile.Path $ffVariant.Path
+            Invoke-AiSource -State $state -Source "$($ffVariant.Name): $($userProfile.User)" -Action {
                 if (Test-Path -LiteralPath $root -ErrorAction Stop) {
-                    Read-AiFirefoxExtensions $state $root $profile.User $ffVariant.Name
+                    Read-AiFirefoxExtension -State $state -Root $root -User $userProfile.User -BrowserName $ffVariant.Name
                 }
             }
         }
     }
 
     Write-Host "  [6/6] Code editor extensions" -ForegroundColor Cyan
-    foreach ($profile in $profiles) {
+    foreach ($userProfile in $profiles) {
         foreach ($relative in @('.vscode\extensions', '.vscode-insiders\extensions', '.cursor\extensions', '.windsurf\extensions', '.trae\extensions')) {
-            $root = Join-Path $profile.Path $relative
-            Invoke-AiSource $state "Editor extensions: $root" {
+            $root = Join-Path $userProfile.Path $relative
+            Invoke-AiSource -State $state -Source "Editor extensions: $root" -Action {
                 if (-not (Test-Path -LiteralPath $root -ErrorAction Stop)) { return }
                 foreach ($directory in Get-ChildItem -LiteralPath $root -Directory -ErrorAction Stop) {
                     $path = Join-Path $directory.FullName 'package.json'
                     if (-not (Test-Path -LiteralPath $path -ErrorAction Stop)) { continue }
                     try {
-                        $manifest = ConvertFrom-AiJson (Get-Content -LiteralPath $path -Raw -ErrorAction Stop)
-                        $name = $manifest.displayName
-                        if (-not $name -or $name -match '^%.*%$') { $name = $manifest.name }
-                        $id = "$($manifest.publisher).$($manifest.name)"
-                        Add-AiFinding -State $state -Name $name -Description "$id $($manifest.description)" `
-                            -Version $manifest.version -Kind 'Editor extension' -User $profile.User `
+                        $manifest = ConvertFrom-AiJson -Json (Read-AiTextFile -Path $path)
+                        $name = [string](Get-AiMemberValue -InputObject $manifest -Name 'displayName')
+                        $manifestName = [string](Get-AiMemberValue -InputObject $manifest -Name 'name')
+                        if (-not $name -or $name -match '^%.*%$') { $name = $manifestName }
+                        $id = "$(Get-AiMemberValue -InputObject $manifest -Name 'publisher').$manifestName"
+                        Add-AiFinding -State $state -Name $name -Description "$id $(Get-AiMemberValue -InputObject $manifest -Name 'description')" `
+                            -Version ([string](Get-AiMemberValue -InputObject $manifest -Name 'version')) -Kind 'Editor extension' -User $userProfile.User `
                             -Source $relative -Location $path -Id $id -Status 'Files present; enabled state unknown'
                     }
-                    catch { Add-AiScanWarning $state $path $_.Exception.Message }
+                    catch { Add-AiScanWarning -State $state -Source $path -Message $_.Exception.Message }
                 }
             }
         }
@@ -1227,8 +1282,14 @@ function Invoke-AiDeviceReport {
     if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
         throw 'This script supports Windows devices only.'
     }
+    if (-not $Path) {
+        throw 'OutputPath must not be empty.'
+    }
+    if ((Test-Path -LiteralPath $Path -PathType Container -ErrorAction SilentlyContinue) -or $Path.EndsWith('\') -or $Path.EndsWith('/')) {
+        $Path = Join-Path -Path $Path -ChildPath ("AI-apps-{0}.html" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    }
     if ([IO.Path]::GetExtension($Path) -notin @('.html', '.htm')) {
-        throw 'OutputPath must end in .html or .htm.'
+        throw 'OutputPath must end in .html or .htm (or be an existing folder).'
     }
     $fullPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
     if ($RequestElevation -and -not (Test-AiIsElevated)) {
@@ -1267,7 +1328,7 @@ function Invoke-AiDeviceReport {
     if (-not (Test-Path -LiteralPath $parent -ErrorAction Stop)) {
         New-Item -ItemType Directory -Path $parent -Force -ErrorAction Stop | Out-Null
     }
-    $html = ConvertTo-AiHtml $inventory $env:COMPUTERNAME $started (Get-Date)
+    $html = ConvertTo-AiHtml -Inventory $inventory -Device $env:COMPUTERNAME -Started $started -Finished (Get-Date)
     [IO.File]::WriteAllText($fullPath, $html, (New-Object System.Text.UTF8Encoding($true)))
     if ($inventory.Findings.Count -gt 0) {
         Write-Host "`n  Summary by evidence type:" -ForegroundColor Cyan
@@ -1296,6 +1357,13 @@ function Invoke-AiDeviceReport {
     }
     return $summary
 }
+
+# Backward-compatible aliases for the previous plural function names.
+Set-Alias -Name Get-AiChromiumExtensionStates -Value Get-AiChromiumExtensionState -Scope Script
+Set-Alias -Name Read-AiChromiumExtensions -Value Read-AiChromiumExtension -Scope Script
+Set-Alias -Name Get-AiFirefoxExtensionStates -Value Get-AiFirefoxExtensionState -Scope Script
+Set-Alias -Name Read-AiFirefoxExtensions -Value Read-AiFirefoxExtension -Scope Script
+Set-Alias -Name Read-AiShortcuts -Value Read-AiShortcut -Scope Script
 
 if ($MyInvocation.InvocationName -ne '.') {
     $result = Invoke-AiDeviceReport -Path $OutputPath -SkipLaunch:$NoLaunch -RequestElevation:$Elevate `
