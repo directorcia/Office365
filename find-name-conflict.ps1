@@ -1,901 +1,988 @@
-<#
+﻿<#
 .SYNOPSIS
-    Ultra-deep diagnostic to find why a mailbox name/alias is blocked
-    
+    Ultra-deep diagnostic to find why a mailbox name or alias is blocked in Exchange Online.
+
 .DESCRIPTION
-    This script performs an exhaustive search to find ANY occurrence of a name/alias
-    in Exchange Online and Azure AD that could be blocking mailbox creation.
-    
-    It checks for conflicts in:
-    - Display names, Names, Aliases (mailNickname)
-    - Soft-deleted mailboxes
-    - Azure AD user accounts
-    - Distribution groups and Microsoft 365 Groups
-    - Mail contacts, mail users, remote mailboxes
-    - System mailboxes and public folder mailboxes
-    
+    Performs an exhaustive read-only search across Exchange Online and Entra ID (via Get-User)
+    to identify any object or email address blocking mailbox creation.
+
+    Checks for conflicts in:
+    - All Exchange Online recipients (DisplayName, Name, Alias, PrimarySmtpAddress, proxy EmailAddresses)
+    - Soft-deleted mailboxes (critical)
+    - Inactive mailboxes
+    - Deep EXO mailbox scan (Get-EXOMailbox)
+    - Distribution groups, Microsoft 365 (Unified) groups, Dynamic distribution groups
+    - Mail contacts, mail users, and hybrid remote mailboxes
+    - System/arbitration and public folder mailboxes
+    - Entra ID (Azure AD) synced users via Get-User
+    - Server-side exact Get-Recipient OPATH filter checks
+    - Optional New-Mailbox -Shared -WhatIf simulation
+
 .PARAMETER SearchName
-    Optional. The name/alias to search for. If not provided, you'll be prompted to enter it.
-    
+    Optional. The name or alias to search for. If omitted and -NoPrompt is not set, you will be prompted.
+
 .PARAMETER DomainName
-    Optional. Your organization's domain name (e.g., 'contoso.com'). If not provided, you'll be prompted.
-    Used for generating suggested email addresses and mailbox creation commands.
-    
+    Optional. Your organization's domain name (e.g., 'contoso.com'). If omitted, automatically detects
+    the default accepted domain from Exchange Online (or prompts in interactive mode).
+
+.PARAMETER ExportPath
+    Optional. Custom path for exporting findings as Clixml (.xml). Defaults to a timestamped file
+    in the system temp directory.
+
+.PARAMETER SkipExport
+    Skip exporting findings to an XML file.
+
+.PARAMETER SkipWhatIf
+    Skip the simulated New-Mailbox -Shared -WhatIf check.
+
+.PARAMETER NoPrompt
+    Run non-interactively without Read-Host prompts (requires -SearchName).
+
+.PARAMETER PassThru
+    Return the diagnostic finding objects to the PowerShell pipeline.
+
 .EXAMPLE
     .\find-name-conflict.ps1
-    Interactive mode - prompts for both name and domain
-    
+    Interactive mode - prompts for name and domain.
+
 .EXAMPLE
     .\find-name-conflict.ps1 -SearchName "sales" -DomainName "contoso.com"
-    
+
 .EXAMPLE
-    .\find-name-conflict.ps1 -SearchName "sales"
-    Prompts only for domain name
-    
+    .\find-name-conflict.ps1 -SearchName "sales" -NoPrompt -SkipWhatIf -PassThru
+    Headless read-only check returning findings to the pipeline.
+
 .NOTES
-    Author: Created for CIAOPS
-    Date: 2025-10-14
-    Version: 2.0
-    
+    Author: CIAOPS
+    Date: 18-12-2026
+    Version: 3.0
+
 .LINK
     https://github.com/directorcia/Office365/wiki/Find-Name-Conflict-%E2%80%90-Shared-Mailbox-Diagnostic-Tool
+
+.LINK
+    https://github.com/directorcia/Office365/blob/master/find-name-conflict.ps1
 #>
 
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$SearchName,
-    
-    [Parameter(Mandatory=$false)]
-    [string]$DomainName
+
+    [Parameter(Mandatory = $false)]
+    [string]$DomainName,
+
+    [Parameter(Mandatory = $false)]
+    [string]$ExportPath,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$SkipExport,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$SkipWhatIf,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$NoPrompt,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$PassThru
 )
 
-Write-Host "`n╔════════════════════════════════════════════════════════════════════════════════╗" -ForegroundColor Cyan
-Write-Host "║                    SHARED MAILBOX CONFLICT DIAGNOSTIC                         ║" -ForegroundColor Cyan
-Write-Host "╚════════════════════════════════════════════════════════════════════════════════╝" -ForegroundColor Cyan
+Set-StrictMode -Version 3.0
 
-# Prompt for search name if not provided
-if ([string]::IsNullOrWhiteSpace($SearchName)) {
-    Write-Host "`n"
-    Write-Host "This script will help you troubleshoot why a mailbox name cannot be created." -ForegroundColor Yellow
-    Write-Host "It searches for conflicts across Exchange Online and Azure AD.`n" -ForegroundColor Yellow
-    
-    Write-Host "Common error: " -ForegroundColor White -NoNewline
-    Write-Host """The name is already being used. Please try another name.""`n" -ForegroundColor Red
-    
-    do {
-        Write-Host "Enter the name/alias you're trying to create " -ForegroundColor Cyan -NoNewline
-        Write-Host "(e.g., 'treasurer', 'sales', 'info'): " -ForegroundColor White -NoNewline
-        $SearchName = Read-Host
-        
-        if ([string]::IsNullOrWhiteSpace($SearchName)) {
-            Write-Host "  ✗ Name cannot be empty. Please try again.`n" -ForegroundColor Red
-        }
-    } while ([string]::IsNullOrWhiteSpace($SearchName))
-    
-    Write-Host "`n"
+$script:findings = @()
+$script:checkNumber = 0
+
+function Write-ConsoleLine {
+    param(
+        [AllowEmptyString()]
+        [string]$Message = ""
+    )
+
+    Write-Information -MessageData $Message -InformationAction Continue
 }
-
-# Prompt for domain name if not provided
-if ([string]::IsNullOrWhiteSpace($DomainName)) {
-    Write-Host "Enter your domain name " -ForegroundColor Cyan -NoNewline
-    Write-Host "(e.g., 'contoso.com', 'company.org'): " -ForegroundColor White -NoNewline
-    $DomainName = Read-Host
-    
-    # If still empty, try to get from Exchange Online
-    if ([string]::IsNullOrWhiteSpace($DomainName)) {
-        try {
-            $defaultDomain = Get-AcceptedDomain -ErrorAction SilentlyContinue | Where-Object { $_.Default -eq $true } | Select-Object -ExpandProperty DomainName
-            if ($defaultDomain) {
-                $DomainName = $defaultDomain
-                Write-Host "  Using default domain from Exchange Online: $DomainName" -ForegroundColor Green
-            } else {
-                $DomainName = "yourdomain.com"
-                Write-Host "  ⚠ Could not determine domain. Using placeholder: $DomainName" -ForegroundColor Yellow
-            }
-        } catch {
-            $DomainName = "yourdomain.com"
-            Write-Host "  ⚠ Could not determine domain. Using placeholder: $DomainName" -ForegroundColor Yellow
-        }
-    }
-    
-    Write-Host "`n"
-}
-
-Write-Host "`nSearching for: '$SearchName' (case-insensitive)" -ForegroundColor Yellow
-Write-Host "Domain: $DomainName" -ForegroundColor Yellow
-Write-Host "This may take several minutes...`n" -ForegroundColor Gray
-
-$findings = @()
-$checkNumber = 0
 
 function Write-Check {
     param([string]$Message)
+
     $script:checkNumber++
-    Write-Host "`n[$script:checkNumber] " -ForegroundColor Cyan -NoNewline
-    Write-Host $Message -ForegroundColor White
-    Write-Host ("─" * 80) -ForegroundColor DarkGray
+    Write-ConsoleLine ""
+    Write-ConsoleLine "[$script:checkNumber] $Message"
+    Write-ConsoleLine ("-" * 80)
 }
 
 function Write-Finding {
     param(
         [string]$Type,
         [string]$Details,
-        [object]$Object
+        [object]$Object,
+        [bool]$IsCritical = $false
     )
-    Write-Host "  ► FOUND: " -ForegroundColor Red -NoNewline
-    Write-Host "$Type - $Details" -ForegroundColor Yellow
-    
+
+    Write-ConsoleLine "  > FOUND: $Type - $Details"
     $script:findings += [PSCustomObject]@{
-        Type = $Type
-        Details = $Details
-        Object = $Object
+        Type       = $Type
+        Details    = $Details
+        IsCritical = $IsCritical
+        Object     = $Object
     }
 }
 
-# Verify connection
-Write-Check "Verifying Exchange Online Connection"
-try {
-    $orgConfig = Get-OrganizationConfig -ErrorAction Stop
-    Write-Host "  ✓ Connected to: $($orgConfig.Name)" -ForegroundColor Green
-} catch {
-    Write-Host "  ✗ Not connected to Exchange Online" -ForegroundColor Red
-    Write-Host "  Attempting to connect..." -ForegroundColor Yellow
-    
+function Get-ObjectPropertyValue {
+    param(
+        [object]$InputObject,
+        [string]$PropertyName
+    )
+
+    if ($null -eq $InputObject) { return $null }
+
+    if ($InputObject -is [System.Collections.IDictionary]) {
+        if ($InputObject.Contains($PropertyName)) {
+            return $InputObject[$PropertyName]
+        }
+        return $null
+    }
+
+    $prop = $InputObject.PSObject.Properties[$PropertyName]
+    if ($null -ne $prop) {
+        return $prop.Value
+    }
+    return $null
+}
+
+function Test-WordBoundaryMatch {
+    param(
+        [object]$Text,
+        [string]$Term
+    )
+
+    if ($null -eq $Text -or [string]::IsNullOrWhiteSpace($Term)) { return $false }
+    $escaped = [regex]::Escape($Term)
+    return ([string]$Text -match "\b$escaped\b")
+}
+
+function Test-ProxyAddressConflict {
+    param(
+        [object]$EmailAddresses,
+        [string]$Term
+    )
+
+    if ($null -eq $EmailAddresses -or [string]::IsNullOrWhiteSpace($Term)) { return $false }
+    foreach ($addr in @($EmailAddresses)) {
+        $addrStr = [string]$addr
+        if ($addrStr -like "smtp:$Term@*" -or $addrStr -like "$Term@*") {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Test-ExchangeConnection {
+    Write-Check "Verifying Exchange Online Connection"
     try {
-        # Check if ExchangeOnlineManagement module is installed
-        if (-not (Get-Module -ListAvailable -Name ExchangeOnlineManagement)) {
-            Write-Host "  ✗ ExchangeOnlineManagement module not found!" -ForegroundColor Red
-            Write-Host "  Please install it first: Install-Module -Name ExchangeOnlineManagement -Force" -ForegroundColor Yellow
-            exit 1
-        }
-        
-        # Import the module if not already loaded
-        if (-not (Get-Module -Name ExchangeOnlineManagement)) {
-            Import-Module ExchangeOnlineManagement -ErrorAction Stop
-        }
-        
-        # Connect to Exchange Online
-        Write-Host "  Connecting to Exchange Online (you may be prompted to sign in)..." -ForegroundColor Cyan
-        Connect-ExchangeOnline -ShowBanner:$false -ErrorAction Stop
-        
-        # Verify connection
         $orgConfig = Get-OrganizationConfig -ErrorAction Stop
-        Write-Host "  ✓ Successfully connected to: $($orgConfig.Name)" -ForegroundColor Green
-        
-    } catch {
-        Write-Host "  ✗ Failed to connect to Exchange Online!" -ForegroundColor Red
-        Write-Host "  Error: $($_.Exception.Message)" -ForegroundColor Red
-        Write-Host "`n  Please ensure you have:" -ForegroundColor Yellow
-        Write-Host "    1. Exchange Online Management module installed" -ForegroundColor Yellow
-        Write-Host "    2. Appropriate admin permissions" -ForegroundColor Yellow
-        Write-Host "    3. Network connectivity to Exchange Online" -ForegroundColor Yellow
-        Write-Host "`n  Manual connection command: Connect-ExchangeOnline" -ForegroundColor Cyan
-        exit 1
+        Write-ConsoleLine "  [OK] Connected to: $($orgConfig.Name)"
+        return $true
     }
-}
+    catch {
+        Write-ConsoleLine "  [X] Not connected to Exchange Online"
+        Write-ConsoleLine "  Attempting to connect..."
 
-# 1. ALL Recipients - exhaustive search
-Write-Check "Scanning ALL Recipients (this may take a while...)"
-try {
-    $allRecipients = Get-Recipient -ResultSize Unlimited
-    Write-Host "  Total recipients to scan: $($allRecipients.Count)" -ForegroundColor Gray
-    
-    # Search with exact and partial matches (but flag exact matches)
-    $matches = $allRecipients | Where-Object {
-        # Exact match (these WILL block creation)
-        $_.DisplayName -eq $SearchName -or
-        $_.Name -eq $SearchName -or
-        $_.Alias -eq $SearchName -or
-        $_.PrimarySmtpAddress -eq "$SearchName@*" -or
-        # Partial match (word boundary aware - for reference only)
-        ($_.DisplayName -match "\b$SearchName\b") -or
-        ($_.Name -match "\b$SearchName\b") -or
-        ($_.Alias -match "\b$SearchName\b")
-    }
-    
-    if ($matches) {
-        foreach ($match in $matches) {
-            # Determine if exact match (critical) or partial match (informational)
-            $isExactMatch = $false
-            $exactFields = @()
-            
-            if ($match.DisplayName -eq $SearchName) { $isExactMatch = $true; $exactFields += "DisplayName" }
-            if ($match.Name -eq $SearchName) { $isExactMatch = $true; $exactFields += "Name" }
-            if ($match.Alias -eq $SearchName) { $isExactMatch = $true; $exactFields += "Alias" }
-            
-            $matchType = if ($isExactMatch) { "EXACT MATCH - BLOCKS CREATION" } else { "Partial/Word match - Reference only" }
-            $color = if ($isExactMatch) { "Red" } else { "Yellow" }
-            
-            Write-Finding -Type "$($match.RecipientTypeDetails) [$matchType]" -Details "DisplayName: '$($match.DisplayName)', Alias: '$($match.Alias)', Email: $($match.PrimarySmtpAddress)" -Object $match
-            
-            if ($isExactMatch) {
-                Write-Host "     🚫 EXACT MATCH on: $($exactFields -join ', ')" -ForegroundColor Red
-            } else {
-                Write-Host "     ℹ Partial match - may not block creation" -ForegroundColor Gray
+        try {
+            if (-not (Get-Module -ListAvailable -Name ExchangeOnlineManagement)) {
+                Write-ConsoleLine "  [X] ExchangeOnlineManagement module not found!"
+                Write-ConsoleLine "  Install it first: Install-Module -Name ExchangeOnlineManagement -Scope CurrentUser -Force"
+                return $false
             }
-            
-            # Show all email addresses
-            if ($match.EmailAddresses) {
-                Write-Host "     Email Addresses: $($match.EmailAddresses -join '; ')" -ForegroundColor DarkYellow
+
+            if (-not (Get-Module -Name ExchangeOnlineManagement)) {
+                Import-Module ExchangeOnlineManagement -ErrorAction Stop
             }
+
+            Write-ConsoleLine "  Connecting to Exchange Online (you may be prompted to sign in)..."
+            Connect-ExchangeOnline -ShowBanner:$false -ErrorAction Stop
+
+            $orgConfig = Get-OrganizationConfig -ErrorAction Stop
+            Write-ConsoleLine "  [OK] Successfully connected to: $($orgConfig.Name)"
+            return $true
         }
-    } else {
-        Write-Host "  ✓ No recipients found" -ForegroundColor Green
+        catch {
+            Write-ConsoleLine "  [X] Failed to connect to Exchange Online: $($_.Exception.Message)"
+            Write-ConsoleLine "  Ensure ExchangeOnlineManagement is installed and you have admin permissions."
+            Write-ConsoleLine "  Manual connection command: Connect-ExchangeOnline"
+            return $false
+        }
     }
-} catch {
-    Write-Host "  ✗ Error: $($_.Exception.Message)" -ForegroundColor Red
 }
 
-# 2. Soft-deleted mailboxes - CRITICAL CHECK
-Write-Check "Checking Soft-Deleted Mailboxes (CRITICAL)"
-try {
-    $softDeleted = Get-Mailbox -SoftDeletedMailbox -ResultSize Unlimited | Where-Object {
-        # Exact matches only (these are critical)
-        $_.DisplayName -eq $SearchName -or
-        $_.Name -eq $SearchName -or
-        $_.Alias -eq $SearchName
+function Resolve-TargetDomain {
+    param(
+        [string]$RequestedDomain,
+        [switch]$NoPromptMode
+    )
+
+    if (-not [string]::IsNullOrWhiteSpace($RequestedDomain)) {
+        return $RequestedDomain.Trim()
     }
-    
-    if ($softDeleted) {
-        Write-Host "  ⚠ LIKELY CAUSE OF ISSUE! Soft-deleted mailboxes found:" -ForegroundColor Red -BackgroundColor Yellow
-        foreach ($mb in $softDeleted) {
-            Write-Finding -Type "SOFT-DELETED $($mb.RecipientTypeDetails)" -Details "DisplayName: '$($mb.DisplayName)', Alias: '$($mb.Alias)', Email: $($mb.PrimarySmtpAddress), Deleted: $($mb.WhenSoftDeleted)" -Object $mb
-            
-            Write-Host "`n  ╔═══════════════════════════════════════════════════════════════════════╗" -ForegroundColor Red
-            Write-Host "  ║  SOLUTION: Permanently delete this mailbox:                          ║" -ForegroundColor Red
-            Write-Host "  ╠═══════════════════════════════════════════════════════════════════════╣" -ForegroundColor Red
-            Write-Host "  ║  Remove-Mailbox -Identity '$($mb.PrimarySmtpAddress)' ``              ║" -ForegroundColor Yellow
-            Write-Host "  ║      -PermanentlyDelete -Confirm:`$false                              ║" -ForegroundColor Yellow
-            Write-Host "  ╚═══════════════════════════════════════════════════════════════════════╝" -ForegroundColor Red
+
+    if (-not $NoPromptMode) {
+        $entered = Read-Host "Enter your domain name (e.g., 'contoso.com', press Enter to auto-detect)"
+        if (-not [string]::IsNullOrWhiteSpace($entered)) {
+            return $entered.Trim()
         }
-    } else {
-        Write-Host "  ✓ No soft-deleted mailboxes found" -ForegroundColor Green
     }
-} catch {
-    Write-Host "  ✗ Error: $($_.Exception.Message)" -ForegroundColor Red
+
+    try {
+        $defaultDomain = Get-AcceptedDomain -ErrorAction Stop |
+            Where-Object { $_.Default -eq $true } |
+            Select-Object -First 1 -ExpandProperty DomainName
+        if ($defaultDomain) {
+            Write-ConsoleLine "  Using default domain from Exchange Online: $defaultDomain"
+            return [string]$defaultDomain
+        }
+    }
+    catch {
+        Write-ConsoleLine "  [!] Could not query accepted domains: $($_.Exception.Message)"
+    }
+
+    Write-ConsoleLine "  [!] Could not determine domain. Using placeholder: yourdomain.com"
+    return "yourdomain.com"
 }
 
-# 3. Inactive mailboxes
-Write-Check "Checking Inactive Mailboxes"
-try {
-    $inactiveMailboxes = Get-Mailbox -InactiveMailboxOnly -ResultSize Unlimited | Where-Object {
-        $_.DisplayName -like "*$SearchName*" -or
-        $_.Name -like "*$SearchName*" -or
-        $_.Alias -like "*$SearchName*"
+function Get-SuggestedAlias {
+    param([object]$UserObject)
+
+    $first = [string](Get-ObjectPropertyValue -InputObject $UserObject -PropertyName 'FirstName')
+    $last = [string](Get-ObjectPropertyValue -InputObject $UserObject -PropertyName 'LastName')
+    $disp = [string](Get-ObjectPropertyValue -InputObject $UserObject -PropertyName 'DisplayName')
+    $upn = [string](Get-ObjectPropertyValue -InputObject $UserObject -PropertyName 'UserPrincipalName')
+
+    if ($first -and $last) {
+        return ("$first.$last".ToLower() -replace '\s', '' -replace '[^a-z0-9.]', '')
     }
-    
-    if ($inactiveMailboxes) {
-        foreach ($mb in $inactiveMailboxes) {
-            Write-Finding -Type "INACTIVE $($mb.RecipientTypeDetails)" -Details "DisplayName: '$($mb.DisplayName)', Alias: '$($mb.Alias)', Email: $($mb.PrimarySmtpAddress)" -Object $mb
-        }
-    } else {
-        Write-Host "  ✓ No inactive mailboxes found" -ForegroundColor Green
+    if ($disp) {
+        return (($disp -replace '\s', '.' -replace '[^a-zA-Z0-9.]', '').ToLower())
     }
-} catch {
-    Write-Host "  ⚠ Inactive mailbox check unavailable (requires appropriate license)" -ForegroundColor Yellow
+    if ($upn -and $upn.Contains('@')) {
+        return "user-$($upn.Split('@')[0])"
+    }
+    return "renamed-user"
 }
 
-# 4. EXOMailbox with all properties
-Write-Check "Deep Mailbox Scan with All Properties"
-try {
-    $exoMailboxes = Get-EXOMailbox -ResultSize Unlimited -Properties DisplayName,Name,Alias,PrimarySmtpAddress,EmailAddresses,LegacyExchangeDN,ExternalDirectoryObjectId | Where-Object {
-        # Prioritize exact matches
-        $_.DisplayName -eq $SearchName -or
-        $_.Name -eq $SearchName -or
-        $_.Alias -eq $SearchName -or
-        # Also include word boundary matches for reference
-        ($_.DisplayName -match "\b$SearchName\b") -or
-        ($_.Name -match "\b$SearchName\b")
-    }
-    
-    if ($exoMailboxes) {
-        foreach ($mb in $exoMailboxes) {
-            $isExactMatch = ($mb.DisplayName -eq $SearchName) -or ($mb.Name -eq $SearchName) -or ($mb.Alias -eq $SearchName)
-            $matchType = if ($isExactMatch) { "EXACT" } else { "PARTIAL" }
-            
-            Write-Finding -Type "EXOMailbox-$($mb.RecipientTypeDetails) [$matchType]" -Details "DisplayName: '$($mb.DisplayName)', Alias: '$($mb.Alias)', LegacyDN: $($mb.LegacyExchangeDN)" -Object $mb
-            
-            if ($isExactMatch) {
-                Write-Host "     🚫 This is an EXACT match - WILL BLOCK creation" -ForegroundColor Red
-            } else {
-                Write-Host "     ℹ Partial match - likely won't block creation" -ForegroundColor Gray
+function Invoke-NameConflictDiagnostic {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$TargetName,
+
+        [Parameter(Mandatory = $true)]
+        [string]$TargetDomain,
+
+        [string]$OutputXmlPath,
+        [switch]$NoExport,
+        [switch]$NoWhatIf
+    )
+
+    $script:findings = @()
+    $script:checkNumber = 0
+    $escapedOpath = $TargetName -replace "'", "''"
+
+    Write-ConsoleLine ""
+    Write-ConsoleLine "Searching for: '$TargetName' (case-insensitive)"
+    Write-ConsoleLine "Domain: $TargetDomain"
+    Write-ConsoleLine "This may take several minutes..."
+    Write-ConsoleLine ""
+
+    # 1. ALL Recipients - exhaustive search
+    Write-Check "Scanning ALL Recipients"
+    try {
+        $allRecipients = @(Get-Recipient -ResultSize Unlimited -ErrorAction Stop)
+        Write-ConsoleLine "  Total recipients to scan: $($allRecipients.Count)"
+
+        $recipientHits = @(
+            $allRecipients | Where-Object {
+                $_.DisplayName -eq $TargetName -or
+                $_.Name -eq $TargetName -or
+                $_.Alias -eq $TargetName -or
+                $_.PrimarySmtpAddress -like "$TargetName@*" -or
+                (Test-ProxyAddressConflict -EmailAddresses (Get-ObjectPropertyValue -InputObject $_ -PropertyName 'EmailAddresses') -Term $TargetName) -or
+                (Test-WordBoundaryMatch -Text $_.DisplayName -Term $TargetName) -or
+                (Test-WordBoundaryMatch -Text $_.Name -Term $TargetName) -or
+                (Test-WordBoundaryMatch -Text $_.Alias -Term $TargetName)
             }
-        }
-    } else {
-        Write-Host "  ✓ No mailboxes found with EXO cmdlet" -ForegroundColor Green
-    }
-} catch {
-    Write-Host "  ✗ Error: $($_.Exception.Message)" -ForegroundColor Red
-}
+        )
 
-# 5. Distribution groups - all types
-Write-Check "Checking ALL Distribution Group Types"
-try {
-    $allGroups = Get-DistributionGroup -ResultSize Unlimited | Where-Object {
-        $_.DisplayName -eq $SearchName -or
-        $_.Name -eq $SearchName -or
-        $_.Alias -eq $SearchName -or
-        # Also word boundary matches for reference
-        ($_.DisplayName -match "\b$SearchName\b") -or
-        ($_.Name -match "\b$SearchName\b")
-    }
-    
-    if ($allGroups) {
-        foreach ($grp in $allGroups) {
-            $isExactMatch = ($grp.DisplayName -eq $SearchName) -or ($grp.Name -eq $SearchName) -or ($grp.Alias -eq $SearchName)
-            $matchType = if ($isExactMatch) { "EXACT" } else { "PARTIAL" }
-            
-            Write-Finding -Type "$($grp.RecipientTypeDetails) [$matchType]" -Details "DisplayName: '$($grp.DisplayName)', Alias: '$($grp.Alias)', Email: $($grp.PrimarySmtpAddress)" -Object $grp
-            
-            if ($isExactMatch) {
-                Write-Host "     🚫 EXACT match - WILL BLOCK creation" -ForegroundColor Red
-            }
-        }
-    } else {
-        Write-Host "  ✓ No distribution groups found" -ForegroundColor Green
-    }
-} catch {
-    Write-Host "  ✗ Error: $($_.Exception.Message)" -ForegroundColor Red
-}
+        if ($recipientHits.Count -gt 0) {
+            foreach ($hit in $recipientHits) {
+                $exactFields = @()
+                if ($hit.DisplayName -eq $TargetName) { $exactFields += "DisplayName" }
+                if ($hit.Name -eq $TargetName) { $exactFields += "Name" }
+                if ($hit.Alias -eq $TargetName) { $exactFields += "Alias" }
+                if ($hit.PrimarySmtpAddress -like "$TargetName@*") { $exactFields += "PrimarySmtpAddress" }
+                $emails = Get-ObjectPropertyValue -InputObject $hit -PropertyName 'EmailAddresses'
+                if (Test-ProxyAddressConflict -EmailAddresses $emails -Term $TargetName) { $exactFields += "EmailAddresses" }
 
-# 6. Microsoft 365 Groups
-Write-Check "Checking Microsoft 365 Groups (Unified Groups)"
-try {
-    $unifiedGroups = Get-UnifiedGroup -ResultSize Unlimited | Where-Object {
-        $_.DisplayName -like "*$SearchName*" -or
-        $_.Alias -like "*$SearchName*" -or
-        $_.PrimarySmtpAddress -like "*$SearchName*"
-    }
-    
-    if ($unifiedGroups) {
-        foreach ($grp in $unifiedGroups) {
-            Write-Finding -Type "UnifiedGroup" -Details "DisplayName: '$($grp.DisplayName)', Alias: '$($grp.Alias)', Email: $($grp.PrimarySmtpAddress)" -Object $grp
-        }
-    } else {
-        Write-Host "  ✓ No M365 groups found" -ForegroundColor Green
-    }
-} catch {
-    Write-Host "  ✗ Error: $($_.Exception.Message)" -ForegroundColor Red
-}
+                $isExact = ($exactFields.Count -gt 0)
+                $matchType = if ($isExact) { "EXACT MATCH - BLOCKS CREATION" } else { "Partial/Word match - Reference only" }
 
-# 7. Dynamic Distribution Groups
-Write-Check "Checking Dynamic Distribution Groups"
-try {
-    $dynamicGroups = Get-DynamicDistributionGroup -ResultSize Unlimited | Where-Object {
-        $_.DisplayName -like "*$SearchName*" -or
-        $_.Name -like "*$SearchName*" -or
-        $_.Alias -like "*$SearchName*"
-    }
-    
-    if ($dynamicGroups) {
-        foreach ($grp in $dynamicGroups) {
-            Write-Finding -Type "DynamicDistributionGroup" -Details "DisplayName: '$($grp.DisplayName)', Alias: '$($grp.Alias)', Email: $($grp.PrimarySmtpAddress)" -Object $grp
-        }
-    } else {
-        Write-Host "  ✓ No dynamic distribution groups found" -ForegroundColor Green
-    }
-} catch {
-    Write-Host "  ✗ Error: $($_.Exception.Message)" -ForegroundColor Red
-}
+                Write-Finding -Type "$($hit.RecipientTypeDetails) [$matchType]" `
+                    -Details "DisplayName: '$($hit.DisplayName)', Alias: '$($hit.Alias)', Email: $($hit.PrimarySmtpAddress)" `
+                    -Object $hit -IsCritical $isExact
 
-# 8. Mail contacts and mail users
-Write-Check "Checking Mail Contacts"
-try {
-    $contacts = Get-MailContact -ResultSize Unlimited | Where-Object {
-        $_.DisplayName -like "*$SearchName*" -or
-        $_.Alias -like "*$SearchName*"
-    }
-    
-    if ($contacts) {
-        foreach ($contact in $contacts) {
-            Write-Finding -Type "MailContact" -Details "DisplayName: '$($contact.DisplayName)', Alias: '$($contact.Alias)', External: $($contact.ExternalEmailAddress)" -Object $contact
-        }
-    } else {
-        Write-Host "  ✓ No mail contacts found" -ForegroundColor Green
-    }
-} catch {
-    Write-Host "  ✗ Error: $($_.Exception.Message)" -ForegroundColor Red
-}
-
-Write-Check "Checking Mail Users"
-try {
-    $mailUsers = Get-MailUser -ResultSize Unlimited | Where-Object {
-        $_.DisplayName -like "*$SearchName*" -or
-        $_.Alias -like "*$SearchName*"
-    }
-    
-    if ($mailUsers) {
-        foreach ($user in $mailUsers) {
-            Write-Finding -Type "MailUser" -Details "DisplayName: '$($user.DisplayName)', Alias: '$($user.Alias)', External: $($user.ExternalEmailAddress)" -Object $user
-        }
-    } else {
-        Write-Host "  ✓ No mail users found" -ForegroundColor Green
-    }
-} catch {
-    Write-Host "  ✗ Error: $($_.Exception.Message)" -ForegroundColor Red
-}
-
-# 9. Remote mailboxes (hybrid)
-Write-Check "Checking Remote Mailboxes (Hybrid Environments)"
-try {
-    $remoteMailboxes = Get-RemoteMailbox -ResultSize Unlimited | Where-Object {
-        $_.DisplayName -like "*$SearchName*" -or
-        $_.Alias -like "*$SearchName*"
-    }
-    
-    if ($remoteMailboxes) {
-        foreach ($mb in $remoteMailboxes) {
-            Write-Finding -Type "RemoteMailbox" -Details "DisplayName: '$($mb.DisplayName)', Alias: '$($mb.Alias)', RemoteRoutingAddress: $($mb.RemoteRoutingAddress)" -Object $mb
-        }
-    } else {
-        Write-Host "  ✓ No remote mailboxes found" -ForegroundColor Green
-    }
-} catch {
-    Write-Host "  ⚠ Remote mailbox cmdlet not available (not a hybrid environment)" -ForegroundColor Gray
-}
-
-# 10. Arbitration and system mailboxes
-Write-Check "Checking System and Arbitration Mailboxes"
-try {
-    # Try with RecipientTypeDetails filter instead
-    $systemMailboxes = Get-Mailbox -RecipientTypeDetails ArbitrationMailbox -ResultSize Unlimited -ErrorAction SilentlyContinue | Where-Object {
-        $_.DisplayName -like "*$SearchName*" -or
-        $_.Name -like "*$SearchName*" -or
-        $_.Alias -like "*$SearchName*"
-    }
-    
-    if ($systemMailboxes) {
-        foreach ($mb in $systemMailboxes) {
-            Write-Finding -Type "SystemMailbox-Arbitration" -Details "DisplayName: '$($mb.DisplayName)', Alias: '$($mb.Alias)'" -Object $mb
-        }
-    } else {
-        Write-Host "  ✓ No system mailboxes found" -ForegroundColor Green
-    }
-} catch {
-    Write-Host "  ⚠ System mailbox check unavailable in this Exchange Online version" -ForegroundColor Gray
-}
-
-# 11. Public folder mailboxes
-Write-Check "Checking Public Folder Mailboxes"
-try {
-    # Use RecipientTypeDetails for compatibility
-    $pfMailboxes = Get-Mailbox -RecipientTypeDetails PublicFolderMailbox -ResultSize Unlimited -ErrorAction SilentlyContinue | Where-Object {
-        $_.DisplayName -like "*$SearchName*" -or
-        $_.Alias -like "*$SearchName*"
-    }
-    
-    if ($pfMailboxes) {
-        foreach ($mb in $pfMailboxes) {
-            Write-Finding -Type "PublicFolderMailbox" -Details "DisplayName: '$($mb.DisplayName)', Alias: '$($mb.Alias)'" -Object $mb
-        }
-    } else {
-        Write-Host "  ✓ No public folder mailboxes found" -ForegroundColor Green
-    }
-} catch {
-    Write-Host "  ⚠ Public folder mailbox check unavailable" -ForegroundColor Gray
-}
-
-# 12. Check using Get-User (Azure AD sync)
-Write-Check "Checking Azure AD Users via Get-User"
-try {
-    $adUsers = Get-User -ResultSize Unlimited | Where-Object {
-        # Only exact matches or word boundary matches
-        $_.DisplayName -eq $SearchName -or
-        $_.Name -eq $SearchName -or
-        $_.SamAccountName -eq $SearchName -or
-        # Word boundary matches for reference
-        ($_.DisplayName -match "\b$SearchName\b") -or
-        ($_.Name -match "\b$SearchName\b")
-    }
-    
-    if ($adUsers) {
-        foreach ($user in $adUsers) {
-            # Determine which fields match - EXACT matches only
-            $matchingFields = @()
-            $criticalMatches = @()
-            
-            # Check for exact matches only
-            if ($user.DisplayName -eq $SearchName) { 
-                $matchingFields += "DisplayName: '$($user.DisplayName)' [EXACT]"
-                $criticalMatches += "DisplayName"
-            } elseif ($user.DisplayName -match "\b$SearchName\b") { 
-                $matchingFields += "DisplayName: '$($user.DisplayName)' [contains word]" 
-            }
-            
-            if ($user.Name -eq $SearchName) { 
-                $matchingFields += "Name: '$($user.Name)' [EXACT - BLOCKS CREATION]"
-                $criticalMatches += "Name"
-            } elseif ($user.Name -match "\b$SearchName\b") { 
-                $matchingFields += "Name: '$($user.Name)' [contains word]" 
-            }
-            
-            if ($user.SamAccountName -eq $SearchName) { 
-                $matchingFields += "SamAccountName/mailNickname: '$($user.SamAccountName)' [EXACT - BLOCKS CREATION]"
-                $criticalMatches += "SamAccountName/mailNickname"
-            } elseif ($user.SamAccountName -match "\b$SearchName\b") { 
-                $matchingFields += "SamAccountName/mailNickname: '$($user.SamAccountName)' [contains word]" 
-            }
-            
-            # WindowsEmailAddress - only flag if exact match on local part
-            if ($user.WindowsEmailAddress -like "$SearchName@*") {
-                $matchingFields += "WindowsEmailAddress: '$($user.WindowsEmailAddress)' [EXACT]"
-                $criticalMatches += "WindowsEmailAddress"
-            } elseif ($user.WindowsEmailAddress -match "\b$SearchName\b") {
-                $matchingFields += "WindowsEmailAddress: '$($user.WindowsEmailAddress)' [contains word]"
-            }
-            
-            # Skip this user if no fields actually matched
-            if ($matchingFields.Count -eq 0) {
-                continue
-            }
-            
-            $matchInfo = $matchingFields -join " | "
-            
-            # Determine if this is a critical finding or just reference
-            $findingType = if ($criticalMatches.Count -gt 0) {
-                "AzureAD-User [EXACT MATCH - BLOCKS CREATION]"
-            } else {
-                "AzureAD-User [Partial/Word match - Reference only]"
-            }
-            
-            Write-Finding -Type $findingType -Details "UPN: $($user.UserPrincipalName), RecipientType: $($user.RecipientType)" -Object $user
-            Write-Host "     Matching Fields: $matchInfo" -ForegroundColor $(if ($criticalMatches.Count -gt 0) { "Red" } else { "Gray" })
-            
-            if ($criticalMatches.Count -gt 0) {
-                Write-Host "`n     ⚠ CRITICAL CONFLICT DETECTED!" -ForegroundColor Red
-                Write-Host "     The following properties EXACTLY match '$SearchName' and will BLOCK mailbox creation:" -ForegroundColor Red
-                foreach ($match in $criticalMatches) {
-                    Write-Host "       🚫 $match" -ForegroundColor Red
+                if ($isExact) {
+                    Write-ConsoleLine "     [BLOCK] EXACT MATCH on: $($exactFields -join ', ')"
                 }
-            } else {
-                Write-Host "     ℹ This is a partial match - should NOT block creation of '$SearchName'" -ForegroundColor Gray
+                else {
+                    Write-ConsoleLine "     [INFO] Partial match - may not block creation"
+                }
+
+                if ($emails) {
+                    Write-ConsoleLine "     Email Addresses: $(@($emails) -join '; ')"
+                }
             }
-            
-            Write-Host "`n     User Details:" -ForegroundColor Gray
-            Write-Host "       - DisplayName: '$($user.DisplayName)'" -ForegroundColor Gray
-            Write-Host "       - Name: '$($user.Name)'" -ForegroundColor $(if ($user.Name -eq $SearchName) { "Red" } else { "Gray" })
-            Write-Host "       - FirstName: '$($user.FirstName)'" -ForegroundColor Gray
-            Write-Host "       - LastName: '$($user.LastName)'" -ForegroundColor Gray
-            Write-Host "       - SamAccountName/mailNickname: '$($user.SamAccountName)'" -ForegroundColor $(if ($user.SamAccountName -eq $SearchName) { "Red" } else { "Gray" })
-            Write-Host "       - WindowsEmailAddress: '$($user.WindowsEmailAddress)'" -ForegroundColor Gray
-            Write-Host "       - UserPrincipalName: '$($user.UserPrincipalName)'" -ForegroundColor Gray
-            Write-Host "       - RecipientType: $($user.RecipientType)" -ForegroundColor Gray
-            Write-Host "       - RecipientTypeDetails: $($user.RecipientTypeDetails)" -ForegroundColor Gray
-            
-            # Get additional mailbox info if user has a mailbox
-            $associatedMailbox = $null
-            if ($user.RecipientType -ne "User") {
-                try {
-                    $associatedMailbox = Get-Mailbox -Identity $user.UserPrincipalName -ErrorAction SilentlyContinue
-                    if ($associatedMailbox) {
-                        Write-Host "`n     Associated Mailbox:" -ForegroundColor Cyan
-                        Write-Host "       - Alias: '$($associatedMailbox.Alias)'" -ForegroundColor $(if ($associatedMailbox.Alias -eq $SearchName) { "Red" } else { "Cyan" })
-                        Write-Host "       - PrimarySmtpAddress: $($associatedMailbox.PrimarySmtpAddress)" -ForegroundColor Cyan
-                        Write-Host "       - MailboxType: $($associatedMailbox.RecipientTypeDetails)" -ForegroundColor Cyan
-                        
-                        if ($associatedMailbox.Alias -eq $SearchName) {
-                            Write-Host "       🚫 Mailbox Alias EXACTLY matches '$SearchName' - BLOCKS CREATION!" -ForegroundColor Red
+        }
+        else {
+            Write-ConsoleLine "  [OK] No recipients found"
+        }
+    }
+    catch {
+        Write-ConsoleLine "  [X] Error: $($_.Exception.Message)"
+    }
+
+    # 2. Soft-deleted mailboxes - CRITICAL CHECK
+    Write-Check "Checking Soft-Deleted Mailboxes (CRITICAL)"
+    try {
+        $softDeleted = @(
+            Get-Mailbox -SoftDeletedMailbox -ResultSize Unlimited -ErrorAction Stop | Where-Object {
+                $_.DisplayName -eq $TargetName -or
+                $_.Name -eq $TargetName -or
+                $_.Alias -eq $TargetName -or
+                $_.PrimarySmtpAddress -like "$TargetName@*"
+            }
+        )
+
+        if ($softDeleted.Count -gt 0) {
+            Write-ConsoleLine "  [!] LIKELY CAUSE OF ISSUE! Soft-deleted mailboxes found:"
+            foreach ($mb in $softDeleted) {
+                $whenDeleted = Get-ObjectPropertyValue -InputObject $mb -PropertyName 'WhenSoftDeleted'
+                Write-Finding -Type "SOFT-DELETED $($mb.RecipientTypeDetails)" `
+                    -Details "DisplayName: '$($mb.DisplayName)', Alias: '$($mb.Alias)', Email: $($mb.PrimarySmtpAddress), Deleted: $whenDeleted" `
+                    -Object $mb -IsCritical $true
+
+                Write-ConsoleLine "  Suggested remediation:"
+                Write-ConsoleLine "    Remove-Mailbox -Identity '$($mb.PrimarySmtpAddress)' -PermanentlyDelete -Confirm:`$false"
+            }
+        }
+        else {
+            Write-ConsoleLine "  [OK] No soft-deleted mailboxes found"
+        }
+    }
+    catch {
+        Write-ConsoleLine "  [X] Error: $($_.Exception.Message)"
+    }
+
+    # 3. Inactive mailboxes
+    Write-Check "Checking Inactive Mailboxes"
+    try {
+        $inactiveMailboxes = @(
+            Get-Mailbox -InactiveMailboxOnly -ResultSize Unlimited -ErrorAction Stop | Where-Object {
+                $_.DisplayName -like "*$TargetName*" -or
+                $_.Name -like "*$TargetName*" -or
+                $_.Alias -like "*$TargetName*"
+            }
+        )
+
+        if ($inactiveMailboxes.Count -gt 0) {
+            foreach ($mb in $inactiveMailboxes) {
+                $isExact = ($mb.DisplayName -eq $TargetName) -or ($mb.Name -eq $TargetName) -or ($mb.Alias -eq $TargetName)
+                Write-Finding -Type "INACTIVE $($mb.RecipientTypeDetails)" `
+                    -Details "DisplayName: '$($mb.DisplayName)', Alias: '$($mb.Alias)', Email: $($mb.PrimarySmtpAddress)" `
+                    -Object $mb -IsCritical $isExact
+            }
+        }
+        else {
+            Write-ConsoleLine "  [OK] No inactive mailboxes found"
+        }
+    }
+    catch {
+        Write-ConsoleLine "  [!] Inactive mailbox check unavailable (requires appropriate license): $($_.Exception.Message)"
+    }
+
+    # 4. EXOMailbox with all properties
+    Write-Check "Deep Mailbox Scan with All Properties"
+    try {
+        $exoMailboxes = @(
+            Get-EXOMailbox -ResultSize Unlimited -Properties DisplayName, Name, Alias, PrimarySmtpAddress, EmailAddresses, LegacyExchangeDN, ExternalDirectoryObjectId -ErrorAction Stop | Where-Object {
+                $_.DisplayName -eq $TargetName -or
+                $_.Name -eq $TargetName -or
+                $_.Alias -eq $TargetName -or
+                $_.PrimarySmtpAddress -like "$TargetName@*" -or
+                (Test-WordBoundaryMatch -Text $_.DisplayName -Term $TargetName) -or
+                (Test-WordBoundaryMatch -Text $_.Name -Term $TargetName)
+            }
+        )
+
+        if ($exoMailboxes.Count -gt 0) {
+            foreach ($mb in $exoMailboxes) {
+                $isExact = ($mb.DisplayName -eq $TargetName) -or ($mb.Name -eq $TargetName) -or ($mb.Alias -eq $TargetName) -or ($mb.PrimarySmtpAddress -like "$TargetName@*")
+                $matchType = if ($isExact) { "EXACT" } else { "PARTIAL" }
+                $legacyDn = Get-ObjectPropertyValue -InputObject $mb -PropertyName 'LegacyExchangeDN'
+
+                Write-Finding -Type "EXOMailbox-$($mb.RecipientTypeDetails) [$matchType]" `
+                    -Details "DisplayName: '$($mb.DisplayName)', Alias: '$($mb.Alias)', LegacyDN: $legacyDn" `
+                    -Object $mb -IsCritical $isExact
+            }
+        }
+        else {
+            Write-ConsoleLine "  [OK] No mailboxes found with EXO cmdlet"
+        }
+    }
+    catch {
+        Write-ConsoleLine "  [X] Error: $($_.Exception.Message)"
+    }
+
+    # 5. Distribution groups
+    Write-Check "Checking ALL Distribution Group Types"
+    try {
+        $allGroups = @(
+            Get-DistributionGroup -ResultSize Unlimited -ErrorAction Stop | Where-Object {
+                $_.DisplayName -eq $TargetName -or
+                $_.Name -eq $TargetName -or
+                $_.Alias -eq $TargetName -or
+                $_.PrimarySmtpAddress -like "$TargetName@*" -or
+                (Test-WordBoundaryMatch -Text $_.DisplayName -Term $TargetName) -or
+                (Test-WordBoundaryMatch -Text $_.Name -Term $TargetName)
+            }
+        )
+
+        if ($allGroups.Count -gt 0) {
+            foreach ($grp in $allGroups) {
+                $isExact = ($grp.DisplayName -eq $TargetName) -or ($grp.Name -eq $TargetName) -or ($grp.Alias -eq $TargetName) -or ($grp.PrimarySmtpAddress -like "$TargetName@*")
+                $matchType = if ($isExact) { "EXACT" } else { "PARTIAL" }
+
+                Write-Finding -Type "$($grp.RecipientTypeDetails) [$matchType]" `
+                    -Details "DisplayName: '$($grp.DisplayName)', Alias: '$($grp.Alias)', Email: $($grp.PrimarySmtpAddress)" `
+                    -Object $grp -IsCritical $isExact
+            }
+        }
+        else {
+            Write-ConsoleLine "  [OK] No distribution groups found"
+        }
+    }
+    catch {
+        Write-ConsoleLine "  [X] Error: $($_.Exception.Message)"
+    }
+
+    # 6. Microsoft 365 Groups
+    Write-Check "Checking Microsoft 365 Groups (Unified Groups)"
+    try {
+        $unifiedGroups = @(
+            Get-UnifiedGroup -ResultSize Unlimited -ErrorAction Stop | Where-Object {
+                $_.DisplayName -like "*$TargetName*" -or
+                $_.Alias -like "*$TargetName*" -or
+                $_.PrimarySmtpAddress -like "*$TargetName*"
+            }
+        )
+
+        if ($unifiedGroups.Count -gt 0) {
+            foreach ($grp in $unifiedGroups) {
+                $isExact = ($grp.DisplayName -eq $TargetName) -or ($grp.Alias -eq $TargetName) -or ($grp.PrimarySmtpAddress -like "$TargetName@*")
+                Write-Finding -Type "UnifiedGroup" `
+                    -Details "DisplayName: '$($grp.DisplayName)', Alias: '$($grp.Alias)', Email: $($grp.PrimarySmtpAddress)" `
+                    -Object $grp -IsCritical $isExact
+            }
+        }
+        else {
+            Write-ConsoleLine "  [OK] No M365 groups found"
+        }
+    }
+    catch {
+        Write-ConsoleLine "  [X] Error: $($_.Exception.Message)"
+    }
+
+    # 7. Dynamic Distribution Groups
+    Write-Check "Checking Dynamic Distribution Groups"
+    try {
+        $dynamicGroups = @(
+            Get-DynamicDistributionGroup -ResultSize Unlimited -ErrorAction Stop | Where-Object {
+                $_.DisplayName -like "*$TargetName*" -or
+                $_.Name -like "*$TargetName*" -or
+                $_.Alias -like "*$TargetName*"
+            }
+        )
+
+        if ($dynamicGroups.Count -gt 0) {
+            foreach ($grp in $dynamicGroups) {
+                $isExact = ($grp.DisplayName -eq $TargetName) -or ($grp.Name -eq $TargetName) -or ($grp.Alias -eq $TargetName)
+                Write-Finding -Type "DynamicDistributionGroup" `
+                    -Details "DisplayName: '$($grp.DisplayName)', Alias: '$($grp.Alias)', Email: $($grp.PrimarySmtpAddress)" `
+                    -Object $grp -IsCritical $isExact
+            }
+        }
+        else {
+            Write-ConsoleLine "  [OK] No dynamic distribution groups found"
+        }
+    }
+    catch {
+        Write-ConsoleLine "  [X] Error: $($_.Exception.Message)"
+    }
+
+    # 8. Mail contacts & Mail users
+    Write-Check "Checking Mail Contacts"
+    try {
+        $contacts = @(
+            Get-MailContact -ResultSize Unlimited -ErrorAction Stop | Where-Object {
+                $_.DisplayName -like "*$TargetName*" -or
+                $_.Alias -like "*$TargetName*"
+            }
+        )
+
+        if ($contacts.Count -gt 0) {
+            foreach ($contact in $contacts) {
+                $isExact = ($contact.DisplayName -eq $TargetName) -or ($contact.Alias -eq $TargetName)
+                Write-Finding -Type "MailContact" `
+                    -Details "DisplayName: '$($contact.DisplayName)', Alias: '$($contact.Alias)', External: $($contact.ExternalEmailAddress)" `
+                    -Object $contact -IsCritical $isExact
+            }
+        }
+        else {
+            Write-ConsoleLine "  [OK] No mail contacts found"
+        }
+    }
+    catch {
+        Write-ConsoleLine "  [X] Error: $($_.Exception.Message)"
+    }
+
+    Write-Check "Checking Mail Users"
+    try {
+        $mailUsers = @(
+            Get-MailUser -ResultSize Unlimited -ErrorAction Stop | Where-Object {
+                $_.DisplayName -like "*$TargetName*" -or
+                $_.Alias -like "*$TargetName*"
+            }
+        )
+
+        if ($mailUsers.Count -gt 0) {
+            foreach ($user in $mailUsers) {
+                $isExact = ($user.DisplayName -eq $TargetName) -or ($user.Alias -eq $TargetName)
+                Write-Finding -Type "MailUser" `
+                    -Details "DisplayName: '$($user.DisplayName)', Alias: '$($user.Alias)', External: $($user.ExternalEmailAddress)" `
+                    -Object $user -IsCritical $isExact
+            }
+        }
+        else {
+            Write-ConsoleLine "  [OK] No mail users found"
+        }
+    }
+    catch {
+        Write-ConsoleLine "  [X] Error: $($_.Exception.Message)"
+    }
+
+    # 9. Remote mailboxes (hybrid)
+    Write-Check "Checking Remote Mailboxes (Hybrid Environments)"
+    if (Get-Command Get-RemoteMailbox -ErrorAction SilentlyContinue) {
+        try {
+            $remoteMailboxes = @(
+                Get-RemoteMailbox -ResultSize Unlimited -ErrorAction Stop | Where-Object {
+                    $_.DisplayName -like "*$TargetName*" -or
+                    $_.Alias -like "*$TargetName*"
+                }
+            )
+            if ($remoteMailboxes.Count -gt 0) {
+                foreach ($mb in $remoteMailboxes) {
+                    $isExact = ($mb.DisplayName -eq $TargetName) -or ($mb.Alias -eq $TargetName)
+                    Write-Finding -Type "RemoteMailbox" `
+                        -Details "DisplayName: '$($mb.DisplayName)', Alias: '$($mb.Alias)', RemoteRoutingAddress: $($mb.RemoteRoutingAddress)" `
+                        -Object $mb -IsCritical $isExact
+                }
+            }
+            else {
+                Write-ConsoleLine "  [OK] No remote mailboxes found"
+            }
+        }
+        catch {
+            Write-ConsoleLine "  [!] Remote mailbox check failed: $($_.Exception.Message)"
+        }
+    }
+    else {
+        Write-ConsoleLine "  [!] Remote mailbox cmdlet not available (not a hybrid environment)"
+    }
+
+    # 10. Arbitration and system mailboxes
+    Write-Check "Checking System and Arbitration Mailboxes"
+    try {
+        $systemMailboxes = @(
+            Get-Mailbox -RecipientTypeDetails ArbitrationMailbox -ResultSize Unlimited -ErrorAction SilentlyContinue | Where-Object {
+                $_.DisplayName -like "*$TargetName*" -or
+                $_.Name -like "*$TargetName*" -or
+                $_.Alias -like "*$TargetName*"
+            }
+        )
+        if ($systemMailboxes.Count -gt 0) {
+            foreach ($mb in $systemMailboxes) {
+                $isExact = ($mb.DisplayName -eq $TargetName) -or ($mb.Name -eq $TargetName) -or ($mb.Alias -eq $TargetName)
+                Write-Finding -Type "SystemMailbox-Arbitration" `
+                    -Details "DisplayName: '$($mb.DisplayName)', Alias: '$($mb.Alias)'" `
+                    -Object $mb -IsCritical $isExact
+            }
+        }
+        else {
+            Write-ConsoleLine "  [OK] No system mailboxes found"
+        }
+    }
+    catch {
+        Write-ConsoleLine "  [!] System mailbox check unavailable in this Exchange Online version"
+    }
+
+    # 11. Public folder mailboxes
+    Write-Check "Checking Public Folder Mailboxes"
+    try {
+        $pfMailboxes = @(
+            Get-Mailbox -RecipientTypeDetails PublicFolderMailbox -ResultSize Unlimited -ErrorAction SilentlyContinue | Where-Object {
+                $_.DisplayName -like "*$TargetName*" -or
+                $_.Alias -like "*$TargetName*"
+            }
+        )
+        if ($pfMailboxes.Count -gt 0) {
+            foreach ($mb in $pfMailboxes) {
+                $isExact = ($mb.DisplayName -eq $TargetName) -or ($mb.Alias -eq $TargetName)
+                Write-Finding -Type "PublicFolderMailbox" `
+                    -Details "DisplayName: '$($mb.DisplayName)', Alias: '$($mb.Alias)'" `
+                    -Object $mb -IsCritical $isExact
+            }
+        }
+        else {
+            Write-ConsoleLine "  [OK] No public folder mailboxes found"
+        }
+    }
+    catch {
+        Write-ConsoleLine "  [!] Public folder mailbox check unavailable"
+    }
+
+    # 12. Check Entra ID / Azure AD Users via Get-User
+    Write-Check "Checking Entra ID Users via Get-User"
+    try {
+        $adUsers = @(
+            Get-User -ResultSize Unlimited -ErrorAction Stop | Where-Object {
+                $_.DisplayName -eq $TargetName -or
+                $_.Name -eq $TargetName -or
+                $_.SamAccountName -eq $TargetName -or
+                $_.WindowsEmailAddress -like "$TargetName@*" -or
+                (Test-WordBoundaryMatch -Text $_.DisplayName -Term $TargetName) -or
+                (Test-WordBoundaryMatch -Text $_.Name -Term $TargetName)
+            }
+        )
+
+        if ($adUsers.Count -gt 0) {
+            foreach ($user in $adUsers) {
+                $matchingFields = @()
+                $criticalMatches = @()
+
+                if ($user.DisplayName -eq $TargetName) {
+                    $matchingFields += "DisplayName: '$($user.DisplayName)' [EXACT]"
+                    $criticalMatches += "DisplayName"
+                }
+                elseif (Test-WordBoundaryMatch -Text $user.DisplayName -Term $TargetName) {
+                    $matchingFields += "DisplayName: '$($user.DisplayName)' [contains word]"
+                }
+
+                if ($user.Name -eq $TargetName) {
+                    $matchingFields += "Name: '$($user.Name)' [EXACT - BLOCKS CREATION]"
+                    $criticalMatches += "Name"
+                }
+                elseif (Test-WordBoundaryMatch -Text $user.Name -Term $TargetName) {
+                    $matchingFields += "Name: '$($user.Name)' [contains word]"
+                }
+
+                if ($user.SamAccountName -eq $TargetName) {
+                    $matchingFields += "SamAccountName/mailNickname: '$($user.SamAccountName)' [EXACT - BLOCKS CREATION]"
+                    $criticalMatches += "SamAccountName/mailNickname"
+                }
+                elseif (Test-WordBoundaryMatch -Text $user.SamAccountName -Term $TargetName) {
+                    $matchingFields += "SamAccountName/mailNickname: '$($user.SamAccountName)' [contains word]"
+                }
+
+                if ($user.WindowsEmailAddress -like "$TargetName@*") {
+                    $matchingFields += "WindowsEmailAddress: '$($user.WindowsEmailAddress)' [EXACT]"
+                    $criticalMatches += "WindowsEmailAddress"
+                }
+                elseif (Test-WordBoundaryMatch -Text $user.WindowsEmailAddress -Term $TargetName) {
+                    $matchingFields += "WindowsEmailAddress: '$($user.WindowsEmailAddress)' [contains word]"
+                }
+
+                if ($matchingFields.Count -eq 0) { continue }
+
+                $associatedMailbox = $null
+                if ($user.RecipientType -ne "User") {
+                    try {
+                        $associatedMailbox = Get-Mailbox -Identity $user.UserPrincipalName -ErrorAction SilentlyContinue
+                        if ($associatedMailbox -and $associatedMailbox.Alias -eq $TargetName) {
                             $criticalMatches += "Mailbox.Alias"
                         }
                     }
-                } catch {
-                    # Silently continue if mailbox lookup fails
+                    catch {
+                        Write-Verbose "Mailbox lookup skipped for $($user.UserPrincipalName): $($_.Exception.Message)"
+                    }
                 }
-            }
-            
-            # Generate fix commands
-            if ($criticalMatches.Count -gt 0) {
-                Write-Host "`n     ╔═══════════════════════════════════════════════════════════════════╗" -ForegroundColor Green
-                Write-Host "     ║                    AUTOMATED FIX COMMANDS                         ║" -ForegroundColor Green
-                Write-Host "     ╚═══════════════════════════════════════════════════════════════════╝" -ForegroundColor Green
-                Write-Host "`n     Copy and run these PowerShell commands to fix the conflict:`n" -ForegroundColor Yellow
-                
-                # Suggest new name based on user details
-                $suggestedName = if ($user.FirstName -and $user.LastName) {
-                    "$($user.FirstName).$($user.LastName)".ToLower() -replace '\s',''
-                } elseif ($user.DisplayName) {
-                    $user.DisplayName -replace '\s','.' -replace '[^a-zA-Z0-9.]',''
-                } else {
-                    "user-$($user.UserPrincipalName.Split('@')[0])"
-                }
-                
-                Write-Host "     # Fix the Name property" -ForegroundColor Cyan
-                Write-Host "     Set-User -Identity '$($user.UserPrincipalName)' -Name '$($user.DisplayName)'" -ForegroundColor White
-                
-                if ($user.SamAccountName -eq $SearchName -or ($associatedMailbox -and $associatedMailbox.Alias -eq $SearchName)) {
-                    Write-Host "`n     # Fix the mailNickname/Alias (if user has mailbox)" -ForegroundColor Cyan
-                    Write-Host "     Set-Mailbox -Identity '$($user.UserPrincipalName)' -Alias '$suggestedName'" -ForegroundColor White
-                }
-                
-                $userDomain = $user.UserPrincipalName.Split('@')[1]
-                Write-Host "`n     # Alternative: Change User Principal Name (updates multiple properties)" -ForegroundColor Cyan
-                Write-Host "     Set-User -Identity '$($user.UserPrincipalName)' -UserPrincipalName '$suggestedName@$userDomain'" -ForegroundColor White
-                
-                Write-Host "`n     # Verify the changes" -ForegroundColor Cyan
-                Write-Host "     Get-User -Identity '$($user.UserPrincipalName)' | Select-Object DisplayName, Name, SamAccountName, UserPrincipalName" -ForegroundColor White
-                
-                Write-Host "`n     ⏱ After running these commands, wait 5-10 minutes for sync, then try creating your shared mailbox.`n" -ForegroundColor Yellow
-            }
-        }
-    } else {
-        Write-Host "  ✓ No Azure AD users found" -ForegroundColor Green
-    }
-} catch {
-    Write-Host "  ✗ Error: $($_.Exception.Message)" -ForegroundColor Red
-}
 
-# 13. Check exact match with Get-Recipient filter
-Write-Check "Checking Exact Match with Recipient Filter"
-try {
-    $exactDisplayName = Get-Recipient -Filter "DisplayName -eq '$SearchName'" -ResultSize Unlimited
-    $exactAlias = Get-Recipient -Filter "Alias -eq '$SearchName'" -ResultSize Unlimited
-    $exactName = Get-Recipient -Filter "Name -eq '$SearchName'" -ResultSize Unlimited
-    
-    $allExact = @()
-    $allExact += $exactDisplayName
-    $allExact += $exactAlias
-    $allExact += $exactName
-    $allExact = $allExact | Select-Object -Unique
-    
-    if ($allExact) {
-        Write-Host "  ⚠ EXACT MATCHES FOUND (most likely cause):" -ForegroundColor Red
-        foreach ($item in $allExact) {
-            # Determine which property exactly matches
-            $exactMatchFields = @()
-            if ($item.DisplayName -eq $SearchName) { $exactMatchFields += "DisplayName" }
-            if ($item.Alias -eq $SearchName) { $exactMatchFields += "Alias" }
-            if ($item.Name -eq $SearchName) { $exactMatchFields += "Name" }
-            
-            Write-Finding -Type "EXACT-$($item.RecipientTypeDetails)" -Details "DisplayName: '$($item.DisplayName)', Name: '$($item.Name)', Alias: '$($item.Alias)', Email: $($item.PrimarySmtpAddress)" -Object $item
-            Write-Host "     ⚠ CONFLICT ON: $($exactMatchFields -join ', ')" -ForegroundColor Red -BackgroundColor Yellow
-            Write-Host "     Identity: $($item.Identity)" -ForegroundColor Gray
-            Write-Host "     DistinguishedName: $($item.DistinguishedName)" -ForegroundColor Gray
-            Write-Host "     Guid: $($item.Guid)" -ForegroundColor Gray
-            
-            # Show all email addresses
-            if ($item.EmailAddresses) {
-                Write-Host "     All Email Addresses:" -ForegroundColor Gray
-                $item.EmailAddresses | ForEach-Object {
-                    Write-Host "       - $_" -ForegroundColor DarkGray
+                $isCriticalUser = ($criticalMatches.Count -gt 0)
+                $findingType = if ($isCriticalUser) {
+                    "EntraID-User [EXACT MATCH - BLOCKS CREATION]"
+                }
+                else {
+                    "EntraID-User [Partial/Word match - Reference only]"
+                }
+
+                Write-Finding -Type $findingType `
+                    -Details "UPN: $($user.UserPrincipalName), RecipientType: $($user.RecipientType)" `
+                    -Object $user -IsCritical $isCriticalUser
+                Write-ConsoleLine "     Matching Fields: $($matchingFields -join ' | ')"
+
+                if ($isCriticalUser) {
+                    $suggestedName = Get-SuggestedAlias -UserObject $user
+                    Write-ConsoleLine "     [BLOCK] Critical conflict on: $($criticalMatches -join ', ')"
+                    Write-ConsoleLine "     Suggested fix commands:"
+                    Write-ConsoleLine "       Set-User -Identity '$($user.UserPrincipalName)' -Name '$($user.DisplayName)'"
+                    if ($user.SamAccountName -eq $TargetName -or ($associatedMailbox -and $associatedMailbox.Alias -eq $TargetName)) {
+                        Write-ConsoleLine "       Set-Mailbox -Identity '$($user.UserPrincipalName)' -Alias '$suggestedName'"
+                    }
                 }
             }
         }
-    } else {
-        Write-Host "  ✓ No exact matches found" -ForegroundColor Green
+        else {
+            Write-ConsoleLine "  [OK] No Entra ID users found"
+        }
     }
-} catch {
-    Write-Host "  ✗ Error: $($_.Exception.Message)" -ForegroundColor Red
-}
+    catch {
+        Write-ConsoleLine "  [X] Error: $($_.Exception.Message)"
+    }
 
-# 13B. Cross-reference findings with mailbox name conflict
-Write-Check "Cross-Referencing All Findings with '$SearchName'"
-if ($findings.Count -gt 0) {
-    Write-Host "  Analyzing which findings could block shared mailbox creation:" -ForegroundColor Cyan
-    Write-Host "  (Only EXACT matches will block creation)`n" -ForegroundColor Gray
-    
-    $criticalFindings = 0
-    $referenceFindings = 0
-    
-    foreach ($finding in $findings) {
-        $obj = $finding.Object
-        $conflictReasons = @()
-        $hasExactMatch = $false
-        
-        # Check DisplayName conflict
-        if ($obj.DisplayName -eq $SearchName) {
-            $conflictReasons += "DisplayName='$($obj.DisplayName)' (EXACT match with requested name)"
-            $hasExactMatch = $true
-        } elseif ($obj.DisplayName -match "\b$SearchName\b") {
-            $conflictReasons += "DisplayName='$($obj.DisplayName)' (contains word '$SearchName' - reference only)"
-        }
-        
-        # Check Name conflict
-        if ($obj.Name -eq $SearchName) {
-            $conflictReasons += "Name='$($obj.Name)' (EXACT match - THIS WILL BLOCK CREATION)"
-            $hasExactMatch = $true
-        } elseif ($obj.Name -match "\b$SearchName\b") {
-            $conflictReasons += "Name='$($obj.Name)' (contains word '$SearchName' - reference only)"
-        }
-        
-        # Check Alias conflict
-        if ($obj.Alias -eq $SearchName) {
-            $conflictReasons += "Alias='$($obj.Alias)' (EXACT match - THIS WILL BLOCK CREATION)"
-            $hasExactMatch = $true
-        } elseif ($obj.Alias -match "\b$SearchName\b") {
-            $conflictReasons += "Alias='$($obj.Alias)' (contains word '$SearchName' - reference only)"
-        }
-        
-        # Check email addresses (only flag if starts with searchname@)
-        if ($obj.PrimarySmtpAddress -like "$SearchName@*") {
-            $conflictReasons += "PrimarySmtpAddress='$($obj.PrimarySmtpAddress)' (EXACT - WILL BLOCK)"
-            $hasExactMatch = $true
-        } elseif ($obj.PrimarySmtpAddress -like "*$SearchName*") {
-            $conflictReasons += "PrimarySmtpAddress='$($obj.PrimarySmtpAddress)' (contains '$SearchName' - reference only)"
-        }
-        
-        if ($conflictReasons.Count -gt 0) {
-            if ($hasExactMatch) {
-                $criticalFindings++
-                Write-Host "`n  [$($finding.Type)] ⚠ CRITICAL" -ForegroundColor Red
-            } else {
-                $referenceFindings++
-                Write-Host "`n  [$($finding.Type)] ℹ Reference" -ForegroundColor Yellow
+    # 13. Server-side exact Get-Recipient OPATH filter
+    Write-Check "Checking Exact Match with Recipient Filter"
+    try {
+        $exactDisplayName = @(Get-Recipient -Filter "DisplayName -eq '$escapedOpath'" -ResultSize Unlimited -ErrorAction Stop)
+        $exactAlias = @(Get-Recipient -Filter "Alias -eq '$escapedOpath'" -ResultSize Unlimited -ErrorAction Stop)
+        $exactName = @(Get-Recipient -Filter "Name -eq '$escapedOpath'" -ResultSize Unlimited -ErrorAction Stop)
+
+        $seenKeys = @{}
+        $allExact = @()
+        foreach ($item in @($exactDisplayName + $exactAlias + $exactName)) {
+            if ($null -eq $item) { continue }
+            $key = [string](Get-ObjectPropertyValue -InputObject $item -PropertyName 'Guid')
+            if ([string]::IsNullOrWhiteSpace($key)) {
+                $key = [string](Get-ObjectPropertyValue -InputObject $item -PropertyName 'DistinguishedName')
             }
-            
-            Write-Host "    Object: $($finding.Details)" -ForegroundColor White
-            Write-Host "    Conflict Reasons:" -ForegroundColor Cyan
-            foreach ($reason in $conflictReasons) {
-                $isBlocking = $reason -match "EXACT|THIS WILL BLOCK"
-                if ($isBlocking) {
-                    Write-Host "      🚫 $reason" -ForegroundColor Red
-                } else {
-                    Write-Host "      ℹ  $reason" -ForegroundColor Gray
+            if ([string]::IsNullOrWhiteSpace($key)) {
+                $key = "$($item.Name)|$($item.Alias)|$($item.PrimarySmtpAddress)"
+            }
+            if (-not $seenKeys.ContainsKey($key)) {
+                $seenKeys[$key] = $true
+                $allExact += $item
+            }
+        }
+
+        if ($allExact.Count -gt 0) {
+            Write-ConsoleLine "  [!] EXACT MATCHES FOUND (most likely cause):"
+            foreach ($item in $allExact) {
+                $exactMatchFields = @()
+                if ($item.DisplayName -eq $TargetName) { $exactMatchFields += "DisplayName" }
+                if ($item.Alias -eq $TargetName) { $exactMatchFields += "Alias" }
+                if ($item.Name -eq $TargetName) { $exactMatchFields += "Name" }
+
+                Write-Finding -Type "EXACT-$($item.RecipientTypeDetails)" `
+                    -Details "DisplayName: '$($item.DisplayName)', Name: '$($item.Name)', Alias: '$($item.Alias)', Email: $($item.PrimarySmtpAddress)" `
+                    -Object $item -IsCritical $true
+                Write-ConsoleLine "     [BLOCK] CONFLICT ON: $($exactMatchFields -join ', ')"
+            }
+        }
+        else {
+            Write-ConsoleLine "  [OK] No exact matches found"
+        }
+    }
+    catch {
+        Write-ConsoleLine "  [X] Error: $($_.Exception.Message)"
+    }
+
+    # 13B. Cross-reference all findings safely
+    Write-Check "Cross-Referencing All Findings with '$TargetName'"
+    if (@($script:findings).Count -gt 0) {
+        $critCount = 0
+        $refCount = 0
+
+        foreach ($finding in $script:findings) {
+            $obj = $finding.Object
+            $conflictReasons = @()
+            $hasExact = $false
+
+            $dispVal = Get-ObjectPropertyValue -InputObject $obj -PropertyName 'DisplayName'
+            $nameVal = Get-ObjectPropertyValue -InputObject $obj -PropertyName 'Name'
+            $aliasVal = Get-ObjectPropertyValue -InputObject $obj -PropertyName 'Alias'
+            $smtpVal = Get-ObjectPropertyValue -InputObject $obj -PropertyName 'PrimarySmtpAddress'
+            $proxyVal = Get-ObjectPropertyValue -InputObject $obj -PropertyName 'EmailAddresses'
+
+            if ($dispVal -eq $TargetName) {
+                $conflictReasons += "DisplayName='$dispVal' (EXACT match)"
+                $hasExact = $true
+            }
+            elseif (Test-WordBoundaryMatch -Text $dispVal -Term $TargetName) {
+                $conflictReasons += "DisplayName='$dispVal' (contains word '$TargetName' - reference only)"
+            }
+
+            if ($nameVal -eq $TargetName) {
+                $conflictReasons += "Name='$nameVal' (EXACT match - THIS WILL BLOCK CREATION)"
+                $hasExact = $true
+            }
+            elseif (Test-WordBoundaryMatch -Text $nameVal -Term $TargetName) {
+                $conflictReasons += "Name='$nameVal' (contains word '$TargetName' - reference only)"
+            }
+
+            if ($aliasVal -eq $TargetName) {
+                $conflictReasons += "Alias='$aliasVal' (EXACT match - THIS WILL BLOCK CREATION)"
+                $hasExact = $true
+            }
+            elseif (Test-WordBoundaryMatch -Text $aliasVal -Term $TargetName) {
+                $conflictReasons += "Alias='$aliasVal' (contains word '$TargetName' - reference only)"
+            }
+
+            if ($smtpVal -like "$TargetName@*") {
+                $conflictReasons += "PrimarySmtpAddress='$smtpVal' (EXACT - WILL BLOCK)"
+                $hasExact = $true
+            }
+            elseif ($smtpVal -like "*$TargetName*") {
+                $conflictReasons += "PrimarySmtpAddress='$smtpVal' (contains '$TargetName' - reference only)"
+            }
+
+            if (Test-ProxyAddressConflict -EmailAddresses $proxyVal -Term $TargetName) {
+                $conflictReasons += "EmailAddresses contains proxy address for '$TargetName@*' (EXACT - WILL BLOCK)"
+                $hasExact = $true
+            }
+
+            if ($conflictReasons.Count -gt 0) {
+                if ($hasExact) { $critCount++ } else { $refCount++ }
+                Write-ConsoleLine "  [$($finding.Type)] $(if ($hasExact) { 'CRITICAL' } else { 'Reference' })"
+                Write-ConsoleLine "    Object: $($finding.Details)"
+                foreach ($reason in $conflictReasons) {
+                    Write-ConsoleLine "      - $reason"
                 }
             }
         }
-    }
-    
-    Write-Host "`n  ═══════════════════════════════════════════════════════════" -ForegroundColor Cyan
-    Write-Host "  Summary: $criticalFindings CRITICAL conflict(s), $referenceFindings reference item(s)" -ForegroundColor Cyan
-    if ($criticalFindings -eq 0) {
-        Write-Host "  ✓ No EXACT matches found - name should be available!" -ForegroundColor Green
-    }
-} else {
-    Write-Host "  No findings to analyze" -ForegroundColor Green
-}
 
-# 14. Test actual creation attempt
-Write-Check "Attempting Simulated Creation (WhatIf)"
-Write-Host "  Testing: New-Mailbox -Shared -Name '$SearchName' -Alias '$SearchName' -WhatIf" -ForegroundColor Gray
-try {
-    $whatIfOutput = New-Mailbox -Shared -Name $SearchName -Alias $SearchName -WhatIf 2>&1
-    Write-Host "  Result: $whatIfOutput" -ForegroundColor Yellow
-} catch {
-    Write-Host "  ✗ Error during simulation: $($_.Exception.Message)" -ForegroundColor Red
-    if ($_.Exception.Message -like "*already*") {
-        Write-Host "     This confirms the name conflict!" -ForegroundColor Red
-    }
-}
-
-# SUMMARY
-Write-Host "`n`n╔════════════════════════════════════════════════════════════════════════════════╗" -ForegroundColor Magenta
-Write-Host "║                              DIAGNOSTIC SUMMARY                                ║" -ForegroundColor Magenta
-Write-Host "╚════════════════════════════════════════════════════════════════════════════════╝" -ForegroundColor Magenta
-
-# Count critical vs reference findings
-$criticalFindings = $findings | Where-Object { $_.Type -like "*EXACT*" -or $_.Type -like "*CRITICAL*" -or $_.Type -like "*SOFT-DELETED*" }
-$referenceFindings = $findings | Where-Object { $_.Type -like "*Partial*" -or $_.Type -like "*Reference*" }
-
-Write-Host "`nTotal Findings: $($findings.Count)" -ForegroundColor $(if ($findings.Count -eq 0) { "Green" } elseif ($criticalFindings.Count -gt 0) { "Red" } else { "Yellow" })
-if ($criticalFindings.Count -gt 0) {
-    Write-Host "  - Critical conflicts (WILL BLOCK): $($criticalFindings.Count)" -ForegroundColor Red
-}
-if ($referenceFindings.Count -gt 0) {
-    Write-Host "  - Reference items (won't block): $($referenceFindings.Count)" -ForegroundColor Gray
-}
-
-if ($findings.Count -eq 0) {
-    Write-Host "`n✓ NO CONFLICTS FOUND!" -ForegroundColor Green
-    Write-Host "`nThe name '$SearchName' appears to be available." -ForegroundColor Green
-    Write-Host "`nYou should be able to create your shared mailbox with:" -ForegroundColor Cyan
-    Write-Host "  New-Mailbox -Shared -Name '$SearchName' -Alias '$SearchName' -PrimarySmtpAddress '$SearchName@$DomainName'" -ForegroundColor White
-    Write-Host "`nIf you still get an error, it may be due to:" -ForegroundColor Yellow
-    Write-Host "  1. A timing/replication delay in Exchange Online (wait 5-10 minutes)" -ForegroundColor Gray
-    Write-Host "  2. A reserved name (e.g., 'admin', 'postmaster', 'administrator')" -ForegroundColor Gray
-    Write-Host "  3. A recent deletion that hasn't fully cleared (wait up to 30 days)" -ForegroundColor Gray
-    Write-Host "  4. Network/permission issues" -ForegroundColor Gray
-} elseif ($criticalFindings.Count -eq 0 -and $referenceFindings.Count -gt 0) {
-    Write-Host "`n✓ NO CRITICAL CONFLICTS FOUND!" -ForegroundColor Green
-    Write-Host "`nOnly partial/reference matches were found - these should NOT block creation." -ForegroundColor Yellow
-    Write-Host "The name '$SearchName' should be available." -ForegroundColor Green
-    Write-Host "`nYou should be able to create your shared mailbox with:" -ForegroundColor Cyan
-    Write-Host "  New-Mailbox -Shared -Name '$SearchName' -Alias '$SearchName' -PrimarySmtpAddress '$SearchName@$DomainName'" -ForegroundColor White
-    Write-Host "`nIf you still get an error, review the reference items above to ensure" -ForegroundColor Yellow
-    Write-Host "they truly don't have an exact match on the Name or Alias properties." -ForegroundColor Yellow
-} else {
-    Write-Host "`n╔════════════════════════════════════════════════════════════════════════════════╗" -ForegroundColor Red
-    Write-Host "║                         CONFLICTS IDENTIFIED                                   ║" -ForegroundColor Red
-    Write-Host "╚════════════════════════════════════════════════════════════════════════════════╝" -ForegroundColor Red
-    
-    $findings | Group-Object -Property Type | ForEach-Object {
-        Write-Host "`n[$($_.Name)] - $($_.Count) item(s):" -ForegroundColor Yellow
-        $_.Group | ForEach-Object {
-            Write-Host "  • $($_.Details)" -ForegroundColor Red
+        Write-ConsoleLine "  Summary: $critCount CRITICAL conflict(s), $refCount reference item(s)"
+        if ($critCount -eq 0) {
+            Write-ConsoleLine "  [OK] No EXACT matches found - name should be available!"
         }
     }
-    
-    Write-Host "`n╔════════════════════════════════════════════════════════════════════════════════╗" -ForegroundColor Green
-    Write-Host "║                            RESOLUTION STEPS                                    ║" -ForegroundColor Green
-    Write-Host "╚════════════════════════════════════════════════════════════════════════════════╝" -ForegroundColor Green
-    
-    $stepNumber = 1
-    
-    # Check for Azure AD user conflicts (Name/mailNickname)
-    $azureADUsers = $findings | Where-Object { $_.Type -like "*AzureAD*" -or $_.Type -like "*User*" }
-    if ($azureADUsers) {
-        Write-Host "`n$stepNumber. FIX AZURE AD USER CONFLICTS (Name/mailNickname property):" -ForegroundColor Yellow
-        $stepNumber++
-        Write-Host "   These are the MOST COMMON cause of 'name already in use' errors!`n" -ForegroundColor Red
-        
-        foreach ($item in $azureADUsers) {
-            $user = $item.Object
-            Write-Host "   User: $($user.DisplayName) ($($user.UserPrincipalName))" -ForegroundColor White
-            
-            # Generate suggested name
-            $suggestedName = if ($user.FirstName -and $user.LastName) {
-                "$($user.FirstName).$($user.LastName)".ToLower() -replace '\s',''
-            } else {
-                $user.DisplayName -replace '\s','.' -replace '[^a-zA-Z0-9.]','' | Select-Object -First 1
-            }
-            
-            # Fix Name property
-            if ($user.Name -eq $SearchName) {
-                Write-Host "   # Fix Name property:" -ForegroundColor Cyan
-                Write-Host "   Set-User -Identity '$($user.UserPrincipalName)' -Name '$($user.DisplayName)'" -ForegroundColor White
-            }
-            
-            # Fix mailNickname/Alias
-            if ($user.SamAccountName -eq $SearchName) {
-                Write-Host "   # Fix mailNickname/Alias:" -ForegroundColor Cyan
-                Write-Host "   Set-Mailbox -Identity '$($user.UserPrincipalName)' -Alias '$suggestedName' -ErrorAction SilentlyContinue" -ForegroundColor White
-            }
-            
-            Write-Host ""
-        }
+    else {
+        Write-ConsoleLine "  No findings to analyze"
     }
-    
-    # Check for soft-deleted items
-    $softDeletedItems = $findings | Where-Object { $_.Type -like "*SOFT-DELETED*" }
-    if ($softDeletedItems) {
-        Write-Host "`n$stepNumber. REMOVE SOFT-DELETED ITEMS (CRITICAL):" -ForegroundColor Yellow
-        $stepNumber++
-        foreach ($item in $softDeletedItems) {
-            $email = $item.Object.PrimarySmtpAddress
-            Write-Host "   Remove-Mailbox -Identity '$email' -PermanentlyDelete -Confirm:`$false" -ForegroundColor Cyan
+
+    # 14. Simulated creation (-WhatIf, strictly read-only)
+    if (-not $NoWhatIf) {
+        Write-Check "Attempting Simulated Creation (WhatIf)"
+        Write-ConsoleLine "  Testing: New-Mailbox -Shared -Name '$TargetName' -Alias '$TargetName' -WhatIf"
+        try {
+            $whatIfOutput = New-Mailbox -Shared -Name $TargetName -Alias $TargetName -WhatIf -ErrorAction Stop 2>&1
+            Write-ConsoleLine "  Result: $whatIfOutput"
         }
-    }
-    
-    # Check for other mailboxes
-    $otherMailboxes = $findings | Where-Object { $_.Type -like "*Mailbox*" -and $_.Type -notlike "*SOFT-DELETED*" -and $_.Type -notlike "*AzureAD*" }
-    if ($otherMailboxes) {
-        Write-Host "`n$stepNumber. REMOVE OR RENAME EXISTING MAILBOXES:" -ForegroundColor Yellow
-        $stepNumber++
-        foreach ($item in $otherMailboxes) {
-            $email = $item.Object.PrimarySmtpAddress
-            Write-Host "   Remove-Mailbox -Identity '$email' -Confirm:`$false" -ForegroundColor Cyan
-            Write-Host "   # Or rename:" -ForegroundColor Gray
-            Write-Host "   Set-Mailbox -Identity '$email' -Alias 'new-alias-name'" -ForegroundColor Gray
-        }
-    }
-    
-    # Check for groups
-    $groups = $findings | Where-Object { $_.Type -like "*Group*" }
-    if ($groups) {
-        Write-Host "`n$stepNumber. REMOVE OR RENAME GROUPS:" -ForegroundColor Yellow
-        $stepNumber++
-        foreach ($item in $groups) {
-            if ($item.Type -eq "UnifiedGroup") {
-                Write-Host "   Remove-UnifiedGroup -Identity '$($item.Object.PrimarySmtpAddress)' -Confirm:`$false" -ForegroundColor Cyan
-            } else {
-                Write-Host "   Remove-DistributionGroup -Identity '$($item.Object.PrimarySmtpAddress)' -Confirm:`$false" -ForegroundColor Cyan
+        catch {
+            Write-ConsoleLine "  [X] Error during simulation: $($_.Exception.Message)"
+            if ($_.Exception.Message -like "*already*") {
+                Write-ConsoleLine "     This confirms the name conflict!"
             }
         }
     }
-    
-    # General wait instruction
-    Write-Host "`n$stepNumber. WAIT FOR SYNCHRONIZATION:" -ForegroundColor Yellow
-    $stepNumber++
-    Write-Host "   After making ANY changes above, wait 5-10 minutes for Azure AD/Exchange sync." -ForegroundColor White
-    Write-Host "   Then re-run this diagnostic to verify the conflict is resolved." -ForegroundColor White
-    
-    # Create shared mailbox command
-    Write-Host "`n$stepNumber. CREATE YOUR SHARED MAILBOX:" -ForegroundColor Yellow
-    Write-Host "   New-Mailbox -Shared -Name '$SearchName' -Alias '$SearchName' -PrimarySmtpAddress '$SearchName@$DomainName'" -ForegroundColor Cyan
+
+    # SUMMARY
+    $criticalList = @($script:findings | Where-Object { $_.IsCritical })
+    $referenceList = @($script:findings | Where-Object { -not $_.IsCritical })
+
+    Write-ConsoleLine ""
+    Write-ConsoleLine "================================================================================"
+    Write-ConsoleLine "                              DIAGNOSTIC SUMMARY"
+    Write-ConsoleLine "================================================================================"
+    Write-ConsoleLine "Total Findings     : $(@($script:findings).Count)"
+    Write-ConsoleLine "Critical Conflicts : $($criticalList.Count)"
+    Write-ConsoleLine "Reference Items    : $($referenceList.Count)"
+
+    if ($criticalList.Count -eq 0) {
+        Write-ConsoleLine ""
+        Write-ConsoleLine "[OK] No blocking conflicts found for '$TargetName'."
+        Write-ConsoleLine "Suggested creation command:"
+        Write-ConsoleLine "  New-Mailbox -Shared -Name '$TargetName' -Alias '$TargetName' -PrimarySmtpAddress '$TargetName@$TargetDomain'"
+    }
+    else {
+        Write-ConsoleLine ""
+        Write-ConsoleLine "[!] BLOCKING CONFLICTS IDENTIFIED:"
+        foreach ($group in ($criticalList | Group-Object -Property Type)) {
+            Write-ConsoleLine "  [$($group.Name)] - $($group.Count) item(s):"
+            foreach ($item in $group.Group) {
+                Write-ConsoleLine "    * $($item.Details)"
+            }
+        }
+    }
+
+    if (-not $NoExport) {
+        $resolvedXmlPath = if (-not [string]::IsNullOrWhiteSpace($OutputXmlPath)) {
+            $OutputXmlPath
+        }
+        else {
+            Join-Path ([System.IO.Path]::GetTempPath()) "NameConflict_$(Get-Date -Format 'yyyyMMdd_HHmmss').xml"
+        }
+
+        try {
+            $xmlDir = Split-Path -Parent $resolvedXmlPath
+            if ($xmlDir -and -not (Test-Path -Path $xmlDir)) {
+                New-Item -ItemType Directory -Path $xmlDir -Force -ErrorAction Stop | Out-Null
+            }
+            $script:findings | Export-Clixml -Path $resolvedXmlPath -ErrorAction Stop
+            Write-ConsoleLine ""
+            Write-ConsoleLine "Detailed results exported to: $resolvedXmlPath"
+        }
+        catch {
+            Write-ConsoleLine "  [!] Failed to export XML results: $($_.Exception.Message)"
+        }
+    }
+
+    Write-ConsoleLine ("=" * 80)
+    return $script:findings
 }
 
-# Export results
-$exportPath = Join-Path $env:TEMP "NameConflict_$(Get-Date -Format 'yyyyMMdd_HHmmss').txt"
-$findings | Export-Clixml -Path ($exportPath -replace '\.txt$', '.xml')
-Write-Host "`n📄 Detailed results exported to: $exportPath.xml" -ForegroundColor Green
-Write-Host "`n" ("═" * 80) -ForegroundColor Cyan
+# Main execution (skipped when dot-sourced for testing)
+if ($MyInvocation.InvocationName -ne '.') {
+    Write-ConsoleLine ""
+    Write-ConsoleLine "================================================================================"
+    Write-ConsoleLine "                    SHARED MAILBOX CONFLICT DIAGNOSTIC v3.0"
+    Write-ConsoleLine "================================================================================"
+
+    if ([string]::IsNullOrWhiteSpace($SearchName)) {
+        if ($NoPrompt) {
+            throw "Parameter -SearchName is required when -NoPrompt is specified."
+        }
+        Write-ConsoleLine ""
+        Write-ConsoleLine "This script searches for conflicts across Exchange Online and Entra ID."
+        do {
+            $SearchName = Read-Host "Enter the name/alias you're trying to create (e.g., 'sales', 'info')"
+            if ([string]::IsNullOrWhiteSpace($SearchName)) {
+                Write-ConsoleLine "  [X] Name cannot be empty. Please try again."
+            }
+        } while ([string]::IsNullOrWhiteSpace($SearchName))
+    }
+
+    $SearchName = $SearchName.Trim()
+
+    if (-not (Test-ExchangeConnection)) {
+        exit 1
+    }
+
+    $resolvedDomain = Resolve-TargetDomain -RequestedDomain $DomainName -NoPromptMode:$NoPrompt
+
+    $diagnosticResults = Invoke-NameConflictDiagnostic `
+        -TargetName $SearchName `
+        -TargetDomain $resolvedDomain `
+        -OutputXmlPath $ExportPath `
+        -NoExport:$SkipExport `
+        -NoWhatIf:$SkipWhatIf
+
+    if ($PassThru) {
+        $diagnosticResults
+    }
+}
