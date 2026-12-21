@@ -1,32 +1,32 @@
-#Requires -Version 5.1
-#Requires -Modules Microsoft.Graph.Authentication
-
-<#
+﻿<#
 .SYNOPSIS
     Flags unexpected Microsoft Entra cross-tenant service providers for GDAP review.
 
 .DESCRIPTION
-    Connects to Microsoft Graph through Connect-PatronMgGraph (interactive
-    delegated sign-in by default, or app-only and -Headless authentication via
-    graph-connect-helper.ps1) and reads every page of cross-tenant partner
-    entries with automatic retry on throttling (HTTP 429, 503, 504). A row is
-    flagged OUTLIER if its service-provider flag is true and it is not the
-    expected partner, or if its tenant ID or service-provider flag could not be
-    read. Unreadable values are marked Unknown in the corresponding check
-    columns. Outliers are returned first.
+    Connects to Microsoft Graph with the Microsoft.Graph.Authentication module
+    (interactive delegated sign-in by default, device code, or app-only
+    certificate, client secret or access token authentication) and reads every
+    page of cross-tenant partner entries with automatic retry on throttling
+    (HTTP 429, 503, 504). A row is flagged OUTLIER if its service-provider flag
+    is true and it is not the expected partner, or if its tenant ID or
+    service-provider flag could not be read. Unreadable values are marked
+    Unknown in the corresponding check columns. Outliers are returned first.
+
+    The script is standalone. It needs only PowerShell and the
+    Microsoft.Graph.Authentication module; no helper scripts are required.
 
     The isServiceProvider flag identifies a Cloud Solution Provider (CSP)
     configuration. It does not confirm active granular delegated admin privileges
     (GDAP), roles, expiry dates or older delegated admin privileges (DAP).
     Verify these in Microsoft 365 admin center > Settings > Partner relationships.
 
-    Graph requests are read-only. WhatIf and Confirm apply to the optional
-    local CSV write, not to sign-in or Graph reads.
+    Graph requests are read-only (GET only). WhatIf and Confirm apply to the
+    optional local CSV write, not to sign-in or Graph reads.
 
 .PARAMETER TenantId
     Entra tenant GUID or verified DNS domain to sign in to. Omit to use the
-    tenant selected during interactive sign-in, a Graph profile, or
-    PATRON_GRAPH_TENANT_ID when -Headless is used.
+    tenant of an existing Microsoft Graph session or the tenant selected during
+    interactive sign-in. Required for certificate and client secret sign-in.
 
 .PARAMETER MyPartnerTenantId
     GUID of your expected CSP partner. Omit to flag every service provider.
@@ -46,57 +46,59 @@
     requests (HTTP 429, 503, 504). Valid range is 0 to 10; defaults to 3.
 
 .PARAMETER ClientId
-    Application (client) ID forwarded to Connect-PatronMgGraph.
+    Application (client) ID of the app registration. Required for certificate
+    thumbprint, certificate and client secret sign-in. Can also be used with
+    interactive or device code sign-in.
 
 .PARAMETER CertificateThumbprint
-    Certificate thumbprint forwarded to Connect-PatronMgGraph for app-only sign-in.
+    Thumbprint of a certificate in the current user's or local machine's
+    certificate store, for app-only sign-in. Requires -ClientId and -TenantId.
 
 .PARAMETER Certificate
-    X509Certificate2 object forwarded to Connect-PatronMgGraph for app-only sign-in.
+    X509Certificate2 object with a private key, for app-only sign-in. Requires
+    -ClientId and -TenantId.
 
 .PARAMETER CertificatePath
-    Path to a PFX certificate file forwarded to Connect-PatronMgGraph.
+    Path to a PFX certificate file with a private key, for app-only sign-in.
+    Requires -ClientId and -TenantId. The certificate is disposed when the
+    script finishes. Alias: -CertificateFilePath.
 
 .PARAMETER CertificatePassword
-    SecureString password for CertificatePath forwarded to Connect-PatronMgGraph.
+    SecureString password for the PFX file in -CertificatePath. Omit for a PFX
+    file without a password.
 
 .PARAMETER CertificatePasswordEnvironmentVariable
-    Name of the environment variable holding the PFX password, forwarded to
-    Connect-PatronMgGraph.
+    Name of an environment variable that holds the password for the PFX file in
+    -CertificatePath.
 
 .PARAMETER ClientSecret
-    SecureString client secret forwarded to Connect-PatronMgGraph.
+    SecureString client secret for app-only sign-in. Requires -ClientId and
+    -TenantId.
 
 .PARAMETER ClientSecretEnvironmentVariable
-    Name of the environment variable holding the client secret, forwarded to
-    Connect-PatronMgGraph.
+    Name of an environment variable that holds the client secret for app-only
+    sign-in. Requires -ClientId and -TenantId.
 
 .PARAMETER ClientSecretCredential
-    PSCredential holding client ID and secret, forwarded to Connect-PatronMgGraph.
+    PSCredential whose user name is the application (client) ID and whose
+    password is the client secret, for app-only sign-in. Requires -TenantId.
 
 .PARAMETER AccessToken
-    SecureString access token forwarded to Connect-PatronMgGraph.
+    SecureString Microsoft Graph access token.
 
 .PARAMETER UseDeviceCode
-    Use device code flow for interactive sign-in, forwarded to Connect-PatronMgGraph.
+    Use device code flow for delegated sign-in. Alias: -UseDeviceAuthentication.
 
 .PARAMETER UseDeviceAuthentication
-    Alias-style switch for device authentication, forwarded to Connect-PatronMgGraph.
+    Alias for -UseDeviceCode.
 
 .PARAMETER ForceReconnect
-    Force a fresh Microsoft Graph connection even if a matching context exists.
-
-.PARAMETER ProfilePath
-    Path to a Patron Graph connection profile JSON file, forwarded to
-    Connect-PatronMgGraph.
-
-.PARAMETER ProfileName
-    Named profile within ProfilePath, forwarded to Connect-PatronMgGraph.
+    Do not reuse an existing Microsoft Graph session; sign in again.
 
 .PARAMETER Headless
-    Run unattended without browser prompts or progress bars. Forwarded to
-    Connect-PatronMgGraph for certificate, secret, token, profile, or
-    environment-variable sign-in.
+    Run unattended without browser prompts or progress bars. Requires an
+    existing Microsoft Graph session or non-interactive authentication
+    (certificate, client secret or access token).
 
 .EXAMPLE
     .\gdap-partner-check.ps1 -TenantId contoso.onmicrosoft.com -Verbose
@@ -116,6 +118,12 @@
     Run unattended with app-only certificate authentication, produce an ID-only
     report, and preview the CSV write without changing a file.
 
+.EXAMPLE
+    .\gdap-partner-check.ps1 -Headless -TenantId contoso.onmicrosoft.com -ClientId 11111111-2222-3333-4444-555555555555 -CertificatePath '.\app.pfx' -CertificatePasswordEnvironmentVariable APP_PFX_PASSWORD
+
+    Run unattended with a PFX file whose password is read from an environment
+    variable.
+
 .INPUTS
     None. The script does not read pipeline input.
 
@@ -124,28 +132,49 @@
     PartnerName, PartnerTenantId, IsServiceProvider, IsMyPartnerTenant and Flag.
 
 .NOTES
-    Requires Windows PowerShell 5.1 or PowerShell 7, Microsoft.Graph.Authentication,
-    and graph-connect-helper.ps1 beside this script.
+    Version: 2.0
+    Author: Robert Crane (CIAOPS)
+
+    Requires Windows PowerShell 5.1 or PowerShell 7 and
+    Microsoft.Graph.Authentication. No helper scripts are required.
     Install the module with Install-Module Microsoft.Graph.Authentication -Scope CurrentUser.
     Use a work or school account with a role such as Global Reader or Security
     Reader (or an app registration with Policy.Read.All and optionally
     CrossTenantInformation.ReadBasic.All for -Headless runs). Ask a tenant admin
     to consent to Policy.Read.All before use.
     If a matching Microsoft Graph session is already open and neither
-    -ForceReconnect nor explicit app-only authentication is passed, the script
-    reuses that session and leaves it connected when done.
+    -ForceReconnect nor explicit app-only or token authentication is passed, the
+    script reuses that session and leaves it connected when done. When -TenantId
+    is a GUID it is compared with the session tenant ID. When -TenantId is a DNS
+    domain, the session matches if the signed-in account ends with that domain or
+    if the domain is a verified domain of the session tenant.
 
     When launched with pwsh.exe or powershell.exe -File, a completed report
     exits with 0 (even with outliers or name lookup warnings). A fatal error exits
     with 1. The information stream carries the summary; use
     -InformationAction SilentlyContinue to hide it.
 
-    Changes:
-      - Integrate Patron.Common.ps1 and graph-connect-helper.ps1 loaders,
-        Connect-PatronMgGraph (-Headless/app-only auth), Invoke-PatronGraphPagedRequest,
-        Invoke-PatronGraphRequestRetry, relative sovereign-cloud URIs, and name caching.
-      - Use Graph v1.0, expose report parameters and return pipeline objects.
+    Changes in 2.0:
+      - Standalone: no external helper scripts are required. Connection, retry
+        and paging are handled by built-in functions, and the connection profile
+        parameters were removed.
+      - Session reuse now matches a DNS domain -TenantId against the signed-in
+        account or the tenant's verified domains, instead of comparing it with
+        the session tenant GUID.
+      - Disconnects only a session that this script opened.
+      - -Headless without an existing session or non-interactive authentication
+        stops with a clear error instead of prompting.
+      - The summary counts rows without a readable tenant ID separately from
+        name lookups skipped by -SkipNameLookup.
+      - Comment-based help moved above the requirements statements, with version, author and the
+        wiki link.
+
+.LINK
+    https://github.com/directorcia/Office365/wiki/GDAP-Partner-Check
 #>
+
+#Requires -Version 5.1
+#Requires -Modules Microsoft.Graph.Authentication
 
 # --- Parameters ---
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingPlainTextForPassword', 'CertificatePasswordEnvironmentVariable', Justification = 'The parameter is the name of an environment variable, not the PFX password.')]
@@ -188,7 +217,6 @@ param(
     [ValidateRange(0, 10)]
     [int]$MaxRetries = 3,
 
-    # Forwarded to Connect-PatronMgGraph. Omitted values keep interactive delegated sign-in.
     [string]$ClientId,
     [string]$CertificateThumbprint,
     [System.Security.Cryptography.X509Certificates.X509Certificate2]$Certificate,
@@ -200,22 +228,11 @@ param(
     [string]$ClientSecretEnvironmentVariable,
     [pscredential]$ClientSecretCredential,
     [securestring]$AccessToken,
+    [Alias('UseDeviceAuthentication')]
     [switch]$UseDeviceCode,
-    [switch]$UseDeviceAuthentication,
     [switch]$ForceReconnect,
-    [string]$ProfilePath,
-    [string]$ProfileName,
     [switch]$Headless
 )
-
-$commonPath = $PSScriptRoot; while ($commonPath -and -not (Test-Path -LiteralPath (Join-Path $commonPath 'Patron.Common.ps1'))) { $commonPath = [System.IO.Path]::GetDirectoryName($commonPath) }
-if ($commonPath) { . (Join-Path $commonPath 'Patron.Common.ps1'); Initialize-PatronScript -ScriptName (Split-Path -Leaf $PSCommandPath) } else { Set-StrictMode -Version Latest; $ErrorActionPreference = 'Stop'; Write-Warning 'Patron.Common.ps1 was not found beside this script or in a parent folder, so shared Patron functions are not loaded. Strict mode and stop-on-error are on. Get Patron.Common.ps1 from https://github.com/directorcia/patron and save it beside this script.' }
-
-if (-not (Get-Command -Name Get-PatronMgGraphConnectParameter -ErrorAction SilentlyContinue)) {
-    $patronGraphHelper = Join-Path -Path $PSScriptRoot -ChildPath 'graph-connect-helper.ps1'
-    if (-not (Test-Path -LiteralPath $patronGraphHelper)) { throw 'This script needs graph-connect-helper.ps1 and has stopped before connecting to anything or making any change. Get graph-connect-helper.ps1 from https://github.com/directorcia/patron, save it beside this script, and run the script again.' }
-    . $patronGraphHelper
-}
 
 # --- Configuration ---
 Set-StrictMode -Version Latest
@@ -224,8 +241,261 @@ $partnersUri = 'v1.0/policies/crossTenantAccessPolicy/partners?$select=tenantId,
 $progressActivity = 'Resolving cross-tenant partner names'
 $scopes = @('Policy.Read.All')
 if (-not $SkipNameLookup) { $scopes += 'CrossTenantInformation.ReadBasic.All' }
+$retryableStatusCodes = @(429, 503, 504)
+$supportsSkipHttpErrorCheck = (Get-Command -Name Invoke-MgGraphRequest -ErrorAction SilentlyContinue).Parameters.ContainsKey('SkipHttpErrorCheck')
 
 # --- Helper functions ---
+function Get-GraphErrorInfo {
+    # Returns the HTTP status code and Retry-After value of a failed Graph request, if available.
+    param([Parameter(Mandatory)][System.Management.Automation.ErrorRecord]$ErrorRecord)
+
+    $status = $null
+    $retryAfter = $null
+    $exception = $ErrorRecord.Exception
+    while ($null -ne $exception) {
+        if ($null -eq $status -and $exception.PSObject.Properties['StatusCode'] -and $null -ne $exception.StatusCode) {
+            try { $status = [int]$exception.StatusCode } catch { $status = $null }
+        }
+        if ($exception.PSObject.Properties['Response'] -and $null -ne $exception.Response) {
+            $response = $exception.Response
+            if ($null -eq $status -and $response.PSObject.Properties['StatusCode']) {
+                try { $status = [int]$response.StatusCode } catch { $status = $null }
+            }
+            if ($null -eq $retryAfter -and $response.PSObject.Properties['Headers'] -and $null -ne $response.Headers) {
+                $values = $null
+                try {
+                    if ($response.Headers.TryGetValues('Retry-After', [ref]$values)) { $retryAfter = @($values)[0] }
+                }
+                catch { $retryAfter = $null }
+            }
+        }
+        $exception = $exception.InnerException
+    }
+    if ($null -eq $status -and $ErrorRecord.Exception.Message -match '\b(429|503|504)\b') {
+        $status = [int]$Matches[1]
+    }
+    [pscustomobject]@{ StatusCode = $status; RetryAfter = $retryAfter }
+}
+
+function Get-HeaderValue {
+    param($Headers, [Parameter(Mandatory)][string]$Name)
+
+    if ($null -eq $Headers) { return $null }
+    if ($Headers -is [System.Collections.IDictionary]) {
+        foreach ($key in $Headers.Keys) {
+            if ([string]$key -ieq $Name) {
+                $value = $Headers[$key]
+                if ($value -is [System.Collections.IEnumerable] -and $value -isnot [string]) { return [string](@($value)[0]) }
+                return [string]$value
+            }
+        }
+        return $null
+    }
+    $values = $null
+    try {
+        if ($Headers.TryGetValues($Name, [ref]$values)) { return [string](@($values)[0]) }
+    }
+    catch { return $null }
+    return $null
+}
+
+function Get-RetryDelaySecond {
+    param($RetryAfter, [Parameter(Mandatory)][int]$Attempt)
+
+    if (-not [string]::IsNullOrWhiteSpace([string]$RetryAfter)) {
+        $seconds = 0
+        if ([int]::TryParse(([string]$RetryAfter).Trim(), [ref]$seconds) -and $seconds -ge 0) {
+            return [Math]::Min($seconds, 300)
+        }
+        $date = [datetimeoffset]::MinValue
+        if ([datetimeoffset]::TryParse([string]$RetryAfter, [ref]$date)) {
+            $delta = ($date - [datetimeoffset]::UtcNow).TotalSeconds
+            if ($delta -gt 0) { return [Math]::Min([Math]::Ceiling($delta), 300) }
+            return 0
+        }
+    }
+    # Exponential backoff: 2, 4, 8, ... seconds, capped at 60.
+    return [Math]::Min([Math]::Pow(2, $Attempt), 60)
+}
+
+function Invoke-GraphRequestWithRetry {
+    <#
+        Sends a GET request to Microsoft Graph and retries HTTP 429, 503 and 504,
+        honouring Retry-After when present and otherwise using exponential backoff.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Uri,
+        [ValidateRange(0, 10)][int]$MaxRetries = 3
+    )
+
+    $attempt = 0
+    while ($true) {
+        $status = $null
+        $retryAfter = $null
+        $failure = $null
+        $response = $null
+        try {
+            if ($supportsSkipHttpErrorCheck) {
+                $statusCode = 0
+                $responseHeaders = $null
+                $response = Invoke-MgGraphRequest -Method GET -Uri $Uri -OutputType HashTable -SkipHttpErrorCheck -StatusCodeVariable statusCode -ResponseHeadersVariable responseHeaders -ErrorAction Stop
+                $status = [int]$statusCode
+                if ($status -ge 400) {
+                    $retryAfter = Get-HeaderValue -Headers $responseHeaders -Name 'Retry-After'
+                    $failure = "Microsoft Graph returned HTTP $status."
+                    if ($response -is [System.Collections.IDictionary] -and $response.Contains('error') -and
+                        $response['error'] -is [System.Collections.IDictionary] -and $response['error'].Contains('message')) {
+                        $failure += ' ' + [string]$response['error']['message']
+                    }
+                }
+            }
+            else {
+                $response = Invoke-MgGraphRequest -Method GET -Uri $Uri -OutputType HashTable -ErrorAction Stop
+                $status = 200
+            }
+        }
+        catch {
+            $failure = $_.Exception.Message
+            $info = Get-GraphErrorInfo -ErrorRecord $_
+            $status = $info.StatusCode
+            $retryAfter = $info.RetryAfter
+            if ($null -eq $status -or $retryableStatusCodes -notcontains $status) { throw }
+        }
+
+        if ($null -eq $failure) { return $response }
+
+        if ($retryableStatusCodes -notcontains $status -or $attempt -ge $MaxRetries) {
+            throw [System.Net.Http.HttpRequestException]::new($failure)
+        }
+        $attempt++
+        $delay = Get-RetryDelaySecond -RetryAfter $retryAfter -Attempt $attempt
+        Write-Verbose "Microsoft Graph returned HTTP $status for '$Uri'. Retry $attempt of $MaxRetries in $delay second(s)."
+        if ($delay -gt 0) { Start-Sleep -Seconds $delay }
+    }
+}
+
+function ConvertTo-RelativeGraphUri {
+    # Turns an absolute @odata.nextLink into a relative URI so sovereign cloud hosts are preserved.
+    param([Parameter(Mandatory)][string]$Uri)
+
+    if ($Uri -notmatch '^https?://') { return $Uri.TrimStart('/') }
+    $parsed = [uri]$Uri
+    $path = $parsed.AbsolutePath.TrimStart('/')
+    return $path + $parsed.Query
+}
+
+function Invoke-GraphPagedRequest {
+    # Follows @odata.nextLink and returns the combined items of the 'value' arrays.
+    param(
+        [Parameter(Mandatory)][string]$Uri,
+        [ValidateRange(0, 10)][int]$MaxRetries = 3
+    )
+
+    $items = [System.Collections.Generic.List[object]]::new()
+    $next = $Uri
+    $pages = 0
+    while (-not [string]::IsNullOrWhiteSpace($next)) {
+        $page = Invoke-GraphRequestWithRetry -Uri $next -MaxRetries $MaxRetries
+        $pages++
+        if ($page -isnot [System.Collections.IDictionary] -or -not $page.Contains('value') -or
+            $page['value'] -isnot [System.Collections.IList]) {
+            throw 'Microsoft Graph returned a partner page without a value array.'
+        }
+        foreach ($item in $page['value']) { $items.Add($item) }
+        $next = $null
+        if ($page.Contains('@odata.nextLink') -and -not [string]::IsNullOrWhiteSpace([string]$page['@odata.nextLink'])) {
+            $next = ConvertTo-RelativeGraphUri -Uri ([string]$page['@odata.nextLink'])
+        }
+        if ($pages -gt 10000) { throw 'Microsoft Graph paging did not finish after 10000 pages.' }
+    }
+    $items.ToArray()
+}
+
+function Get-EnvironmentSecret {
+    param([Parameter(Mandatory)][string]$Name)
+
+    $value = [Environment]::GetEnvironmentVariable($Name)
+    if ([string]::IsNullOrEmpty($value)) {
+        throw "Environment variable '$Name' is not set or is empty."
+    }
+    $secure = [securestring]::new()
+    foreach ($character in $value.ToCharArray()) { $secure.AppendChar($character) }
+    $secure.MakeReadOnly()
+    return $secure
+}
+
+function Import-PfxCertificate {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [securestring]$Password
+    )
+
+    $resolved = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    if (-not (Test-Path -LiteralPath $resolved -PathType Leaf)) {
+        throw "Certificate file '$Path' was not found."
+    }
+    $bytes = [System.IO.File]::ReadAllBytes($resolved)
+    $flags = [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet
+    try {
+        if ($null -ne $Password) {
+            $certificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($bytes, $Password, $flags)
+        }
+        else {
+            $certificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($bytes, [string]$null, $flags)
+        }
+    }
+    catch {
+        throw [System.InvalidOperationException]::new("Could not load the certificate from '$Path'. Check the file and its password. $($_.Exception.Message)", $_.Exception)
+    }
+    if (-not $certificate.HasPrivateKey) {
+        $certificate.Dispose()
+        throw "Certificate file '$Path' does not contain a private key."
+    }
+    return $certificate
+}
+
+function Test-GraphSessionTenant {
+    # Returns $true when the existing session belongs to the requested tenant.
+    param(
+        [Parameter(Mandatory)]$Context,
+        [string]$RequestedTenantId,
+        [ValidateRange(0, 10)][int]$MaxRetries = 3
+    )
+
+    if ([string]::IsNullOrWhiteSpace($RequestedTenantId)) { return $true }
+    $requestedGuid = [guid]::Empty
+    if ([guid]::TryParseExact($RequestedTenantId, 'D', [ref]$requestedGuid)) {
+        $sessionGuid = [guid]::Empty
+        return ([guid]::TryParse([string]$Context.TenantId, [ref]$sessionGuid) -and $sessionGuid -eq $requestedGuid)
+    }
+
+    $account = [string]$Context.Account
+    if (-not [string]::IsNullOrWhiteSpace($account) -and
+        $account.EndsWith('@' + $RequestedTenantId, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $true
+    }
+
+    try {
+        $organization = Invoke-GraphRequestWithRetry -Uri 'v1.0/organization?$select=id,verifiedDomains' -MaxRetries $MaxRetries
+        if ($organization -is [System.Collections.IDictionary] -and $organization.Contains('value')) {
+            foreach ($org in @($organization['value'])) {
+                if ($org -isnot [System.Collections.IDictionary] -or -not $org.Contains('verifiedDomains')) { continue }
+                foreach ($domain in @($org['verifiedDomains'])) {
+                    if ($domain -is [System.Collections.IDictionary] -and $domain.Contains('name') -and
+                        [string]$domain['name'] -ieq $RequestedTenantId) {
+                        return $true
+                    }
+                }
+            }
+        }
+        Write-Verbose "The existing Microsoft Graph session is not in tenant '$RequestedTenantId'."
+    }
+    catch {
+        Write-Verbose "Could not confirm whether the existing Microsoft Graph session is in tenant '$RequestedTenantId': $($_.Exception.Message)"
+    }
+    return $false
+}
+
 function Get-PartnerName {
     param(
         [Parameter(Mandatory)][guid]$PartnerTenantId,
@@ -233,9 +503,7 @@ function Get-PartnerName {
     )
 
     $uri = "v1.0/tenantRelationships/findTenantInformationByTenantId(tenantId='$PartnerTenantId')"
-    $info = Invoke-PatronGraphRequestRetry -MaxRetries $MaxRetries -Request {
-        Invoke-MgGraphRequest -Method GET -Uri $uri -OutputType HashTable -ErrorAction Stop
-    } -ErrorAction Stop
+    $info = Invoke-GraphRequestWithRetry -Uri $uri -MaxRetries $MaxRetries
     if ($info -isnot [System.Collections.IDictionary] -or -not $info.Contains('displayName') -or
         $info['displayName'] -isnot [string] -or [string]::IsNullOrWhiteSpace($info['displayName'])) {
         throw 'Microsoft Graph did not return a display name for this tenant.'
@@ -243,29 +511,52 @@ function Get-PartnerName {
     return $info['displayName']
 }
 
-function Get-PartnerEntry {
-    param(
-        [ValidateRange(0, 10)][int]$MaxRetries = 3
-    )
-
-    $response = Invoke-PatronGraphPagedRequest -Uri $partnersUri -OutputType HashTable -MaxRetries $MaxRetries -ErrorAction Stop
-    if ($response -isnot [System.Collections.IDictionary] -or -not $response.Contains('value') -or
-        $response['value'] -isnot [System.Collections.IList]) {
-        throw 'Microsoft Graph returned a partner page without a value array.'
-    }
-    # Preserve malformed entries as single rows so the report flags them.
-    foreach ($entry in $response['value']) { ,$entry }
-}
-
 # --- Main logic ---
-$connected = $false
-$reusedExistingSession = $false
+$openedSession = $false
 $showProgress = $false
+$loadedCertificate = $null
 $nameLookupsSkipped = 0
+$nameLookupsUnavailable = 0
 $nameLookupsFailed = 0
 $outlierCount = 0
 $partnerNameCache = @{}
+$results = @()
 try {
+    # Validate the authentication options.
+    $certificateOptions = @('CertificateThumbprint', 'Certificate', 'CertificatePath') | Where-Object { $PSBoundParameters.ContainsKey($_) }
+    $secretOptions = @('ClientSecret', 'ClientSecretEnvironmentVariable', 'ClientSecretCredential') | Where-Object { $PSBoundParameters.ContainsKey($_) }
+    $authMethods = @()
+    if (@($certificateOptions).Count -gt 0) { $authMethods += 'certificate' }
+    if (@($secretOptions).Count -gt 0) { $authMethods += 'client secret' }
+    if ($PSBoundParameters.ContainsKey('AccessToken')) { $authMethods += 'access token' }
+    if ($UseDeviceCode) { $authMethods += 'device code' }
+    if (@($certificateOptions).Count -gt 1) {
+        throw 'Specify only one of -CertificateThumbprint, -Certificate and -CertificatePath.'
+    }
+    if (@($secretOptions).Count -gt 1) {
+        throw 'Specify only one of -ClientSecret, -ClientSecretEnvironmentVariable and -ClientSecretCredential.'
+    }
+    if ($authMethods.Count -gt 1) {
+        throw "Specify only one authentication method. Received: $($authMethods -join ', ')."
+    }
+    if (($PSBoundParameters.ContainsKey('CertificatePassword') -or $PSBoundParameters.ContainsKey('CertificatePasswordEnvironmentVariable')) -and
+        -not $PSBoundParameters.ContainsKey('CertificatePath')) {
+        throw '-CertificatePassword and -CertificatePasswordEnvironmentVariable can only be used with -CertificatePath.'
+    }
+    if ($PSBoundParameters.ContainsKey('CertificatePassword') -and $PSBoundParameters.ContainsKey('CertificatePasswordEnvironmentVariable')) {
+        throw 'Specify only one of -CertificatePassword and -CertificatePasswordEnvironmentVariable.'
+    }
+    $usesAppOnlyAuth = @($certificateOptions).Count -gt 0 -or @($secretOptions).Count -gt 0
+    $usesExplicitAuth = $usesAppOnlyAuth -or $PSBoundParameters.ContainsKey('AccessToken')
+    if ($usesAppOnlyAuth) {
+        if ([string]::IsNullOrWhiteSpace($TenantId)) {
+            throw 'Certificate and client secret sign-in require -TenantId.'
+        }
+        if (-not $PSBoundParameters.ContainsKey('ClientSecretCredential') -and [string]::IsNullOrWhiteSpace($ClientId)) {
+            throw 'Certificate and client secret sign-in require -ClientId.'
+        }
+    }
+
     $existingContext = $null
     try {
         $existingContext = Get-MgContext -ErrorAction SilentlyContinue
@@ -274,45 +565,93 @@ try {
         $existingContext = $null
     }
 
-    $usesExplicitAuth = (Test-PatronGraphExplicitAppAuth -BoundParameters $PSBoundParameters) -or
-        $PSBoundParameters.ContainsKey('AccessToken') -or
-        $PSBoundParameters.ContainsKey('ClientSecretCredential') -or
-        $ForceReconnect
-    if ($null -ne $existingContext -and -not $usesExplicitAuth) {
+    $reuseExistingSession = $false
+    if ($null -ne $existingContext -and -not [string]::IsNullOrWhiteSpace([string]$existingContext.TenantId) -and
+        -not $usesExplicitAuth -and -not $ForceReconnect) {
         $existingScopes = @($existingContext.Scopes)
+        $isAppOnlySession = $existingContext.PSObject.Properties['AuthType'] -and [string]$existingContext.AuthType -eq 'AppOnly'
         $hasAllScopes = $true
-        foreach ($scope in $scopes) {
-            if ($existingScopes -notcontains $scope) {
-                $hasAllScopes = $false
-                break
+        if (-not $isAppOnlySession) {
+            foreach ($scope in $scopes) {
+                if ($existingScopes -notcontains $scope) {
+                    $hasAllScopes = $false
+                    break
+                }
             }
         }
-        $tenantMatches = [string]::IsNullOrWhiteSpace($TenantId) -or ($existingContext.TenantId -eq $TenantId)
-        $reusedExistingSession = $hasAllScopes -and $tenantMatches
+        if ($hasAllScopes -and (Test-GraphSessionTenant -Context $existingContext -RequestedTenantId $TenantId -MaxRetries $MaxRetries)) {
+            $reuseExistingSession = $true
+        }
     }
 
-    $graphConnection = Get-PatronMgGraphConnectParameter -BoundParameters $PSBoundParameters
-    Write-Verbose 'Connecting to Microsoft Graph.'
-    try {
+    if ($reuseExistingSession) {
+        $context = $existingContext
+        Write-Verbose "Reusing the existing Microsoft Graph session for tenant '$($context.TenantId)'."
+    }
+    else {
+        if ($Headless -and -not $usesExplicitAuth) {
+            throw 'Headless mode needs an existing Microsoft Graph session with the required scopes, or non-interactive authentication (-CertificateThumbprint, -Certificate, -CertificatePath, -ClientSecret, -ClientSecretEnvironmentVariable, -ClientSecretCredential or -AccessToken).'
+        }
+
+        $connectParameters = @{ NoWelcome = $true; ErrorAction = 'Stop' }
+        if (-not [string]::IsNullOrWhiteSpace($TenantId)) { $connectParameters['TenantId'] = $TenantId }
+        if (-not [string]::IsNullOrWhiteSpace($ClientId)) { $connectParameters['ClientId'] = $ClientId }
+
         if ($PSBoundParameters.ContainsKey('AccessToken')) {
-            Connect-PatronMgGraph @graphConnection
+            $connectParameters.Remove('TenantId')
+            $connectParameters.Remove('ClientId')
+            $connectParameters['AccessToken'] = $AccessToken
+        }
+        elseif (@($certificateOptions).Count -gt 0) {
+            if ($PSBoundParameters.ContainsKey('CertificateThumbprint')) {
+                $connectParameters['CertificateThumbprint'] = $CertificateThumbprint
+            }
+            elseif ($PSBoundParameters.ContainsKey('Certificate')) {
+                $connectParameters['Certificate'] = $Certificate
+            }
+            else {
+                $pfxPassword = $null
+                if ($PSBoundParameters.ContainsKey('CertificatePassword')) { $pfxPassword = $CertificatePassword }
+                elseif ($PSBoundParameters.ContainsKey('CertificatePasswordEnvironmentVariable')) {
+                    $pfxPassword = Get-EnvironmentSecret -Name $CertificatePasswordEnvironmentVariable
+                }
+                $loadedCertificate = Import-PfxCertificate -Path $CertificatePath -Password $pfxPassword
+                $connectParameters['Certificate'] = $loadedCertificate
+            }
+        }
+        elseif (@($secretOptions).Count -gt 0) {
+            if ($PSBoundParameters.ContainsKey('ClientSecretCredential')) {
+                $connectParameters.Remove('ClientId')
+                $connectParameters['ClientSecretCredential'] = $ClientSecretCredential
+            }
+            else {
+                $secret = if ($PSBoundParameters.ContainsKey('ClientSecret')) { $ClientSecret } else { Get-EnvironmentSecret -Name $ClientSecretEnvironmentVariable }
+                $connectParameters.Remove('ClientId')
+                $connectParameters['ClientSecretCredential'] = [pscredential]::new($ClientId, $secret)
+            }
         }
         else {
-            Connect-PatronMgGraph -Scopes $scopes @graphConnection
+            $connectParameters['Scopes'] = $scopes
+            if ($UseDeviceCode) { $connectParameters['UseDeviceCode'] = $true }
         }
-        $connected = $true
-        $context = Get-MgContext
-        if ($null -eq $context -or [string]::IsNullOrWhiteSpace($context.TenantId)) {
-            throw 'Microsoft Graph did not return a signed-in tenant.'
+
+        Write-Verbose 'Connecting to Microsoft Graph.'
+        try {
+            Connect-MgGraph @connectParameters | Out-Null
+            $openedSession = $true
+                $context = Get-MgContext
+            if ($null -eq $context -or [string]::IsNullOrWhiteSpace([string]$context.TenantId)) {
+                throw 'Microsoft Graph did not return a signed-in tenant.'
+            }
         }
-    }
-    catch {
-        throw [InvalidOperationException]::new("Microsoft Graph sign-in failed. Check the tenant and sign-in permissions: $($_.Exception.Message)", $_.Exception)
+        catch {
+            throw [InvalidOperationException]::new("Microsoft Graph sign-in failed. Check the tenant and sign-in permissions: $($_.Exception.Message)", $_.Exception)
+        }
     }
 
     Write-Verbose "Reading cross-tenant partner entries from tenant '$($context.TenantId)'."
     try {
-        $partners = @(Get-PartnerEntry -MaxRetries $MaxRetries)
+        $partners = @(Invoke-GraphPagedRequest -Uri $partnersUri -MaxRetries $MaxRetries)
     }
     catch {
         throw [InvalidOperationException]::new("Could not read partner entries for tenant '$($context.TenantId)'. Verify the account's Entra role and Policy.Read.All consent. $($_.Exception.Message)", $_.Exception)
@@ -345,7 +684,10 @@ try {
         }
 
         $partnerName = ''
-        if ($SkipNameLookup -or -not $hasPartnerId) {
+        if (-not $hasPartnerId) {
+            $nameLookupsUnavailable++
+        }
+        elseif ($SkipNameLookup) {
             $nameLookupsSkipped++
         }
         else {
@@ -389,16 +731,18 @@ try {
 finally {
     # --- Cleanup ---
     if ($showProgress) { Write-Progress -Activity $progressActivity -Completed }
-    if ($connected -and -not $reusedExistingSession) {
-        Disconnect-PatronMgGraphSafe
+    if ($openedSession) {
+        try { Disconnect-MgGraph -ErrorAction Stop | Out-Null }
+        catch { Write-Verbose "Could not disconnect Microsoft Graph: $($_.Exception.Message)" }
     }
+    if ($null -ne $loadedCertificate) { $loadedCertificate.Dispose() }
 }
 
 $results
 if ($outlierCount -gt 0) {
     Write-Warning 'Verify outliers in Microsoft 365 admin center > Settings > Partner relationships.'
 }
-$summary = 'Processed {0} partner entries: {1} outlier(s); name lookups skipped: {2}, failed: {3}.' -f $results.Count, $outlierCount, $nameLookupsSkipped, $nameLookupsFailed
+$summary = 'Processed {0} partner entries: {1} outlier(s); name lookups skipped: {2}, failed: {3}; rows without a readable tenant ID: {4}.' -f $results.Count, $outlierCount, $nameLookupsSkipped, $nameLookupsFailed, $nameLookupsUnavailable
 # Keep the summary visible by default without putting it into the object stream.
 $summaryAction = if ($PSBoundParameters.ContainsKey('InformationAction')) { $InformationPreference } else { 'Continue' }
 Write-Information -MessageData $summary -InformationAction $summaryAction
