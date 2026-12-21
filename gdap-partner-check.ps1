@@ -27,10 +27,15 @@
     Entra tenant GUID or verified DNS domain to sign in to. Omit to use the
     tenant of an existing Microsoft Graph session or the tenant selected during
     interactive sign-in. Required for certificate and client secret sign-in.
+    With -AccessToken, the script stops if the token is not for this tenant.
+    Use the GUID with a token that cannot read the tenant's verified domains.
 
 .PARAMETER MyPartnerTenantId
-    GUID of your expected CSP partner. Omit to flag every service provider.
-    Even the expected partner is flagged if its service-provider flag is unknown.
+    One or more GUIDs of your expected CSP partners, such as your managed service
+    provider and a distributor. Separate them with commas; when using
+    pwsh.exe -File, pass them as one comma-separated value without spaces. Omit
+    to flag every service provider. Even an expected partner is flagged if its
+    service-provider flag is unknown.
 
 .PARAMETER CsvPath
     Optional file-system path for the same rows. The parent directory must
@@ -113,6 +118,11 @@
     when both check values are readable.
 
 .EXAMPLE
+    .\gdap-partner-check.ps1 -MyPartnerTenantId 11111111-2222-4333-8444-555555555555, 66666666-7777-4888-9999-000000000000
+
+    Accept two expected partners and flag every other service provider.
+
+.EXAMPLE
     .\gdap-partner-check.ps1 -Headless -TenantId contoso.onmicrosoft.com -ClientId 11111111-2222-3333-4444-555555555555 -CertificateThumbprint ABCDEF0123456789ABCDEF0123456789ABCDEF01 -SkipNameLookup -CsvPath '.\GDAP partners [review].csv' -WhatIf
 
     Run unattended with app-only certificate authentication, produce an ID-only
@@ -129,10 +139,11 @@
 
 .OUTPUTS
     System.Management.Automation.PSCustomObject. One object per partner with
-    PartnerName, PartnerTenantId, IsServiceProvider, IsMyPartnerTenant and Flag.
+    PartnerName, PartnerTenantId, IsServiceProvider, IsMyPartnerTenant, Flag and
+    ReviewedTenantId (the tenant whose partner entries were read).
 
 .NOTES
-    Version: 2.0.1
+    Version: 2.1.0
     Author: Robert Crane (CIAOPS)
 
     Requires Windows PowerShell 5.1 or PowerShell 7 and
@@ -153,6 +164,13 @@
     exits with 0 (even with outliers or name lookup warnings). A fatal error exits
     with 1. The information stream carries the summary; use
     -InformationAction SilentlyContinue to hide it.
+
+    Changes in 2.1.0:
+      - The -UseDeviceCode sign-in prompt goes to the console instead of the
+        object stream, so capturing or piping the report no longer hides it.
+      - -AccessToken with -TenantId now stops if the token is for another tenant.
+      - -MyPartnerTenantId accepts several expected partners.
+      - Each row, and the summary, identifies the reviewed tenant.
 
     Changes in 2.0.1:
       - Fixed -UseDeviceCode so Connect-MgGraph is not piped to Out-Null,
@@ -194,10 +212,15 @@ param(
     [string]$TenantId,
 
     [ValidateScript({
-        if ($_ -eq [guid]::Empty) { throw 'Specify the GUID of the expected CSP partner tenant, or omit this parameter.' }
+        foreach ($value in $_ -split ',') {
+            $id = [guid]::Empty
+            if (-not [guid]::TryParse($value.Trim(), [ref]$id) -or $id -eq [guid]::Empty) {
+                throw 'Specify the GUID of each expected CSP partner tenant, or omit this parameter.'
+            }
+        }
         return $true
     })]
-    [guid]$MyPartnerTenantId,
+    [string[]]$MyPartnerTenantId,
 
     [ValidateNotNullOrEmpty()]
     [ValidateScript({
@@ -243,6 +266,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $partnersUri = 'v1.0/policies/crossTenantAccessPolicy/partners?$select=tenantId,isServiceProvider'
 $progressActivity = 'Resolving cross-tenant partner names'
+$expectedPartnerIds = @(foreach ($value in $MyPartnerTenantId) { foreach ($id in $value -split ',') { [guid]$id.Trim() } })
 $scopes = @('Policy.Read.All')
 if (-not $SkipNameLookup) { $scopes += 'CrossTenantInformation.ReadBasic.All' }
 $retryableStatusCodes = @(429, 503, 504)
@@ -463,7 +487,9 @@ function Test-GraphSessionTenant {
     param(
         [Parameter(Mandatory)]$Context,
         [string]$RequestedTenantId,
-        [ValidateRange(0, 10)][int]$MaxRetries = 3
+        [ValidateRange(0, 10)][int]$MaxRetries = 3,
+        # A guest account's domain does not identify the tenant it is signed in to.
+        [switch]$IgnoreAccount
     )
 
     if ([string]::IsNullOrWhiteSpace($RequestedTenantId)) { return $true }
@@ -474,7 +500,7 @@ function Test-GraphSessionTenant {
     }
 
     $account = [string]$Context.Account
-    if (-not [string]::IsNullOrWhiteSpace($account) -and
+    if (-not $IgnoreAccount -and -not [string]::IsNullOrWhiteSpace($account) -and
         $account.EndsWith('@' + $RequestedTenantId, [System.StringComparison]::OrdinalIgnoreCase)) {
         return $true
     }
@@ -492,10 +518,10 @@ function Test-GraphSessionTenant {
                 }
             }
         }
-        Write-Verbose "The existing Microsoft Graph session is not in tenant '$RequestedTenantId'."
+        Write-Verbose "The Microsoft Graph session is not in tenant '$RequestedTenantId'."
     }
     catch {
-        Write-Verbose "Could not confirm whether the existing Microsoft Graph session is in tenant '$RequestedTenantId': $($_.Exception.Message)"
+        Write-Verbose "Could not confirm whether the Microsoft Graph session is in tenant '$RequestedTenantId': $($_.Exception.Message)"
     }
     return $false
 }
@@ -642,7 +668,8 @@ try {
         Write-Verbose 'Connecting to Microsoft Graph.'
         try {
             if ($UseDeviceCode) {
-                Connect-MgGraph @connectParameters
+                # The sign-in prompt is pipeline output; show it without adding it to the report.
+                Connect-MgGraph @connectParameters | Out-Host
             }
             else {
                 Connect-MgGraph @connectParameters | Out-Null
@@ -655,6 +682,12 @@ try {
         }
         catch {
             throw [InvalidOperationException]::new("Microsoft Graph sign-in failed. Check the tenant and sign-in permissions: $($_.Exception.Message)", $_.Exception)
+        }
+
+        # A token fixes the tenant, so -TenantId cannot be passed to Connect-MgGraph.
+        if ($PSBoundParameters.ContainsKey('AccessToken') -and
+            -not (Test-GraphSessionTenant -Context $context -RequestedTenantId $TenantId -MaxRetries $MaxRetries -IgnoreAccount)) {
+            throw "Could not confirm that the access token is for tenant '$TenantId' (token tenant: '$($context.TenantId)'). Use a token for that tenant, or specify -TenantId as the tenant GUID."
         }
     }
 
@@ -684,7 +717,7 @@ try {
         $hasPartnerId = [guid]::TryParseExact($partnerId, 'D', [ref]$parsedId) -and $parsedId -ne [guid]::Empty
         $hasServiceProvider = $serviceProvider -is [bool]
         $isServiceProvider = if ($hasServiceProvider) { $serviceProvider } else { 'Unknown' }
-        $isMyPartner = if ($hasPartnerId) { $parsedId -eq $MyPartnerTenantId } else { 'Unknown' }
+        $isMyPartner = if ($hasPartnerId) { $expectedPartnerIds -contains $parsedId } else { 'Unknown' }
 
         $flag = ''
         if (-not $hasPartnerId -or -not $hasServiceProvider -or ($serviceProvider -and -not $isMyPartner)) {
@@ -723,6 +756,7 @@ try {
             IsServiceProvider = $isServiceProvider
             IsMyPartnerTenant = $isMyPartner
             Flag              = $flag
+            ReviewedTenantId  = [string]$context.TenantId
         }
     }
 
@@ -751,7 +785,7 @@ $results
 if ($outlierCount -gt 0) {
     Write-Warning 'Verify outliers in Microsoft 365 admin center > Settings > Partner relationships.'
 }
-$summary = 'Processed {0} partner entries: {1} outlier(s); name lookups skipped: {2}, failed: {3}; rows without a readable tenant ID: {4}.' -f $results.Count, $outlierCount, $nameLookupsSkipped, $nameLookupsFailed, $nameLookupsUnavailable
+$summary = 'Processed {0} partner entries in tenant {5}: {1} outlier(s); name lookups skipped: {2}, failed: {3}; rows without a readable tenant ID: {4}.' -f $results.Count, $outlierCount, $nameLookupsSkipped, $nameLookupsFailed, $nameLookupsUnavailable, $context.TenantId
 # Keep the summary visible by default without putting it into the object stream.
 $summaryAction = if ($PSBoundParameters.ContainsKey('InformationAction')) { $InformationPreference } else { 'Continue' }
 Write-Information -MessageData $summary -InformationAction $summaryAction
