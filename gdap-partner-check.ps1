@@ -132,7 +132,7 @@
     PartnerName, PartnerTenantId, IsServiceProvider, IsMyPartnerTenant and Flag.
 
 .NOTES
-    Version: 2.0
+    Version: 2.0.1
     Author: Robert Crane (CIAOPS)
 
     Requires Windows PowerShell 5.1 or PowerShell 7 and
@@ -153,6 +153,10 @@
     exits with 0 (even with outliers or name lookup warnings). A fatal error exits
     with 1. The information stream carries the summary; use
     -InformationAction SilentlyContinue to hide it.
+
+    Changes in 2.0.1:
+      - Fixed -UseDeviceCode so Connect-MgGraph is not piped to Out-Null,
+        ensuring the Microsoft device-login URL and code are displayed.
 
     Changes in 2.0:
       - Standalone: no external helper scripts are required. Connection, retry
@@ -637,9 +641,14 @@ try {
 
         Write-Verbose 'Connecting to Microsoft Graph.'
         try {
-            Connect-MgGraph @connectParameters | Out-Null
+            if ($UseDeviceCode) {
+                Connect-MgGraph @connectParameters
+            }
+            else {
+                Connect-MgGraph @connectParameters | Out-Null
+            }
             $openedSession = $true
-                $context = Get-MgContext
+            $context = Get-MgContext
             if ($null -eq $context -or [string]::IsNullOrWhiteSpace([string]$context.TenantId)) {
                 throw 'Microsoft Graph did not return a signed-in tenant.'
             }
