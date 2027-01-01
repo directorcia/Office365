@@ -11,9 +11,9 @@
 
     The script is read-only against Microsoft 365. It never uploads results unless
     -UploadResults is specified; there is no upload prompt. Upload is off by default.
-    Version 2.1.0 no longer contains a built-in upload URL. When -UploadResults is
-    used, supply a container SAS at run time with -UploadSasUrl or
-    -UploadSasUrlEnvironmentVariable.
+    When -UploadResults is used, results are uploaded to the CIAOPS Azure Blob Storage
+    container. -UploadSasUrl and -UploadSasUrlEnvironmentVariable are optional overrides.
+    The built-in CIAOPS SAS expires 2027-03-01; when it expires, pull the latest script.
 
     Runs on Windows PowerShell 5.1 and PowerShell 7+ on Windows, Linux and macOS.
 
@@ -41,19 +41,21 @@
     With -IncludeAuthentication, skip checking for and prompting for authentication.
 
 .PARAMETER UploadResults
-    Upload the test results to Azure Blob Storage. Without this switch nothing is uploaded.
-    Requires -UploadSasUrl or -UploadSasUrlEnvironmentVariable. There is no built-in upload URL.
+    Upload the test results to CIAOPS secure Azure Blob Storage. Without this switch nothing
+    is uploaded. By default the built-in CIAOPS container SAS is used. Override it with
+    -UploadSasUrl or -UploadSasUrlEnvironmentVariable.
 
 .PARAMETER UploadSasUrl
-    Container SAS URL used only when -UploadResults is specified. The URL must use HTTPS,
-    target an Azure Blob Storage endpoint (including sovereign clouds), include a signature
-    and a future expiry, and grant only create, write and/or add permissions. The query
-    string is never written to the console.
+    Optional container SAS URL used only when -UploadResults is specified. When omitted,
+    the built-in CIAOPS SAS is used unless -UploadSasUrlEnvironmentVariable is set. The URL
+    must use HTTPS, target an Azure Blob Storage endpoint (including sovereign clouds),
+    include a signature and a future expiry, and grant only create, write and/or add
+    permissions. The query string is never written to the console.
 
 .PARAMETER UploadSasUrlEnvironmentVariable
-    Name of an environment variable that holds the container SAS URL. Prefer this over
-    -UploadSasUrl so the URL is not stored in shell history or transcripts. Used only with
-    -UploadResults.
+    Optional name of an environment variable that holds a container SAS URL. Used only with
+    -UploadResults. Precedence is -UploadSasUrl, then this environment variable, then the
+    built-in CIAOPS default.
 
 .PARAMETER ShowUploadStats
     Display upload information. When used on its own, no tests are run.
@@ -90,29 +92,32 @@
     Tests authenticated access using sessions that are already connected.
 
 .EXAMPLE
+    .\test-m365-connect-speed.ps1 -UploadResults -NoPrompt
+    Uploads the report to the CIAOPS Azure Blob Storage container using the built-in SAS.
+
+.EXAMPLE
     $env:M365_UPLOAD_SAS_URL = '<container SAS URL with create and write only>'
     .\test-m365-connect-speed.ps1 -UploadResults -UploadSasUrlEnvironmentVariable M365_UPLOAD_SAS_URL -NoPrompt
-    Uploads the report using a SAS URL read from an environment variable. The script does
-    not contain a built-in upload URL.
+    Uploads the report using a SAS URL read from an environment variable instead of the
+    built-in CIAOPS default.
 
 .NOTES
     Author: CIAOPS
-    Version: 2.1.0
+    Version: 2.2.0
     Created: July 2025
     Updated: January 2027
 
     Changelog:
-    2.1.0 - Removed the embedded upload SAS URL. -UploadResults now requires a SAS URL
-            supplied at run time with -UploadSasUrl or -UploadSasUrlEnvironmentVariable.
-            The supplied SAS is validated before upload. Upload remains off by default.
+    2.2.0 - Restored the built-in CIAOPS upload SAS. -UploadResults on its own uploads to
+            the CIAOPS container again. -UploadSasUrl and -UploadSasUrlEnvironmentVariable
+            remain optional overrides. SAS validation and query-string redaction are kept.
+    2.1.0 - Required a runtime SAS URL for upload and validated the supplied SAS.
     2.0   - Connectivity test suite with optional explicit upload.
 
-    Security: never store a SAS URL in this script or in source control. Supply a
-    short-lived container SAS at run time. The SAS must use HTTPS, target Azure Blob
-    Storage, and grant only create (c), write (w) and/or add (a) permissions. Read,
-    list, delete and other broader permissions are rejected. When a URL is shown, the
-    query string is redacted. Prefer -UploadSasUrlEnvironmentVariable so the SAS is
-    not written to the command line.
+    The built-in CIAOPS SAS expires 2027-03-01. When it expires, pull the latest script.
+    Any SAS that is used, including the built-in default, must use HTTPS, target Azure
+    Blob Storage, and grant only create (c), write (w) and/or add (a) permissions. When a
+    URL is shown, the query string is redacted.
 
 .LINK
     https://github.com/directorcia/Office365/wiki/Microsoft-365-Connection-Speed-Test
@@ -182,14 +187,18 @@ param(
 
 Set-StrictMode -Version 3.0
 
-$script:ScriptVersion = '2.1.0'
+$script:ScriptVersion = '2.2.0'
 $script:DetailedLoggingEnabled = [bool]$DetailedLogging
 $script:TranscriptStarted = $false
 $script:ResolvedUploadSasUrl = $null
 
-# Upload destination names are documentation only. No SAS URL or other credential is stored in this script.
-# CIAOPS container (documentation): storage account m365testresults, container m365-metric-uploads.
-# Supply a container SAS at run time with -UploadSasUrl or -UploadSasUrlEnvironmentVariable.
+# Azure Blob Storage configuration for CIAOPS upload service
+# The built-in SAS expires 2027-03-01. When it expires, pull the latest script.
+$AzureUploadConfig = @{
+    SasUrl         = 'https://m365testresults.blob.core.windows.net/m365-metric-uploads?sp=cw&st=2025-07-21T22:44:29Z&se=2027-03-01T05:59:29Z&spr=https&sv=2024-11-04&sr=c&sig=VW2DQRwcublyIkByKae7xgcgQwk7SEVbcD3NngPR4bg%3D'
+    ContainerName  = 'm365-metric-uploads'
+    StorageAccount = 'm365testresults'
+}
 
 # Microsoft 365 service endpoints (ordered). Secondary names are informational.
 $M365Endpoints = @(
@@ -1004,40 +1013,38 @@ function Test-M365UploadSasUrl {
 function Resolve-M365UploadSasUrl {
     <#
     .SYNOPSIS
-        Resolves the upload SAS URL from -UploadSasUrl or a named environment variable.
-        Does not fall back to any built-in URL.
+        Resolves the upload SAS URL. Precedence: -UploadSasUrl, then the named
+        environment variable, then the built-in CIAOPS default.
     #>
     [CmdletBinding()]
     [OutputType([string])]
     param(
         [string]$UploadSasUrl,
-        [string]$UploadSasUrlEnvironmentVariable
+        [string]$UploadSasUrlEnvironmentVariable,
+        [string]$DefaultSasUrl
     )
 
-    $hasUrl = -not [string]::IsNullOrWhiteSpace($UploadSasUrl)
-    $hasEnvName = -not [string]::IsNullOrWhiteSpace($UploadSasUrlEnvironmentVariable)
-
-    if ($hasUrl -and $hasEnvName) {
-        throw 'Specify either -UploadSasUrl or -UploadSasUrlEnvironmentVariable, not both.'
-    }
-
-    if ($hasUrl) {
+    if (-not [string]::IsNullOrWhiteSpace($UploadSasUrl)) {
         return $UploadSasUrl.Trim()
     }
 
-    if ($hasEnvName) {
+    if (-not [string]::IsNullOrWhiteSpace($UploadSasUrlEnvironmentVariable)) {
         $name = $UploadSasUrlEnvironmentVariable.Trim()
         $value = [Environment]::GetEnvironmentVariable($name, 'Process')
         if ([string]::IsNullOrWhiteSpace($value)) {
             $value = [Environment]::GetEnvironmentVariable($name)
         }
         if ([string]::IsNullOrWhiteSpace($value)) {
-            throw "Environment variable '$name' is not set or is empty. Set it to a container SAS URL, or pass -UploadSasUrl."
+            throw "Environment variable '$name' is not set or is empty. Set it to a container SAS URL, pass -UploadSasUrl, or omit the override to use the built-in CIAOPS default."
         }
         return $value.Trim()
     }
 
-    throw '-UploadResults requires an upload SAS URL supplied at run time. Pass -UploadSasUrl <url> or -UploadSasUrlEnvironmentVariable <name>. This script does not contain a built-in upload URL.'
+    if (-not [string]::IsNullOrWhiteSpace($DefaultSasUrl)) {
+        return $DefaultSasUrl.Trim()
+    }
+
+    throw 'No upload SAS URL is available. Pass -UploadSasUrl, set -UploadSasUrlEnvironmentVariable, or use a script that includes the built-in CIAOPS default.'
 }
 
 function Assert-M365UploadSasUrl {
@@ -1049,13 +1056,19 @@ function Assert-M365UploadSasUrl {
     [OutputType([string])]
     param(
         [string]$UploadSasUrl,
-        [string]$UploadSasUrlEnvironmentVariable
+        [string]$UploadSasUrlEnvironmentVariable,
+        [string]$DefaultSasUrl
     )
 
-    $resolved = Resolve-M365UploadSasUrl -UploadSasUrl $UploadSasUrl -UploadSasUrlEnvironmentVariable $UploadSasUrlEnvironmentVariable
+    $resolved = Resolve-M365UploadSasUrl -UploadSasUrl $UploadSasUrl -UploadSasUrlEnvironmentVariable $UploadSasUrlEnvironmentVariable -DefaultSasUrl $DefaultSasUrl
     $check = Test-M365UploadSasUrl -SasUrl $resolved
     if (-not $check.Valid) {
-        throw $check.Error
+        $message = $check.Error
+        $usingDefault = [string]::IsNullOrWhiteSpace($UploadSasUrl) -and [string]::IsNullOrWhiteSpace($UploadSasUrlEnvironmentVariable)
+        if ($usingDefault -and $message -match 'expired') {
+            $message = "$message The built-in CIAOPS SAS expires 2027-03-01. Pull the latest script from https://github.com/directorcia/Office365."
+        }
+        throw $message
     }
     return $resolved
 }
@@ -1093,7 +1106,7 @@ function Send-AzureBlobFile {
             }
         }
 
-        Write-Host 'Uploading test results to Azure Blob Storage...' -ForegroundColor Yellow
+        Write-Host 'Uploading test results to CIAOPS Azure Storage...' -ForegroundColor Yellow
         Write-Host "Upload destination: $($sasCheck.RedactedUrl)" -ForegroundColor Gray
 
         $timestamp = Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'
@@ -2208,15 +2221,16 @@ if ($MyInvocation.InvocationName -ne '.') {
         # Handle ShowUploadStats independently when no upload/test is requested
         if ($ShowUploadStats -and -not $UploadResults) {
             Write-Host "`n=== Upload Information ===" -ForegroundColor Cyan
-            Write-Host 'Results are uploaded only when -UploadResults is specified.' -ForegroundColor Green
-            Write-Host 'Supply a container SAS at run time with -UploadSasUrl or -UploadSasUrlEnvironmentVariable.' -ForegroundColor Green
-            Write-Host "`nTo upload results, use: .\test-m365-connect-speed.ps1 -UploadResults -UploadSasUrlEnvironmentVariable M365_UPLOAD_SAS_URL" -ForegroundColor Cyan
+            Write-Host 'Uploads are unlimited. Results are only uploaded when -UploadResults is specified.' -ForegroundColor Green
+            Write-Host 'By default, -UploadResults uploads to CIAOPS secure Azure Blob Storage.' -ForegroundColor Green
+            Write-Host 'Optional overrides: -UploadSasUrl or -UploadSasUrlEnvironmentVariable.' -ForegroundColor Green
+            Write-Host "`nTo upload results, use: .\test-m365-connect-speed.ps1 -UploadResults" -ForegroundColor Cyan
             return $null
         }
 
         if ($UploadResults) {
             try {
-                $script:ResolvedUploadSasUrl = Assert-M365UploadSasUrl -UploadSasUrl $UploadSasUrl -UploadSasUrlEnvironmentVariable $UploadSasUrlEnvironmentVariable
+                $script:ResolvedUploadSasUrl = Assert-M365UploadSasUrl -UploadSasUrl $UploadSasUrl -UploadSasUrlEnvironmentVariable $UploadSasUrlEnvironmentVariable -DefaultSasUrl $AzureUploadConfig.SasUrl
             }
             catch {
                 $safeMessage = ConvertTo-SafeUploadErrorMessage -Message $_.Exception.Message
@@ -2230,11 +2244,12 @@ if ($MyInvocation.InvocationName -ne '.') {
 
         if ($UploadResults) {
             Write-Host "`nSECURE UPLOAD ENABLED" -ForegroundColor Green
-            Write-Host 'Your test results will be uploaded to the Azure Blob Storage container in the supplied SAS URL.' -ForegroundColor White
+            Write-Host 'Your test results will be securely uploaded to CIAOPS Azure Blob Storage' -ForegroundColor White
+            Write-Host 'for analysis and to help improve M365 connectivity recommendations.' -ForegroundColor White
             Write-Host "Upload destination: $(ConvertTo-RedactedUploadUrl -Url $script:ResolvedUploadSasUrl)" -ForegroundColor Gray
         }
         else {
-            Write-Host "`nTIP: Use -UploadResults with -UploadSasUrl or -UploadSasUrlEnvironmentVariable to upload results. Nothing is uploaded without -UploadResults." -ForegroundColor Cyan
+            Write-Host "`nTIP: Use -UploadResults to securely share your results with CIAOPS. Nothing is uploaded without it." -ForegroundColor Cyan
         }
 
         # Public IP

@@ -2,11 +2,11 @@
 #requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
 <#
 .SYNOPSIS
-    Offline Pester 5 tests for test-m365-connect-speed.ps1 (v2.1.0).
+    Offline Pester 5 tests for test-m365-connect-speed.ps1 (v2.2.0).
 .DESCRIPTION
     Upload SAS handling is tested with mocks and without network access.
-    Dummy SAS URLs are assembled at run time so the repository contains no
-    signature query literal.
+    Dummy override URLs are assembled at run time. The built-in default is
+    read from the script and is never written to test output.
 .EXAMPLE
     Invoke-Pester -Path ./tests/test-m365-connect-speed.Tests.ps1
 #>
@@ -17,7 +17,6 @@ BeforeAll {
     $script:scriptPath = if (Test-Path -LiteralPath $repoScript) { $repoScript } else { $localScript }
     $script:wikiUrl = 'https://github.com/directorcia/Office365/wiki/Microsoft-365-Connection-Speed-Test'
     $script:signatureQueryName = -join @([char]115, [char]105, [char]103)
-    $script:signatureQueryLiteral = $script:signatureQueryName + '='
 
     function Get-DummyUploadSasUrl {
         param(
@@ -46,20 +45,8 @@ BeforeAll {
         return ('{0}://{1}/{2}?{3}' -f $Scheme, $HostName, $Container, ($parts -join '&'))
     }
 
-    function Invoke-SpeedTestScript {
-        param([hashtable]$Parameters = @{})
-        $script:runError = $null
-        $output = @()
-        try {
-            $output = @(& $script:scriptPath @Parameters)
-        }
-        catch {
-            $script:runError = $_
-        }
-        return $output
-    }
-
     . $script:scriptPath
+    $script:builtInSasUrl = $AzureUploadConfig.SasUrl
 }
 
 Describe 'test-m365-connect-speed.ps1 file contents' {
@@ -74,16 +61,19 @@ Describe 'test-m365-connect-speed.ps1 file contents' {
         $script:parseErrors.Count | Should -Be 0
     }
 
-    It 'contains no signature query literal or embedded SAS URL' {
-        $script:fileText.Contains($script:signatureQueryLiteral) | Should -BeFalse
-        $script:fileText | Should -Not -Match 'blob\.core\.windows\.net/[^\s''"]+\?'
-        $script:fileText | Should -Not -Match '\$AzureUploadConfig\s*=\s*@\{[\s\S]*SasUrl'
+    It 'includes the built-in CIAOPS upload configuration' {
+        $script:fileText | Should -Match '\$AzureUploadConfig\s*=\s*@\{'
+        $script:fileText | Should -Match 'm365testresults'
+        $script:fileText | Should -Match 'm365-metric-uploads'
+        [string]::IsNullOrWhiteSpace($script:builtInSasUrl) | Should -BeFalse
+        (ConvertTo-RedactedUploadUrl -Url $script:builtInSasUrl) | Should -Be 'https://m365testresults.blob.core.windows.net/m365-metric-uploads'
     }
 
-    It 'documents version 2.1.0 and the wiki link' {
-        $script:fileText | Should -Match '2\.1\.0'
+    It 'documents version 2.2.0 and the wiki link' {
+        $script:fileText | Should -Match '2\.2\.0'
         $script:fileText | Should -Match ([regex]::Escape($script:wikiUrl))
         $script:fileText | Should -Match 'UploadSasUrlEnvironmentVariable'
+        $script:fileText | Should -Match '2027-03-01'
     }
 
     It 'exposes the upload parameters through Get-Help' {
@@ -92,29 +82,56 @@ Describe 'test-m365-connect-speed.ps1 file contents' {
         $parameterNames | Should -Contain 'UploadResults'
         $parameterNames | Should -Contain 'UploadSasUrl'
         $parameterNames | Should -Contain 'UploadSasUrlEnvironmentVariable'
-        ($help.Description | Out-String) | Should -Match 'built-in upload URL'
-        ($help.Examples | Out-String) | Should -Match 'UploadSasUrlEnvironmentVariable'
+        ($help.parameters.parameter | Where-Object { $_.name -eq 'UploadResults' } | Out-String) | Should -Match 'CIAOPS secure Azure Blob Storage'
+        ($help.Description | Out-String) | Should -Match 'built-in CIAOPS SAS expires 2027-03-01'
     }
 }
 
-Describe 'upload SAS URL requirement' {
-    It 'stops when -UploadResults is used without a URL' {
-        Mock Get-PublicIPAddress { throw 'Network call was not expected' }
-        Mock Send-AzureBlobFile { throw 'Upload was not expected' }
+Describe 'built-in default SAS' {
+    It 'passes SAS validation' {
+        $result = Test-M365UploadSasUrl -SasUrl $script:builtInSasUrl
+        $result.Valid | Should -BeTrue
+        $result.RedactedUrl | Should -Be 'https://m365testresults.blob.core.windows.net/m365-metric-uploads'
+        $result.RedactedUrl.Contains('?') | Should -BeFalse
+    }
 
-        { & $script:scriptPath -UploadResults -NoPrompt -NoBrowser } | Should -Throw '*upload SAS URL*'
-        Should -Invoke Get-PublicIPAddress -Times 0 -Scope It
-        Should -Invoke Send-AzureBlobFile -Times 0 -Scope It
+    It 'is used when no override is supplied' {
+        $resolved = Resolve-M365UploadSasUrl -DefaultSasUrl $script:builtInSasUrl
+        [string]::Equals($resolved, $script:builtInSasUrl) | Should -BeTrue
+        (ConvertTo-RedactedUploadUrl -Url $resolved) | Should -Be 'https://m365testresults.blob.core.windows.net/m365-metric-uploads'
+    }
+
+    It 'is accepted by Assert-M365UploadSasUrl without a network call' {
+        $resolved = Assert-M365UploadSasUrl -DefaultSasUrl $script:builtInSasUrl
+        [string]::Equals($resolved, $script:builtInSasUrl) | Should -BeTrue
+    }
+}
+
+Describe 'upload SAS override precedence' {
+    AfterEach {
+        Remove-Item -Path 'Env:\M365_UPLOAD_SAS_URL_TEST' -ErrorAction SilentlyContinue
+    }
+
+    It 'prefers -UploadSasUrl over the environment variable and the built-in default' {
+        $override = Get-DummyUploadSasUrl -Container 'override-container'
+        $envUrl = Get-DummyUploadSasUrl -Container 'env-container'
+        $env:M365_UPLOAD_SAS_URL_TEST = $envUrl
+        $resolved = Resolve-M365UploadSasUrl -UploadSasUrl $override -UploadSasUrlEnvironmentVariable 'M365_UPLOAD_SAS_URL_TEST' -DefaultSasUrl $script:builtInSasUrl
+        $resolved | Should -Be $override
+    }
+
+    It 'uses the environment variable when -UploadSasUrl is omitted' {
+        $envUrl = Get-DummyUploadSasUrl -Container 'env-container'
+        $env:M365_UPLOAD_SAS_URL_TEST = $envUrl
+        $resolved = Resolve-M365UploadSasUrl -UploadSasUrlEnvironmentVariable 'M365_UPLOAD_SAS_URL_TEST' -DefaultSasUrl $script:builtInSasUrl
+        $resolved | Should -Be $envUrl
     }
 
     It 'stops when the named environment variable is missing' {
         $missingName = 'M365_UPLOAD_SAS_URL_MISSING_TEST'
         Remove-Item -Path ("Env:\" + $missingName) -ErrorAction SilentlyContinue
-        Mock Get-PublicIPAddress { throw 'Network call was not expected' }
-
-        { & $script:scriptPath -UploadResults -UploadSasUrlEnvironmentVariable $missingName -NoPrompt -NoBrowser } |
+        { Resolve-M365UploadSasUrl -UploadSasUrlEnvironmentVariable $missingName -DefaultSasUrl $script:builtInSasUrl } |
             Should -Throw '*not set or is empty*'
-        Should -Invoke Get-PublicIPAddress -Times 0 -Scope It
     }
 }
 
@@ -166,30 +183,8 @@ Describe 'Test-M365UploadSasUrl' {
         $url = Get-DummyUploadSasUrl -Scheme 'http'
         $result = Test-M365UploadSasUrl -SasUrl $url
         $result.Error | Should -Match 'http://example.blob.core.windows.net/m365-metric-uploads'
-        $result.Error.Contains($script:signatureQueryLiteral) | Should -BeFalse
         $result.Error.Contains('?') | Should -BeFalse
         $result.RedactedUrl | Should -Be 'http://example.blob.core.windows.net/m365-metric-uploads'
-    }
-}
-
-Describe 'Resolve-M365UploadSasUrl' {
-    AfterEach {
-        Remove-Item -Path 'Env:\M365_UPLOAD_SAS_URL_TEST' -ErrorAction SilentlyContinue
-    }
-
-    It 'returns a URL supplied with -UploadSasUrl' {
-        $url = Get-DummyUploadSasUrl
-        Resolve-M365UploadSasUrl -UploadSasUrl $url | Should -Be $url
-    }
-
-    It 'reads the URL from the named environment variable' {
-        $url = Get-DummyUploadSasUrl
-        $env:M365_UPLOAD_SAS_URL_TEST = $url
-        Resolve-M365UploadSasUrl -UploadSasUrlEnvironmentVariable 'M365_UPLOAD_SAS_URL_TEST' | Should -Be $url
-    }
-
-    It 'does not fall back to a built-in URL' {
-        { Resolve-M365UploadSasUrl } | Should -Throw '*does not contain a built-in upload URL*'
     }
 }
 
