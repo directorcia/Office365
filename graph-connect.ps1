@@ -32,6 +32,8 @@
     including headless pwsh sessions. On Linux, prefer -CertificatePath over
     -CertificateThumbprint because the Windows certificate store is not used.
 
+    Documentation: https://github.com/directorcia/Office365/wiki/Graph-Connect
+
 .PARAMETER TenantId
     Microsoft Entra tenant ID or verified domain. Required for certificate and
     client-secret sign-in. Optional for interactive sign-in.
@@ -117,8 +119,9 @@
     Determination, AssignedTo, IncidentId, AlertWebUrl and Description.
 
 .NOTES
-    Version: 2.0.0
+    Version: 2.0.1
     Change log:
+      2.0.1 - Add wiki documentation link in comment-based help.
       2.0.0 - Remove hard-coded tenant, client ID and secret. Authenticate with
               Connect-MgGraph (certificate preferred; secret only from a
               SecureString or environment variable; interactive fallback).
@@ -126,9 +129,13 @@
               Add paging, comment-based help, and cross-platform support.
     CIAOPS - Script provided as is. Use at own risk. No guarantees or warranty provided.
     Never store client secrets, certificate passwords or tokens in this script.
+    Documentation: https://github.com/directorcia/Office365/wiki/Graph-Connect
 
 .LINK
     https://github.com/directorcia/Office365/blob/master/graph-connect.ps1
+
+.LINK
+    https://github.com/directorcia/Office365/wiki/Graph-Connect
 
 .LINK
     https://learn.microsoft.com/graph/api/security-list-alerts_v2
@@ -197,7 +204,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$script:ScriptVersion = '2.0.0'
+$script:ScriptVersion = '2.0.1'
 $script:AlertsUri = 'https://graph.microsoft.com/v1.0/security/alerts_v2'
 $script:RequiredScope = 'SecurityAlert.Read.All'
 $script:LoadedCertificate = $null

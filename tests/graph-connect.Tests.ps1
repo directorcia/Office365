@@ -2,7 +2,7 @@
 #requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
 <#
 .SYNOPSIS
-    Offline Pester 5 tests for graph-connect.ps1 (v2.0.0).
+    Offline Pester 5 tests for graph-connect.ps1 (v2.0.1).
 .DESCRIPTION
     Microsoft Graph calls are mocked. The tests need no tenant, network or
     signed-in session. Stand-in commands are defined when the
@@ -137,11 +137,12 @@ Describe 'graph-connect.ps1 file contents' {
         $script:fileText | Should -Not -Match 'Invoke-WebRequest'
     }
 
-    It 'documents version 2.0.0 and SecurityAlert.Read.All' {
-        $script:fileText | Should -Match '2\.0\.0'
+    It 'documents version 2.0.1 and SecurityAlert.Read.All' {
+        $script:fileText | Should -Match '2\.0\.1'
         $script:fileText | Should -Match 'SecurityAlert\.Read\.All'
         $script:fileText | Should -Match '/v1\.0/security/alerts_v2'
         $script:fileText | Should -Not -Match '/v1\.0/security/alerts(?!_v2)'
+        $script:fileText | Should -Match 'https://github.com/directorcia/Office365/wiki/Graph-Connect'
     }
 
     It 'exposes the expected parameters through Get-Help' {
@@ -156,6 +157,10 @@ Describe 'graph-connect.ps1 file contents' {
         }
         $help.Synopsis | Should -Match 'Microsoft Graph'
         ($help.Description | Out-String) | Should -Match 'never stored'
+        ($help.Description | Out-String) | Should -Match 'https://github.com/directorcia/Office365/wiki/Graph-Connect'
+        $relatedLinks = @($help.relatedLinks.navigationLink | ForEach-Object { $_.uri })
+        $relatedLinks | Should -Contain 'https://github.com/directorcia/Office365/blob/master/graph-connect.ps1'
+        $relatedLinks | Should -Contain 'https://github.com/directorcia/Office365/wiki/Graph-Connect'
     }
 }
 
